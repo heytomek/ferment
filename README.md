@@ -63,10 +63,10 @@ meaning for brew and ferment (bottle cached), zerobrew's for zerobrew (its unpac
 
 | Install | brew cold / warm | zerobrew cold / warm | ferment cold / warm |
 |---|---|---|---|
-| jq | 2.41 s 79 MB / 1.62 s 79 MB | 0.46 s 15 MB / 0.01 s 8.8 MB | **0.36 s 12 MB / 0.01 s 8.6 MB** |
-| wget | 15.9 s 91 MB / 13.7 s 90 MB | 3.71 s 48 MB / 0.52 s 14.3 MB | **3.44 s 22 MB / 0.32 s 13.7 MB** |
+| jq | 2.41 s 79 MB / 1.62 s 79 MB | 0.46 s 15 MB / 0.01 s 8.8 MB | **0.36 s 12 MB** / 0.01 s 8.6 MB (tie) |
+| wget | 15.9 s 91 MB / 13.7 s 90 MB | 3.71 s 48 MB / 0.52 s 14.3 MB | **3.44 s 22 MB / 0.32 s** 13.7 MB (tie) |
 | go | 10.4 s 85 MB / 3.53 s 101 MB | 7.14 s 96 MB / **0.16 s 8.9 MB** | **6.11 s 14 MB** / 0.56 s 9.2 MB |
-| python@3.13 | 17.4 s 95 MB / 18.3 s 94 MB | 4.30 s 51 MB / 0.39 s **12.8 MB** | 4.40 s **22 MB** / **0.32 s** 13.7 MB |
+| python@3.13 | 17.4 s 95 MB / 18.3 s 94 MB | 4.30 s 51 MB / 0.39 s **12.8 MB** | 4.40 s (tie) **22 MB** / **0.32 s** 13.7 MB |
 
 macOS 27 (Apple Silicon, both in scratch prefixes, which is degraded for zerobrew; brew is not run because it
 may only use `/opt/homebrew`), hyperfine medians of 5:
@@ -78,12 +78,13 @@ may only use `/opt/homebrew`), hyperfine medians of 5:
 | sdl2_image (23 kegs) | 3.54 s 55 MB / 189 ms 18 MB | 3.39 s 25 MB / 68 ms 12 MB / 238 ms 19 MB |
 | go | 9.21 s 91 MB / 261 ms 17 MB | 6.36 s 22 MB / 148 ms 9 MB / 943 ms 15 MB |
 
-Where zerobrew still wins: on Linux file systems without copy-on-write it reinstalls from a hard-linked store
-(go 0.16 s against ferment's 0.56 s unpack); ferment does not hard-link kegs to a cache, because brew and
-post-install steps write into kegs in place. Cold installs of large bottles are bound by the network for all
-three.
+Bold marks a win larger than the run-to-run spread; "tie" marks a difference inside it. Where zerobrew still
+wins: on Linux file systems without copy-on-write it reinstalls from a hard-linked store (go 0.16 s against
+ferment's 0.56 s unpack), and its warm peak RSS is 0.2-0.8 MB lower for go and python@3.13. ferment does not
+hard-link kegs to a cache, because brew and post-install steps write into kegs in place. Cold installs of
+large bottles are bound by the network for all three.
 
-Read-only commands: Linux `info jq` / `deps --tree jq` 202 / 231 ms with brew, 0.9 / 0.7 ms with ferment;
+Read-only commands: Linux `info jq` / `deps --tree jq` 202 / 229 ms with brew, 3.2 / 2.8 ms with ferment;
 macOS (141 kegs) `info wget` / `outdated` / `deps --tree git` 981 / 721 / 360 ms with brew, 31 / 14 / 8 ms
 with ferment; zerobrew `list` / `info` / `outdated` about 100 ms each, ferment 5–7 ms.
 
@@ -104,6 +105,9 @@ MDM profile or a TLS-inspecting proxy such as Netskope or Zscaler are trusted. E
   the common cargo-dist, GoReleaser and HashiCorp tap styles works; unsupported Ruby stops with the line
   number and a hint.
 - `fm self-update` updates ferment; `fm update` refreshes package data, as `brew update` does.
+- `fm uninstall` keeps the keg's store entry (on copy-on-write file systems), so it frees less disk space
+  than `brew uninstall` until `fm cleanup` prunes entries unused for `HOMEBREW_CLEANUP_MAX_AGE_DAYS`
+  (120 days by default); `fm cleanup --prune=all` removes them all.
 - Developer commands (`edit`, `create`, `audit`, `livecheck`, `test`, `cat`, ...) and external `brew-*`
   commands are handed to the real `brew` of the same prefix when it is installed
   (`FERMENT_NO_BREW_FALLBACK=1` turns this off).
