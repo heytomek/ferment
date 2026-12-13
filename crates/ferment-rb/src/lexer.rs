@@ -455,6 +455,11 @@ impl<'s> Lexer<'s> {
                 }
                 self.push(Tok::Sym(self.src[start..self.pos].to_string()), line, spaced);
             }
+            b':' if !self.prev_is_value() && self.operator_symbol().is_some() => {
+                let op = self.operator_symbol().expect("checked");
+                self.pos += 1 + op.len();
+                self.push(Tok::Sym(op.to_string()), line, spaced);
+            }
             b'/' if !self.prev_is_value() || self.prev_is_command(spaced) => {
                 self.pos += 1;
                 let raw = self.scan_delimited(b'/', b'/', true, line)?;
@@ -488,6 +493,13 @@ impl<'s> Lexer<'s> {
             }
         }
         Ok(())
+    }
+
+    /// `:+`, `:<=>`, `:[]` and other operator symbols after a `:`.
+    fn operator_symbol(&self) -> Option<&'static str> {
+        const OP_SYMS: &[&str] = &["[]=", "[]", "<=>", "===", "==", "=~", "!=", "**", "<<", ">>", "<=", ">=", "+", "-", "*", "/", "%", "<", ">", "!", "&", "|", "^", "~"];
+        let rest = &self.b[self.pos + 1..];
+        OP_SYMS.iter().find(|op| rest.starts_with(op.as_bytes())).copied()
     }
 
     fn string_or_label(&mut self, parts: Vec<StrPart>, line: usize, spaced: bool) {

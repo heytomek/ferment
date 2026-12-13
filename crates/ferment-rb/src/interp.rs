@@ -1676,6 +1676,13 @@ impl<'a> Interp<'a> {
                     _ => Value::array(out),
                 }
             }
+            "each_with_object" => {
+                let b = need_block()?;
+                for (k, v) in pairs {
+                    self.yield_block(&b, vec![Value::array(vec![k, v]), arg0.clone()], line)?;
+                }
+                arg0
+            }
             "merge" | "merge!" | "update" => {
                 let mut out = if name == "merge" { pairs } else { Vec::new() };
                 for other in args.all() {

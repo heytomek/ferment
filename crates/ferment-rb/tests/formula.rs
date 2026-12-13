@@ -379,3 +379,12 @@ fn missing_install_source_is_reported() {
     assert_eq!(err.kind, ErrorKind::Io);
     assert!(err.message.starts_with("cannot install `kiss`: it does not exist in "), "{err}");
 }
+
+#[test]
+fn public_types_are_thread_safe() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ferment_rb::FormulaDef>();
+    assert_send_sync::<ferment_rb::CaskDef>();
+    assert_send_sync::<ferment_rb::BrewfileEntry>();
+    assert_send_sync::<ferment_rb::Error>();
+}

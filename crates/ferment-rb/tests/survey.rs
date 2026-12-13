@@ -62,8 +62,8 @@ fn dry_run(def: &FormulaDef, name: &str) -> Result<(), String> {
         }
         match def.run_install(&ctx) {
             Ok(()) => return Ok(()),
-            Err(e) if e.kind == ErrorKind::Io && e.message.starts_with("cannot install `") => {
-                let missing = e.message["cannot install `".len()..].split('`').next().unwrap_or("").to_string();
+            Err(e) if e.kind == ErrorKind::Io && (e.message.starts_with("cannot install `") || e.message.starts_with("inreplace cannot read `")) => {
+                let missing = e.message.split('`').nth(1).unwrap_or("").to_string();
                 if missing.is_empty() || placeholders.contains(&missing) {
                     return Err(e.to_string());
                 }
@@ -87,6 +87,15 @@ fn survey_local_taps() {
     let mut failures = Vec::new();
     for (label, host) in &hosts {
         let (mut loaded, mut installed, mut no_install, mut casks_ok) = (0, 0, 0, 0);
+        let sources: Vec<(String, String)> = formulae
+            .iter()
+            .map(|f| (f.file_stem().unwrap().to_string_lossy().to_string(), fs::read_to_string(f).unwrap()))
+            .collect();
+        let started = std::time::Instant::now();
+        for (name, src) in &sources {
+            let _ = load_formula(src, name, host);
+        }
+        let load_time = started.elapsed();
         let started = std::time::Instant::now();
         for f in &formulae {
             let name = f.file_stem().unwrap().to_string_lossy().to_string();
@@ -115,7 +124,7 @@ fn survey_local_taps() {
             }
         }
         eprintln!(
-            "{label}: formulae loaded {loaded}/{}, installs ran {installed} (no install for this platform: {no_install}), casks loaded {casks_ok}/{} in {:?}",
+            "{label}: formulae loaded {loaded}/{}, installs ran {installed} (no install for this platform: {no_install}), casks loaded {casks_ok}/{}; loading all formulae took {load_time:?}, everything {:?}",
             formulae.len(),
             casks.len(),
             started.elapsed()
