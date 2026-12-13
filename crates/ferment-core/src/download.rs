@@ -146,15 +146,26 @@ impl Read for ChannelReader {
 
 /// Link `$HOMEBREW_CACHE/<name>--<version>` to the cached file, as brew does.
 fn cache_symlink(config: &Config, job: &BottleJob, cache_file: &Path) {
-    let link = config.paths.cache.join(format!("{}--{}", job.name, job.pkg_version));
-    let Some(file_name) = cache_file.file_name() else { return };
+    let link = config
+        .paths
+        .cache
+        .join(format!("{}--{}", job.name, job.pkg_version));
+    let Some(file_name) = cache_file.file_name() else {
+        return;
+    };
     let _ = std::fs::remove_file(&link);
     let _ = std::os::unix::fs::symlink(Path::new("downloads").join(file_name), &link);
 }
 
 /// Fetch and verify the OCI manifest (from brew's download cache when a
 /// verified copy is there); return its `sh.brew.tab` annotation.
-async fn fetch_tab(client: &reqwest::Client, config: &Config, url: &str, sha256: &str, file_name: &str) -> Result<serde_json::Value> {
+async fn fetch_tab(
+    client: &reqwest::Client,
+    config: &Config,
+    url: &str,
+    sha256: &str,
+    file_name: &str,
+) -> Result<serde_json::Value> {
     let cached = cache_path(config, url, file_name);
     let body = match std::fs::read(&cached) {
         Ok(body) if sha256_hex(&body) == sha256 => Bytes::from(body),
@@ -193,10 +204,18 @@ async fn fetch_one(
 ) -> Result<Staged> {
     let tab_task = job.manifest.clone().map(|(url, sha, file_name)| {
         let (client, config) = (client.clone(), config.clone());
-        tokio::spawn(async move { fetch_tab(&client, &config, &url, &sha, &file_name).await.ok() })
+        tokio::spawn(async move {
+            fetch_tab(&client, &config, &url, &sha, &file_name)
+                .await
+                .ok()
+        })
     });
     let needles: Vec<Vec<u8>> = std::iter::once(b"@@HOMEBREW_".to_vec())
-        .chain(job.extra_needles.iter().map(|needle| needle.as_bytes().to_vec()))
+        .chain(
+            job.extra_needles
+                .iter()
+                .map(|needle| needle.as_bytes().to_vec()),
+        )
         .collect();
     let keg_dir = staging.join(&job.name).join(&job.pkg_version);
     let primary_url = job.urls.last().cloned().unwrap_or_default();
@@ -204,7 +223,12 @@ async fn fetch_one(
 
     // Cache hit: verify and unpack in one pass from disk.
     if cache_file.is_file() {
-        let (path, sha, root, needles_owned) = (cache_file.clone(), job.sha256.clone(), staging.clone(), needles.clone());
+        let (path, sha, root, needles_owned) = (
+            cache_file.clone(),
+            job.sha256.clone(),
+            staging.clone(),
+            needles.clone(),
+        );
         let result = tokio::task::spawn_blocking(move || {
             let refs: Vec<&[u8]> = needles_owned.iter().map(Vec::as_slice).collect();
             unpack::unpack_file(&path, &sha, &root, &refs)
@@ -217,7 +241,14 @@ async fn fetch_one(
                     Some(task) => task.await.ok().flatten(),
                     None => None,
                 };
-                return Ok(Staged { keg_dir, unpacked, tab, downloaded: 0, from_cache: true, cache_path: cache_file });
+                return Ok(Staged {
+                    keg_dir,
+                    unpacked,
+                    tab,
+                    downloaded: 0,
+                    from_cache: true,
+                    cache_path: cache_file,
+                });
             }
             Err(_) => {
                 let _ = std::fs::remove_file(&cache_file);
@@ -226,8 +257,12 @@ async fn fetch_one(
         }
     }
 
-    std::fs::create_dir_all(config.paths.downloads())
-        .with_context(|| format!("create the download cache {}", config.paths.downloads().display()))?;
+    std::fs::create_dir_all(config.paths.downloads()).with_context(|| {
+        format!(
+            "create the download cache {}",
+            config.paths.downloads().display()
+        )
+    })?;
     let mut last_error = None;
     for url in &job.urls {
         for attempt in 0..3u32 {
@@ -241,7 +276,14 @@ async fn fetch_one(
                         Some(task) => task.await.ok().flatten(),
                         None => None,
                     };
-                    return Ok(Staged { keg_dir, unpacked, tab, downloaded, from_cache: false, cache_path: cache_file });
+                    return Ok(Staged {
+                        keg_dir,
+                        unpacked,
+                        tab,
+                        downloaded,
+                        from_cache: false,
+                        cache_path: cache_file,
+                    });
                 }
                 Err(DownloadError::Fatal(error)) => {
                     last_error = Some(error);
@@ -268,33 +310,61 @@ async fn download_and_unpack(
     needles: &[Vec<u8>],
 ) -> Result<(Unpacked, u64), DownloadError> {
     let mut request = client.get(url);
-    if url.contains("ghcr.io") && let Some(auth) = registry_auth() {
+    if url.contains("ghcr.io")
+        && let Some(auth) = registry_auth()
+    {
         request = request.header("Authorization", auth);
     }
     let response = request.send().await.map_err(|error| {
-        DownloadError::Retry(anyhow!("download {} from {url}: {error}. Check your network or proxy (HTTPS_PROXY)", job.name))
+        DownloadError::Retry(anyhow!(
+            "download {} from {url}: {error}. Check your network or proxy (HTTPS_PROXY)",
+            job.name
+        ))
     })?;
     let status = response.status();
     if !status.is_success() {
         let error = anyhow!("download {} from {url}: HTTP {status}", job.name);
-        return Err(if status.is_server_error() { DownloadError::Retry(error) } else { DownloadError::Fatal(error) });
+        return Err(if status.is_server_error() {
+            DownloadError::Retry(error)
+        } else {
+            DownloadError::Fatal(error)
+        });
     }
 
     let incomplete = cache_file.with_extension("incomplete");
-    let copy = std::fs::File::create(&incomplete)
-        .map_err(|error| DownloadError::Fatal(anyhow!("create {}: {error}", incomplete.display())))?;
+    let copy = std::fs::File::create(&incomplete).map_err(|error| {
+        DownloadError::Fatal(anyhow!("create {}: {error}", incomplete.display()))
+    })?;
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, String>>(CHANNEL_CHUNKS);
-    let (root, sha, needles_owned, name) = (staging.to_path_buf(), job.sha256.clone(), needles.to_vec(), job.name.clone());
+    let (root, sha, needles_owned, name) = (
+        staging.to_path_buf(),
+        job.sha256.clone(),
+        needles.to_vec(),
+        job.name.clone(),
+    );
     let worker = tokio::task::spawn_blocking(move || -> Result<(Unpacked, u64)> {
         let refs: Vec<&[u8]> = needles_owned.iter().map(Vec::as_slice).collect();
-        let mut reader = HashingReader::new(ChannelReader { receiver, current: Bytes::new() }, Some(copy));
-        let unpacked = unpack::untar(flate2::read::GzDecoder::new(&mut reader), &root, &refs, true);
+        let mut reader = HashingReader::new(
+            ChannelReader {
+                receiver,
+                current: Bytes::new(),
+            },
+            Some(copy),
+        );
+        let unpacked = unpack::untar(
+            flate2::read::GzDecoder::new(&mut reader),
+            &root,
+            &refs,
+            true,
+        );
         let bytes = reader.bytes;
         let (actual, _) = reader.finish().context("finish reading the download")?;
         let unpacked = unpacked?;
         if actual != sha {
             let _ = std::fs::remove_dir_all(root.join(&name));
-            bail!("the download of {name} has sha256 {actual}, expected {sha}. The file was changed in transit; try again, or check your proxy");
+            bail!(
+                "the download of {name} has sha256 {actual}, expected {sha}. The file was changed in transit; try again, or check your proxy"
+            );
         }
         Ok((unpacked, bytes))
     });
@@ -314,18 +384,32 @@ async fn download_and_unpack(
         }
     }
     drop(sender);
-    let result = worker.await.map_err(|error| DownloadError::Fatal(anyhow!("unpack worker stopped: {error}")))?;
+    let result = worker
+        .await
+        .map_err(|error| DownloadError::Fatal(anyhow!("unpack worker stopped: {error}")))?;
     match result {
         Ok(done) => {
-            std::fs::rename(&incomplete, cache_file)
-                .map_err(|error| DownloadError::Fatal(anyhow!("move the download into {}: {error}", cache_file.display())))?;
+            std::fs::rename(&incomplete, cache_file).map_err(|error| {
+                DownloadError::Fatal(anyhow!(
+                    "move the download into {}: {error}",
+                    cache_file.display()
+                ))
+            })?;
             Ok(done)
         }
         Err(error) => {
             let _ = std::fs::remove_file(&incomplete);
             let _ = std::fs::remove_dir_all(staging.join(&job.name));
-            let retry = send_failed || error.to_string().contains("sha256") || error.chain().any(|cause| cause.downcast_ref::<io::Error>().is_some());
-            Err(if retry { DownloadError::Retry(error) } else { DownloadError::Fatal(error) })
+            let retry = send_failed
+                || error.to_string().contains("sha256")
+                || error
+                    .chain()
+                    .any(|cause| cause.downcast_ref::<io::Error>().is_some());
+            Err(if retry {
+                DownloadError::Retry(error)
+            } else {
+                DownloadError::Fatal(error)
+            })
         }
     }
 }
@@ -343,7 +427,12 @@ pub async fn fetch_all(
     let semaphore = Arc::new(tokio::sync::Semaphore::new(CONCURRENCY));
     let mut tasks = futures_util::stream::FuturesUnordered::new();
     for (position, job) in jobs.iter().cloned().enumerate() {
-        let (client, config, staging, semaphore) = (client.clone(), config.clone(), staging.to_path_buf(), semaphore.clone());
+        let (client, config, staging, semaphore) = (
+            client.clone(),
+            config.clone(),
+            staging.to_path_buf(),
+            semaphore.clone(),
+        );
         tasks.push(tokio::spawn(async move {
             let _permit = semaphore.acquire_owned().await;
             (position, fetch_one(client, config, job, staging).await)
@@ -355,7 +444,10 @@ pub async fn fetch_all(
         on_done(&jobs[position], &result);
         results[position] = Some(result);
     }
-    Ok(results.into_iter().map(|slot| slot.unwrap_or_else(|| Err(anyhow!("download did not run")))).collect())
+    Ok(results
+        .into_iter()
+        .map(|slot| slot.unwrap_or_else(|| Err(anyhow!("download did not run"))))
+        .collect())
 }
 
 #[cfg(test)]

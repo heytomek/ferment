@@ -35,7 +35,9 @@ impl Keg {
 }
 
 fn dir_names(dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     entries
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
@@ -50,8 +52,11 @@ pub fn installed_formulae(paths: &Paths) -> Vec<String> {
         .into_iter()
         .filter(|name| {
             // A rack with no keg is not installed (brew ignores empty racks).
-            std::fs::read_dir(paths.cellar.join(name))
-                .is_ok_and(|mut entries| entries.any(|entry| entry.is_ok_and(|e| !e.file_name().to_string_lossy().starts_with('.'))))
+            std::fs::read_dir(paths.cellar.join(name)).is_ok_and(|mut entries| {
+                entries.any(|entry| {
+                    entry.is_ok_and(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                })
+            })
         })
         .collect();
     names.sort_unstable();
@@ -62,7 +67,10 @@ pub fn installed_formulae(paths: &Paths) -> Vec<String> {
 pub fn kegs(paths: &Paths, name: &str) -> Vec<Keg> {
     let mut versions = dir_names(&paths.cellar.join(name));
     versions.sort_by(|a, b| compare_pkg_versions(a, b));
-    versions.into_iter().map(|version| Keg::new(paths, name, &version)).collect()
+    versions
+        .into_iter()
+        .map(|version| Keg::new(paths, name, &version))
+        .collect()
 }
 
 /// Resolve a symlink inside the prefix to the keg version it names, when it
@@ -93,7 +101,10 @@ pub fn pinned_version(paths: &Paths, name: &str) -> Option<String> {
 /// else the only keg, else the newest.
 pub fn current_keg(paths: &Paths, name: &str) -> Option<Keg> {
     let kegs = kegs(paths, name);
-    for version in [opt_version(paths, name), linked_version(paths, name)].into_iter().flatten() {
+    for version in [opt_version(paths, name), linked_version(paths, name)]
+        .into_iter()
+        .flatten()
+    {
         if let Some(keg) = kegs.iter().find(|keg| keg.version == version) {
             return Some(keg.clone());
         }
@@ -219,7 +230,9 @@ pub fn disk_usage(path: &Path) -> (u64, u64) {
     let mut seen = HashSet::new();
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let Ok(meta) = entry.metadata() else { continue };
             if meta.nlink() > 1 && !seen.insert((meta.dev(), meta.ino())) {
@@ -297,7 +310,10 @@ mod tests {
         }
         std::fs::create_dir_all(paths.opt()).unwrap();
         std::os::unix::fs::symlink("../Cellar/foo/1.9_1", paths.opt().join("foo")).unwrap();
-        let versions: Vec<_> = kegs(&paths, "foo").into_iter().map(|keg| keg.version).collect();
+        let versions: Vec<_> = kegs(&paths, "foo")
+            .into_iter()
+            .map(|keg| keg.version)
+            .collect();
         assert_eq!(versions, ["1.9_1", "1.10"]);
         assert_eq!(opt_version(&paths, "foo").as_deref(), Some("1.9_1"));
         assert_eq!(current_keg(&paths, "foo").unwrap().version, "1.9_1");

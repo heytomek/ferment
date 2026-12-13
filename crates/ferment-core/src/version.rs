@@ -22,15 +22,23 @@ enum Token {
 }
 
 fn digits_at(bytes: &[u8], at: usize) -> usize {
-    bytes[at..].iter().take_while(|b| b.is_ascii_digit()).count()
+    bytes[at..]
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count()
 }
 
 fn starts_with_ci(bytes: &[u8], at: usize, word: &str) -> bool {
-    bytes.len() >= at + word.len() && bytes[at..at + word.len()].eq_ignore_ascii_case(word.as_bytes())
+    bytes.len() >= at + word.len()
+        && bytes[at..at + word.len()].eq_ignore_ascii_case(word.as_bytes())
 }
 
 fn rev(text: &str) -> u64 {
-    let digits: String = text.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+    let digits: String = text
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
+        .collect();
     digits.parse().unwrap_or(0)
 }
 
@@ -65,8 +73,10 @@ fn token_at(text: &str, at: usize) -> Option<(Token, usize)> {
         return composite(1 + digits_at(bytes, at + 1), Token::Patch);
     }
     // .post[0-9]+ where `.` is any character.
-    if at + 1 < bytes.len() && starts_with_ci(bytes, at + 1, "post") && digits_at(bytes, at + 5) > 0 {
-        let len = text[at..].chars().next().map_or(1, char::len_utf8) + 4 + digits_at(bytes, at + 5);
+    if at + 1 < bytes.len() && starts_with_ci(bytes, at + 1, "post") && digits_at(bytes, at + 5) > 0
+    {
+        let len =
+            text[at..].chars().next().map_or(1, char::len_utf8) + 4 + digits_at(bytes, at + 5);
         if text.is_char_boundary(at + len) {
             return composite(len, Token::Post);
         }
@@ -76,7 +86,10 @@ fn token_at(text: &str, at: usize) -> Option<(Token, usize)> {
         let value = text[at..at + digits].trim_start_matches('0');
         return Some((Token::Numeric(value.to_owned()), digits));
     }
-    let letters = bytes[at..].iter().take_while(|b| b.is_ascii_alphabetic()).count();
+    let letters = bytes[at..]
+        .iter()
+        .take_while(|b| b.is_ascii_alphabetic())
+        .count();
     if letters > 0 {
         return Some((Token::Str(text[at..at + letters].to_owned()), letters));
     }
@@ -109,13 +122,21 @@ impl Token {
 
     /// Alpha, beta, pre and rc sort below "nothing" (`1.0rc1 < 1.0`).
     fn below_null(&self) -> bool {
-        matches!(self, Token::Alpha(..) | Token::Beta(..) | Token::Pre(..) | Token::Rc(..))
+        matches!(
+            self,
+            Token::Alpha(..) | Token::Beta(..) | Token::Pre(..) | Token::Rc(..)
+        )
     }
 
     fn string_value(&self) -> &str {
         match self {
-            Token::Str(v) | Token::Alpha(_, v) | Token::Beta(_, v) | Token::Pre(_, v) | Token::Rc(_, v)
-            | Token::Patch(_, v) | Token::Post(_, v) => v,
+            Token::Str(v)
+            | Token::Alpha(_, v)
+            | Token::Beta(_, v)
+            | Token::Pre(_, v)
+            | Token::Rc(_, v)
+            | Token::Patch(_, v)
+            | Token::Post(_, v) => v,
             Token::Numeric(_) | Token::Null => "",
         }
     }
@@ -137,14 +158,30 @@ impl Token {
         use Token::*;
         match (self, other) {
             (Null, Null) => Ordering::Equal,
-            (Null, Numeric(v)) => if v.is_empty() { Ordering::Equal } else { Ordering::Less },
-            (Null, t) => if t.below_null() { Ordering::Greater } else { Ordering::Less },
+            (Null, Numeric(v)) => {
+                if v.is_empty() {
+                    Ordering::Equal
+                } else {
+                    Ordering::Less
+                }
+            }
+            (Null, t) => {
+                if t.below_null() {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }
+            }
             (_, Null) => other.compare(self).reverse(),
             (Numeric(a), Numeric(b)) => a.len().cmp(&b.len()).then_with(|| a.cmp(b)),
             (Numeric(_), _) => Ordering::Greater,
             (_, Numeric(_)) => Ordering::Less,
-            (Alpha(a, _), Alpha(b, _)) | (Beta(a, _), Beta(b, _)) | (Pre(a, _), Pre(b, _))
-            | (Rc(a, _), Rc(b, _)) | (Patch(a, _), Patch(b, _)) | (Post(a, _), Post(b, _)) => a.cmp(b),
+            (Alpha(a, _), Alpha(b, _))
+            | (Beta(a, _), Beta(b, _))
+            | (Pre(a, _), Pre(b, _))
+            | (Rc(a, _), Rc(b, _))
+            | (Patch(a, _), Patch(b, _))
+            | (Post(a, _), Post(b, _)) => a.cmp(b),
             _ => {
                 // Ordered composite kinds compare by kind (alpha < beta < pre < rc < patch/post).
                 if let (Some(a), Some(b)) = (self.composite_rank(), other.composite_rank())
@@ -177,7 +214,10 @@ pub struct Version {
 
 impl Version {
     pub fn new(text: &str) -> Version {
-        Version { text: text.to_owned(), tokens: tokenize(text) }
+        Version {
+            text: text.to_owned(),
+            tokens: tokenize(text),
+        }
     }
 
     pub fn as_str(&self) -> &str {
@@ -231,7 +271,11 @@ impl Version {
     }
 
     pub fn major(&self) -> String {
-        self.text.split(['.', '-', '_']).next().unwrap_or("").to_owned()
+        self.text
+            .split(['.', '-', '_'])
+            .next()
+            .unwrap_or("")
+            .to_owned()
     }
 }
 
@@ -249,13 +293,21 @@ impl PkgVersion {
             && !revision.is_empty()
             && revision.bytes().all(|b| b.is_ascii_digit())
         {
-            return PkgVersion { version: Version::new(version), revision: revision.parse().unwrap_or(0) };
+            return PkgVersion {
+                version: Version::new(version),
+                revision: revision.parse().unwrap_or(0),
+            };
         }
-        PkgVersion { version: Version::new(text), revision: 0 }
+        PkgVersion {
+            version: Version::new(text),
+            revision: 0,
+        }
     }
 
     pub fn compare(&self, other: &PkgVersion) -> Ordering {
-        self.version.compare(&other.version).then(self.revision.cmp(&other.revision))
+        self.version
+            .compare(&other.version)
+            .then(self.revision.cmp(&other.revision))
     }
 }
 
@@ -278,8 +330,16 @@ mod tests {
     use super::*;
 
     fn lt(a: &str, b: &str) {
-        assert_eq!(Version::new(a).compare(&Version::new(b)), Ordering::Less, "{a} < {b}");
-        assert_eq!(Version::new(b).compare(&Version::new(a)), Ordering::Greater, "{b} > {a}");
+        assert_eq!(
+            Version::new(a).compare(&Version::new(b)),
+            Ordering::Less,
+            "{a} < {b}"
+        );
+        assert_eq!(
+            Version::new(b).compare(&Version::new(a)),
+            Ordering::Greater,
+            "{b} > {a}"
+        );
     }
 
     #[test]
@@ -294,15 +354,27 @@ mod tests {
         lt("2.0", "HEAD");
         lt("1.2.3", "1.2.3.post1");
         lt("2024.01.01", "2024.10.01");
-        assert_eq!(Version::new("1.0").compare(&Version::new("1.0.0")), Ordering::Equal);
-        assert_eq!(Version::new("01").compare(&Version::new("1")), Ordering::Equal);
+        assert_eq!(
+            Version::new("1.0").compare(&Version::new("1.0.0")),
+            Ordering::Equal
+        );
+        assert_eq!(
+            Version::new("01").compare(&Version::new("1")),
+            Ordering::Equal
+        );
     }
 
     #[test]
     fn pkg_version_compares_revision_last() {
-        assert_eq!(compare_pkg_versions("1.25.0_2", "1.25.0_1"), Ordering::Greater);
+        assert_eq!(
+            compare_pkg_versions("1.25.0_2", "1.25.0_1"),
+            Ordering::Greater
+        );
         assert_eq!(compare_pkg_versions("1.25.0", "1.25.0_1"), Ordering::Less);
-        assert_eq!(compare_pkg_versions("1.26.0", "1.25.0_9"), Ordering::Greater);
+        assert_eq!(
+            compare_pkg_versions("1.26.0", "1.25.0_9"),
+            Ordering::Greater
+        );
         assert_eq!(PkgVersion::parse("3.5.0_1").to_string(), "3.5.0_1");
     }
 }

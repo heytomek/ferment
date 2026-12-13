@@ -25,20 +25,51 @@ enum Strategy {
 }
 
 static LOCALEDIR_RX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:locale|man)/(?:[a-z]{2}|C|POSIX)(?:_[A-Z]{2})?(?:\.[a-zA-Z\-0-9]+(?:@.+)?)?").expect("valid regex")
+    Regex::new(r"(?:locale|man)/(?:[a-z]{2}|C|POSIX)(?:_[A-Z]{2})?(?:\.[a-zA-Z\-0-9]+(?:@.+)?)?")
+        .expect("valid regex")
 });
 static INFOFILE_RX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"info/(?:[^.].*?\.info(?:\.gz)?|dir)$").expect("valid regex"));
 static FRAMEWORK_RX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[^/]*\.framework(/Versions)?$").expect("valid regex"));
-static PYTHON_LIB_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^python[23]\.\d+").expect("valid regex"));
-static POSTGRES_RX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^postgresql@\d+").expect("valid regex"));
+static PYTHON_LIB_RX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^python[23]\.\d+").expect("valid regex"));
+static POSTGRES_RX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^postgresql@\d+").expect("valid regex"));
 
 const SHARE_PATHS: [&str; 32] = [
-    "aclocal", "cps", "doc", "info", "java", "locale", "man", "man/man1", "man/man2", "man/man3", "man/man4",
-    "man/man5", "man/man6", "man/man7", "man/man8", "man/cat1", "man/cat2", "man/cat3", "man/cat4", "man/cat5",
-    "man/cat6", "man/cat7", "man/cat8", "applications", "gnome", "gnome/help", "icons", "mime", "mime/packages",
-    "mime-info", "pixmaps", "postgresql",
+    "aclocal",
+    "cps",
+    "doc",
+    "info",
+    "java",
+    "locale",
+    "man",
+    "man/man1",
+    "man/man2",
+    "man/man3",
+    "man/man4",
+    "man/man5",
+    "man/man6",
+    "man/man7",
+    "man/man8",
+    "man/cat1",
+    "man/cat2",
+    "man/cat3",
+    "man/cat4",
+    "man/cat5",
+    "man/cat6",
+    "man/cat7",
+    "man/cat8",
+    "applications",
+    "gnome",
+    "gnome/help",
+    "icons",
+    "mime",
+    "mime/packages",
+    "mime-info",
+    "pixmaps",
+    "postgresql",
 ];
 
 /// brew's per-directory strategy. `rel` is relative to the top directory.
@@ -47,12 +78,18 @@ fn strategy(top: &str, rel: &str) -> Strategy {
         "etc" => Strategy::Mkpath,
         "bin" | "sbin" => Strategy::SkipDir,
         "include" => {
-            if POSTGRES_RX.is_match(rel) { Strategy::Mkpath } else { Strategy::Link }
+            if POSTGRES_RX.is_match(rel) {
+                Strategy::Mkpath
+            } else {
+                Strategy::Link
+            }
         }
         "share" => {
             if INFOFILE_RX.is_match(rel) {
                 Strategy::Info
-            } else if rel == "locale/locale.alias" || (rel.starts_with("icons/") && rel.ends_with("/icon-theme.cache")) {
+            } else if rel == "locale/locale.alias"
+                || (rel.starts_with("icons/") && rel.ends_with("/icon-theme.cache"))
+            {
                 Strategy::SkipFile
             } else if LOCALEDIR_RX.is_match(rel)
                 || rel.starts_with("icons/")
@@ -74,10 +111,23 @@ fn strategy(top: &str, rel: &str) -> Strategy {
         "lib" => {
             if rel == "charset.alias" {
                 Strategy::SkipFile
-            } else if matches!(rel, "cps" | "pkgconfig" | "cmake" | "dtrace" | "ghc" | "php")
-                || ["gdk-pixbuf", "gio", "lua", "mecab", "node", "ocaml", "perl5", "pypy", "R", "ruby"]
-                    .iter()
-                    .any(|prefix| rel.starts_with(prefix))
+            } else if matches!(
+                rel,
+                "cps" | "pkgconfig" | "cmake" | "dtrace" | "ghc" | "php"
+            ) || [
+                "gdk-pixbuf",
+                "gio",
+                "lua",
+                "mecab",
+                "node",
+                "ocaml",
+                "perl5",
+                "pypy",
+                "R",
+                "ruby",
+            ]
+            .iter()
+            .any(|prefix| rel.starts_with(prefix))
                 || POSTGRES_RX.is_match(rel)
                 || PYTHON_LIB_RX.is_match(rel)
             {
@@ -87,7 +137,11 @@ fn strategy(top: &str, rel: &str) -> Strategy {
             }
         }
         "Frameworks" => {
-            if FRAMEWORK_RX.is_match(rel) { Strategy::Mkpath } else { Strategy::Link }
+            if FRAMEWORK_RX.is_match(rel) {
+                Strategy::Mkpath
+            } else {
+                Strategy::Link
+            }
         }
         _ => Strategy::Link,
     }
@@ -96,7 +150,15 @@ fn strategy(top: &str, rel: &str) -> Strategy {
 /// Top-level keg directories that `link` walks, in brew's order.
 fn link_dirs() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
-        &["etc", "bin", "sbin", "include", "share", "lib", "Frameworks"]
+        &[
+            "etc",
+            "bin",
+            "sbin",
+            "include",
+            "share",
+            "lib",
+            "Frameworks",
+        ]
     } else {
         &["etc", "bin", "sbin", "include", "share", "lib"]
     }
@@ -105,7 +167,16 @@ fn link_dirs() -> &'static [&'static str] {
 /// Top-level keg directories that `unlink` walks.
 fn unlink_dirs() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
-        &["bin", "etc", "include", "lib", "sbin", "share", "var", "Frameworks"]
+        &[
+            "bin",
+            "etc",
+            "include",
+            "lib",
+            "sbin",
+            "share",
+            "var",
+            "Frameworks",
+        ]
     } else {
         &["bin", "etc", "include", "lib", "sbin", "share", "var"]
     }
@@ -137,7 +208,11 @@ fn resolved(link: &Path) -> Option<PathBuf> {
 pub fn relative_path(from: &Path, to: &Path) -> PathBuf {
     let from: Vec<Component<'_>> = from.components().collect();
     let to_parts: Vec<Component<'_>> = to.components().collect();
-    let common = from.iter().zip(&to_parts).take_while(|(a, b)| a == b).count();
+    let common = from
+        .iter()
+        .zip(&to_parts)
+        .take_while(|(a, b)| a == b)
+        .count();
     let mut out = PathBuf::new();
     for _ in common..from.len() {
         out.push("..");
@@ -179,20 +254,31 @@ struct Linker<'a> {
 /// Which formula's keg a prefix path belongs to, if it is a Cellar symlink.
 fn owning_formula(paths: &Paths, target: &Path) -> Option<String> {
     let relative = target.strip_prefix(&paths.cellar).ok()?;
-    relative.components().next().map(|part| part.as_os_str().to_string_lossy().into_owned())
+    relative
+        .components()
+        .next()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
 }
 
 impl Linker<'_> {
     fn link_file(&mut self, dst: &Path, src: &Path, rel_to_keg: &Path) -> Result<()> {
         let existing = std::fs::symlink_metadata(dst).ok();
-        if existing.as_ref().is_some_and(|meta| meta.file_type().is_symlink()) && resolved(dst).as_deref() == Some(src) {
+        if existing
+            .as_ref()
+            .is_some_and(|meta| meta.file_type().is_symlink())
+            && resolved(dst).as_deref() == Some(src)
+        {
             return Ok(());
         }
         if self.options.dry_run {
             if self.options.overwrite {
                 if existing.is_some() {
                     self.report.listed.push(match resolved(dst) {
-                        Some(target) if existing.as_ref().is_some_and(|meta| meta.file_type().is_symlink()) => {
+                        Some(target)
+                            if existing
+                                .as_ref()
+                                .is_some_and(|meta| meta.file_type().is_symlink()) =>
+                        {
                             format!("{} -> {}", dst.display(), target.display())
                         }
                         _ => dst.display().to_string(),
@@ -252,11 +338,15 @@ impl Linker<'_> {
     /// real directory whose children link to that keg ("explode" it). Returns
     /// true when `dst` is now a real directory to descend into.
     fn resolve_conflict(&mut self, dst: &Path) -> Result<bool> {
-        let Ok(meta) = std::fs::symlink_metadata(dst) else { return Ok(false) };
+        let Ok(meta) = std::fs::symlink_metadata(dst) else {
+            return Ok(false);
+        };
         if !meta.file_type().is_symlink() {
             return Ok(false);
         }
-        let Some(target) = resolved(dst) else { return Ok(false) };
+        let Some(target) = resolved(dst) else {
+            return Ok(false);
+        };
         match std::fs::symlink_metadata(&target) {
             Err(_) => {
                 if !self.options.dry_run {
@@ -286,7 +376,9 @@ impl Linker<'_> {
     }
 
     fn walk(&mut self, top: &str, dir: &Path, rel_to_top: &Path) -> Result<()> {
-        let Ok(entries) = std::fs::read_dir(dir) else { return Ok(()) };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Ok(());
+        };
         let mut entries: Vec<_> = entries.flatten().collect();
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries {
@@ -296,12 +388,18 @@ impl Linker<'_> {
             let rel_str = rel.to_string_lossy();
             let rel_to_keg = Path::new(top).join(&rel);
             let dst = self.paths.prefix.join(&rel_to_keg);
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             if kind.is_symlink() || kind.is_file() {
                 if file_name == ".DS_Store" {
                     continue;
                 }
-                let resolved_src = if kind.is_symlink() { resolved(&src).unwrap_or_else(|| src.clone()) } else { src.clone() };
+                let resolved_src = if kind.is_symlink() {
+                    resolved(&src).unwrap_or_else(|| src.clone())
+                } else {
+                    src.clone()
+                };
                 if resolved_src == dst {
                     continue;
                 }
@@ -312,7 +410,9 @@ impl Linker<'_> {
                     continue;
                 }
                 let extension = src.extension().and_then(|ext| ext.to_str());
-                if matches!(extension, Some("pyc" | "pyo")) && src.to_string_lossy().contains("/site-packages/") {
+                if matches!(extension, Some("pyc" | "pyo"))
+                    && src.to_string_lossy().contains("/site-packages/")
+                {
                     continue;
                 }
                 match strategy(top, &rel_str) {
@@ -341,7 +441,8 @@ impl Linker<'_> {
                     Strategy::SkipDir => {}
                     Strategy::Mkpath => {
                         if !self.resolve_conflict(&dst)? && !self.options.dry_run {
-                            std::fs::create_dir_all(&dst).with_context(|| format!("create {}", dst.display()))?;
+                            std::fs::create_dir_all(&dst)
+                                .with_context(|| format!("create {}", dst.display()))?;
                         }
                         self.walk(top, &src, &rel)?;
                     }
@@ -374,7 +475,9 @@ fn install_info(page: &Path, dir_file: &Path) {
 pub fn optlink(paths: &Paths, keg: &Keg, aliases: &[String]) -> Result<()> {
     let opt = paths.opt();
     std::fs::create_dir_all(&opt).with_context(|| format!("create {}", opt.display()))?;
-    for name in std::iter::once(&keg.name).chain(aliases.iter().filter(|alias| !alias.contains('/'))) {
+    for name in
+        std::iter::once(&keg.name).chain(aliases.iter().filter(|alias| !alias.contains('/')))
+    {
         let link = opt.join(name);
         if std::fs::symlink_metadata(&link).is_ok() {
             std::fs::remove_file(&link).with_context(|| format!("replace {}", link.display()))?;
@@ -393,11 +496,18 @@ pub fn link(paths: &Paths, keg: &Keg, options: LinkOptions) -> Result<LinkReport
         bail!(
             "Cannot link {}\nAnother version is already linked: {}\nRun `fm unlink {}` first",
             keg.name,
-            std::fs::canonicalize(&record).unwrap_or(record.clone()).display(),
+            std::fs::canonicalize(&record)
+                .unwrap_or(record.clone())
+                .display(),
             keg.name
         );
     }
-    let mut linker = Linker { paths, keg, options, report: LinkReport::default() };
+    let mut linker = Linker {
+        paths,
+        keg,
+        options,
+        report: LinkReport::default(),
+    };
     let result = (|| -> Result<()> {
         for top in link_dirs() {
             let root = keg.path.join(top);
@@ -426,9 +536,19 @@ pub fn link(paths: &Paths, keg: &Keg, options: LinkOptions) -> Result<LinkReport
 /// Directories that must stay even when empty.
 fn must_exist(paths: &Paths, dir: &Path) -> bool {
     let prefix = &paths.prefix;
-    ["bin", "etc", "include", "lib", "opt", "sbin", "share", "var/homebrew/linked", "Frameworks"]
-        .iter()
-        .any(|keep| dir == prefix.join(keep))
+    [
+        "bin",
+        "etc",
+        "include",
+        "lib",
+        "opt",
+        "sbin",
+        "share",
+        "var/homebrew/linked",
+        "Frameworks",
+    ]
+    .iter()
+    .any(|keep| dir == prefix.join(keep))
 }
 
 /// Remove every prefix symlink that points into `keg`. Returns the count.
@@ -441,18 +561,25 @@ pub fn unlink(paths: &Paths, keg: &Keg, dry_run: bool) -> Result<usize> {
         .filter(|dir| dir.is_dir())
         .collect();
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let src = entry.path();
-            let Ok(rel) = src.strip_prefix(&keg.path) else { continue };
+            let Ok(rel) = src.strip_prefix(&keg.path) else {
+                continue;
+            };
             let dst = paths.prefix.join(rel);
-            let Ok(meta) = std::fs::symlink_metadata(&dst) else { continue };
+            let Ok(meta) = std::fs::symlink_metadata(&dst) else {
+                continue;
+            };
             if meta.file_type().is_symlink() {
                 if resolved(&dst).as_deref() == Some(src.as_path()) {
                     if dry_run {
                         println!("{}", dst.display());
                     } else {
-                        std::fs::remove_file(&dst).with_context(|| format!("remove {}", dst.display()))?;
+                        std::fs::remove_file(&dst)
+                            .with_context(|| format!("remove {}", dst.display()))?;
                     }
                     removed += 1;
                 }
@@ -474,7 +601,8 @@ pub fn unlink(paths: &Paths, keg: &Keg, dry_run: bool) -> Result<usize> {
         }
         let record = paths.linked().join(&keg.name);
         if resolved(&record).as_deref() == Some(keg.path.as_path()) {
-            std::fs::remove_file(&record).with_context(|| format!("remove {}", record.display()))?;
+            std::fs::remove_file(&record)
+                .with_context(|| format!("remove {}", record.display()))?;
         }
     }
     Ok(removed)
@@ -552,9 +680,17 @@ mod tests {
             std::fs::read_link(dir.path().join("share/man/man1/foo.1")).unwrap(),
             Path::new("../../../Cellar/foo/1.0/share/man/man1/foo.1")
         );
-        assert!(std::fs::symlink_metadata(dir.path().join("share/foo")).unwrap().file_type().is_symlink());
+        assert!(
+            std::fs::symlink_metadata(dir.path().join("share/foo"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert!(!dir.path().join("libexec").exists());
-        assert_eq!(std::fs::read_link(paths.opt().join("foo")).unwrap(), Path::new("../Cellar/foo/1.0"));
+        assert_eq!(
+            std::fs::read_link(paths.opt().join("foo")).unwrap(),
+            Path::new("../Cellar/foo/1.0")
+        );
         assert_eq!(
             std::fs::read_link(paths.linked().join("foo")).unwrap(),
             Path::new("../../../Cellar/foo/1.0")
@@ -573,10 +709,23 @@ mod tests {
         touch(&keg.path.join("bin/a"));
         touch(&keg.path.join("bin/b"));
         touch(&dir.path().join("bin/b"));
-        let error = link(&paths, &keg, LinkOptions::default()).unwrap_err().to_string();
+        let error = link(&paths, &keg, LinkOptions::default())
+            .unwrap_err()
+            .to_string();
         assert!(error.starts_with("Could not symlink bin/b"), "{error}");
-        assert!(!dir.path().join("bin/a").exists(), "partial links are rolled back");
-        let report = link(&paths, &keg, LinkOptions { overwrite: true, dry_run: false }).unwrap();
+        assert!(
+            !dir.path().join("bin/a").exists(),
+            "partial links are rolled back"
+        );
+        let report = link(
+            &paths,
+            &keg,
+            LinkOptions {
+                overwrite: true,
+                dry_run: false,
+            },
+        )
+        .unwrap();
         assert_eq!(report.created, 2);
     }
 
@@ -591,7 +740,12 @@ mod tests {
         link(&paths, &first, LinkOptions::default()).unwrap();
         link(&paths, &second, LinkOptions::default()).unwrap();
         let common = dir.path().join("share/common");
-        assert!(!std::fs::symlink_metadata(&common).unwrap().file_type().is_symlink());
+        assert!(
+            !std::fs::symlink_metadata(&common)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert!(common.join("a").exists() && common.join("b").exists());
     }
 }

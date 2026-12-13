@@ -21,11 +21,19 @@ fn sentence(items: &[String]) -> String {
 pub fn remove_keg(paths: &Paths, keg: &Keg, quiet: bool) -> Result<()> {
     if !quiet {
         let shown = std::fs::canonicalize(&keg.path).unwrap_or(keg.path.clone());
-        println!("Uninstalling {}... ({})", shown.display(), cellar::abv(&keg.path));
+        println!(
+            "Uninstalling {}... ({})",
+            shown.display(),
+            cellar::abv(&keg.path)
+        );
     }
     link::unlink(paths, keg, false)?;
     install::make_writable_and_remove(&keg.path).map_err(|error| {
-        anyhow!("Could not remove {} keg! Do so manually:\n  sudo rm -rf {}\n({error})", keg.name, keg.path.display())
+        anyhow!(
+            "Could not remove {} keg! Do so manually:\n  sudo rm -rf {}\n({error})",
+            keg.name,
+            keg.path.display()
+        )
     })?;
     let rack = paths.cellar.join(&keg.name);
     let _ = std::fs::remove_dir(&rack);
@@ -50,8 +58,13 @@ fn dependents(ctx: &mut Ctx, targets: &HashSet<String>) -> Result<HashMap<String
         if targets.contains(&name) {
             continue;
         }
-        let Some(keg) = cellar::current_keg(&paths, &name) else { continue };
-        let deps: Vec<String> = match keg.receipt().and_then(|receipt| receipt.runtime_dependencies) {
+        let Some(keg) = cellar::current_keg(&paths, &name) else {
+            continue;
+        };
+        let deps: Vec<String> = match keg
+            .receipt()
+            .and_then(|receipt| receipt.runtime_dependencies)
+        {
             Some(deps) => deps.into_iter().map(|dep| dep.full_name).collect(),
             None => {
                 let index = ctx.index()?;
@@ -82,7 +95,9 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let dry_run = args.flag(&["--dry-run", "-n"]);
     let names = args.named()?;
     if names.is_empty() {
-        bail!("Invalid usage: This command requires at least 1 installed formula or cask argument.\nExample: fm uninstall wget");
+        bail!(
+            "Invalid usage: This command requires at least 1 installed formula or cask argument.\nExample: fm uninstall wget"
+        );
     }
     let paths = ctx.config.paths.clone();
     let mut formulae = Vec::new();
@@ -97,12 +112,15 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             casks.push(short);
         } else {
             // Resolve aliases and renames through the index.
-            let resolved = ctx
-                .index()
-                .ok()
-                .and_then(|index| index.resolve_formula(name).map(|id| index.formula_name(id).to_owned()));
+            let resolved = ctx.index().ok().and_then(|index| {
+                index
+                    .resolve_formula(name)
+                    .map(|id| index.formula_name(id).to_owned())
+            });
             match resolved {
-                Some(canonical) if !cellar::kegs(&paths, &canonical).is_empty() && !cask_only => formulae.push(canonical),
+                Some(canonical) if !cellar::kegs(&paths, &canonical).is_empty() && !cask_only => {
+                    formulae.push(canonical)
+                }
                 _ => bail!("No such keg: {}", paths.cellar.join(&short).display()),
             }
         }
@@ -127,8 +145,16 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                 }
             }
             by.sort();
-            let (it, are) = if kegs.len() == 1 { ("it is", "is") } else { ("they are", "are") };
-            let (_, which) = if by.len() == 1 { ("", "is") } else { ("", "are") };
+            let (it, are) = if kegs.len() == 1 {
+                ("it is", "is")
+            } else {
+                ("they are", "are")
+            };
+            let (_, which) = if by.len() == 1 {
+                ("", "is")
+            } else {
+                ("", "are")
+            };
             let _ = are;
             bail!(
                 "Refusing to uninstall {}\nbecause {it} required by {}, which {which} currently installed.\nYou can override this and force removal with:\n  fm uninstall --ignore-dependencies {}",
@@ -142,7 +168,9 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let mut code = 0;
     for name in &formulae {
         if !force && cellar::pinned_version(&paths, name).is_some() {
-            ui::error(&format!("{name} is pinned. You must unpin it to uninstall."));
+            ui::error(&format!(
+                "{name} is pinned. You must unpin it to uninstall."
+            ));
             code = 1;
             continue;
         }
@@ -157,7 +185,11 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         };
         for keg in &selected {
             if dry_run {
-                println!("Would uninstall {} ({})", keg.path.display(), cellar::abv(&keg.path));
+                println!(
+                    "Would uninstall {} ({})",
+                    keg.path.display(),
+                    cellar::abv(&keg.path)
+                );
                 continue;
             }
             remove_keg(&paths, keg, ctx.quiet)?;
@@ -167,7 +199,11 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             if let Some(left) = remaining.last() {
                 println!(
                     "{name} {} is still installed.\nTo remove all versions, run:\n  fm uninstall --force {name}",
-                    remaining.iter().map(|keg| keg.version.as_str()).collect::<Vec<_>>().join(", ")
+                    remaining
+                        .iter()
+                        .map(|keg| keg.version.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 );
                 let _ = link::optlink(&paths, left, &[]);
             }
@@ -206,11 +242,21 @@ pub fn autoremove(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         return Ok(0);
     }
     removable.sort();
-    let noun = if removable.len() == 1 { "formula" } else { "formulae" };
-    if dry_run {
-        ui::ohai(&format!("Would autoremove {} unneeded {noun}:", removable.len()));
+    let noun = if removable.len() == 1 {
+        "formula"
     } else {
-        ui::ohai(&format!("Autoremoving {} unneeded {noun}:", removable.len()));
+        "formulae"
+    };
+    if dry_run {
+        ui::ohai(&format!(
+            "Would autoremove {} unneeded {noun}:",
+            removable.len()
+        ));
+    } else {
+        ui::ohai(&format!(
+            "Autoremoving {} unneeded {noun}:",
+            removable.len()
+        ));
     }
     for name in removable {
         println!("{name}");
@@ -224,7 +270,10 @@ mod tests {
 
     #[test]
     fn sentences() {
-        assert_eq!(sentence(&["a".into(), "b".into(), "c".into()]), "a, b and c");
+        assert_eq!(
+            sentence(&["a".into(), "b".into(), "c".into()]),
+            "a, b and c"
+        );
         assert_eq!(sentence(&["curl".into(), "wget".into()]), "curl and wget");
     }
 }

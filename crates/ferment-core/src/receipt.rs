@@ -30,15 +30,22 @@ pub fn build(config: &Config, index: &Index, input: &ReceiptInput<'_>) -> Value 
     let mut out = Map::new();
     out.insert(
         "homebrew_version".into(),
-        from_tab("homebrew_version").unwrap_or_else(|| Value::String(index.meta.homebrew_version.clone())),
+        from_tab("homebrew_version")
+            .unwrap_or_else(|| Value::String(index.meta.homebrew_version.clone())),
     );
     out.insert("used_options".into(), json!([]));
     out.insert("unused_options".into(), json!([]));
     out.insert("built_as_bottle".into(), Value::Bool(true));
-    if let Some(cellar) = record.bottle_cellar.as_deref().filter(|cellar| cellar.starts_with('/'))
+    if let Some(cellar) = record
+        .bottle_cellar
+        .as_deref()
+        .filter(|cellar| cellar.starts_with('/'))
         && let Some(prefix) = Path::new(cellar).parent()
     {
-        out.insert("built_prefix".into(), Value::String(prefix.to_string_lossy().into_owned()));
+        out.insert(
+            "built_prefix".into(),
+            Value::String(prefix.to_string_lossy().into_owned()),
+        );
     }
     if let Some(padded) = from_tab("padded_prefix") {
         out.insert("padded_prefix".into(), padded);
@@ -57,11 +64,17 @@ pub fn build(config: &Config, index: &Index, input: &ReceiptInput<'_>) -> Value 
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
     out.insert("time".into(), json!(now));
-    out.insert("source_modified_time".into(), from_tab("source_modified_time").unwrap_or(json!(0)));
+    out.insert(
+        "source_modified_time".into(),
+        from_tab("source_modified_time").unwrap_or(json!(0)),
+    );
     if let Some(stdlib) = from_tab("stdlib").filter(|value| !value.is_null()) {
         out.insert("stdlib".into(), stdlib);
     }
-    out.insert("compiler".into(), from_tab("compiler").unwrap_or_else(|| json!("clang")));
+    out.insert(
+        "compiler".into(),
+        from_tab("compiler").unwrap_or_else(|| json!("clang")),
+    );
     out.insert("aliases".into(), json!(record.aliases));
     let deps: Vec<Value> = input
         .runtime_dependencies
@@ -71,8 +84,14 @@ pub fn build(config: &Config, index: &Index, input: &ReceiptInput<'_>) -> Value 
             entry.insert("full_name".into(), json!(index.formula_name(dep.id)));
             entry.insert("version".into(), json!(index.formula_version(dep.id)));
             entry.insert("revision".into(), json!(index.formula_revision(dep.id)));
-            entry.insert("bottle_rebuild".into(), json!(index.formula_rebuild(dep.id)));
-            entry.insert("pkg_version".into(), json!(index.formula_pkg_version(dep.id)));
+            entry.insert(
+                "bottle_rebuild".into(),
+                json!(index.formula_rebuild(dep.id)),
+            );
+            entry.insert(
+                "pkg_version".into(),
+                json!(index.formula_pkg_version(dep.id)),
+            );
             entry.insert("declared_directly".into(), json!(dep.declared_directly));
             if let Ok(dep_record) = index.formula_record(dep.id)
                 && let Some(compatibility) = dep_record.compatibility_version
@@ -101,7 +120,10 @@ pub fn build(config: &Config, index: &Index, input: &ReceiptInput<'_>) -> Value 
         }),
     );
     out.insert("arch".into(), json!(config.platform.arch_name()));
-    out.insert("built_on".into(), from_tab("built_on").unwrap_or(Value::Null));
+    out.insert(
+        "built_on".into(),
+        from_tab("built_on").unwrap_or(Value::Null),
+    );
     Value::Object(out)
 }
 

@@ -96,7 +96,10 @@ pub struct Dependency {
 /// `:arch`) are returned too; callers skip names that start with `:`.
 pub fn parse_dependency(value: &Value) -> Option<Dependency> {
     match value {
-        Value::String(name) => Some(Dependency { name: name.clone(), tags: DepTags::default() }),
+        Value::String(name) => Some(Dependency {
+            name: name.clone(),
+            tags: DepTags::default(),
+        }),
         Value::Object(map) => {
             let (name, tags) = map.iter().next()?;
             let mut bits = 0;
@@ -111,7 +114,10 @@ pub fn parse_dependency(value: &Value) -> Option<Dependency> {
                 }
                 _ => {}
             }
-            Some(Dependency { name: name.clone(), tags: DepTags(bits) })
+            Some(Dependency {
+                name: name.clone(),
+                tags: DepTags(bits),
+            })
         }
         _ => None,
     }
@@ -195,7 +201,9 @@ impl FormulaRecord {
 
     /// Keg-only after Homebrew's Linux rule: reasons about macOS do not apply there.
     pub fn is_keg_only_on(&self, platform: &crate::config::Platform) -> bool {
-        let Some(args) = &self.keg_only_args else { return false };
+        let Some(args) = &self.keg_only_args else {
+            return false;
+        };
         if platform.is_macos() {
             return true;
         }
@@ -270,11 +278,19 @@ pub fn license_to_string(value: &Value) -> String {
             };
             let joiner = if key == ":any_of" { " or " } else { " and " };
             match items {
-                Value::Array(list) => list.iter().map(license_to_string).collect::<Vec<_>>().join(joiner),
+                Value::Array(list) => list
+                    .iter()
+                    .map(license_to_string)
+                    .collect::<Vec<_>>()
+                    .join(joiner),
                 other => license_to_string(other),
             }
         }
-        Value::Array(list) => list.iter().map(license_to_string).collect::<Vec<_>>().join(" and "),
+        Value::Array(list) => list
+            .iter()
+            .map(license_to_string)
+            .collect::<Vec<_>>()
+            .join(" and "),
         _ => String::new(),
     }
 }
@@ -348,13 +364,17 @@ mod tests {
 
     #[test]
     fn uses_from_macos_reads_since() {
-        let (name, _, since) = parse_uses_from_macos(&json!(["expat", {":since": ":sequoia"}])).unwrap();
+        let (name, _, since) =
+            parse_uses_from_macos(&json!(["expat", {":since": ":sequoia"}])).unwrap();
         assert_eq!(name, "expat");
         assert_eq!(since.as_deref(), Some("sequoia"));
     }
 
     #[test]
     fn license_renders_any_of() {
-        assert_eq!(license_to_string(&json!({":any_of": ["MIT", "Apache-2.0"]})), "MIT or Apache-2.0");
+        assert_eq!(
+            license_to_string(&json!({":any_of": ["MIT", "Apache-2.0"]})),
+            "MIT or Apache-2.0"
+        );
     }
 }

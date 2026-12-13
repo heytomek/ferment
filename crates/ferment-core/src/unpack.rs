@@ -19,7 +19,12 @@ pub struct HashingReader<R> {
 
 impl<R: Read> HashingReader<R> {
     pub fn new(inner: R, copy: Option<File>) -> HashingReader<R> {
-        HashingReader { inner, hasher: Sha256::new(), copy, bytes: 0 }
+        HashingReader {
+            inner,
+            hasher: Sha256::new(),
+            copy,
+            bytes: 0,
+        }
     }
 
     /// Read to the end (so trailing bytes after the tar end are hashed too)
@@ -63,7 +68,13 @@ pub struct Unpacked {
 fn is_binary_magic(head: &[u8]) -> bool {
     matches!(
         head.get(..4),
-        Some([0xcf, 0xfa, 0xed, 0xfe] | [0xce, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe] | [0xca, 0xfe, 0xba, 0xbf] | [0x7f, b'E', b'L', b'F'])
+        Some(
+            [0xcf, 0xfa, 0xed, 0xfe]
+                | [0xce, 0xfa, 0xed, 0xfe]
+                | [0xca, 0xfe, 0xba, 0xbe]
+                | [0xca, 0xfe, 0xba, 0xbf]
+                | [0x7f, b'E', b'L', b'F']
+        )
     )
 }
 
@@ -87,9 +98,22 @@ fn safe_relative(path: &Path) -> Result<PathBuf> {
 ///
 /// `needles` are byte strings (such as `@@HOMEBREW_`) whose presence marks a
 /// file for relocation. `with_magic` also marks every Mach-O/ELF file.
-pub fn untar(reader: impl Read, root: &Path, needles: &[&[u8]], with_magic: bool) -> Result<Unpacked> {
-    let finders: Vec<memchr::memmem::Finder<'_>> = needles.iter().map(|n| memchr::memmem::Finder::new(n)).collect();
-    let overlap = needles.iter().map(|n| n.len()).max().unwrap_or(1).saturating_sub(1);
+pub fn untar(
+    reader: impl Read,
+    root: &Path,
+    needles: &[&[u8]],
+    with_magic: bool,
+) -> Result<Unpacked> {
+    let finders: Vec<memchr::memmem::Finder<'_>> = needles
+        .iter()
+        .map(|n| memchr::memmem::Finder::new(n))
+        .collect();
+    let overlap = needles
+        .iter()
+        .map(|n| n.len())
+        .max()
+        .unwrap_or(1)
+        .saturating_sub(1);
     let mut archive = tar::Archive::new(reader);
     let mut out = Unpacked::default();
     let mut buffer = vec![0u8; 256 * 1024];
@@ -119,7 +143,10 @@ pub fn untar(reader: impl Read, root: &Path, needles: &[&[u8]], with_magic: bool
                     match fs::create_dir(&target) {
                         Ok(()) => {}
                         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                        Err(error) => return Err(error).with_context(|| format!("create {}", target.display())),
+                        Err(error) => {
+                            return Err(error)
+                                .with_context(|| format!("create {}", target.display()));
+                        }
                     }
                 }
                 // Directories keep their default mode until the end; a
@@ -187,7 +214,9 @@ pub fn untar(reader: impl Read, root: &Path, needles: &[&[u8]], with_magic: bool
                     file.set_permissions(permissions)?;
                 }
                 if let Some(mtime) = mtime {
-                    let _ = file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime));
+                    let _ = file.set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime),
+                    );
                 }
                 out.files += 1;
                 if matched {
@@ -207,8 +236,15 @@ pub fn untar(reader: impl Read, root: &Path, needles: &[&[u8]], with_magic: bool
 pub fn unpack_file(path: &Path, sha256: &str, root: &Path, needles: &[&[u8]]) -> Result<Unpacked> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut reader = HashingReader::new(io::BufReader::with_capacity(256 * 1024, file), None);
-    let unpacked = untar(flate2::read::GzDecoder::new(&mut reader), root, needles, true);
-    let (actual, _) = reader.finish().with_context(|| format!("read {}", path.display()))?;
+    let unpacked = untar(
+        flate2::read::GzDecoder::new(&mut reader),
+        root,
+        needles,
+        true,
+    );
+    let (actual, _) = reader
+        .finish()
+        .with_context(|| format!("read {}", path.display()))?;
     if actual != sha256 {
         let _ = fs::remove_dir_all(root);
         bail!(
@@ -242,20 +278,37 @@ mod tests {
         // Needle split across the 256 KiB read boundary.
         big[256 * 1024 - 5..256 * 1024 + 6].copy_from_slice(b"@@HOMEBREW_");
         let data = tarball(&[
-            ("foo/1.0/bin/tool", b"#!/bin/sh\necho @@HOMEBREW_PREFIX@@\n", 0o555),
+            (
+                "foo/1.0/bin/tool",
+                b"#!/bin/sh\necho @@HOMEBREW_PREFIX@@\n",
+                0o555,
+            ),
             ("foo/1.0/share/plain.txt", b"nothing here", 0o444),
             ("foo/1.0/lib/big.dat", &big, 0o644),
         ]);
         let dir = tempfile::tempdir().unwrap();
         let out = untar(&data[..], dir.path(), &[b"@@HOMEBREW_"], true).unwrap();
-        let mut found: Vec<_> = out.candidates.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let mut found: Vec<_> = out
+            .candidates
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
         found.sort();
         assert_eq!(found, ["foo/1.0/bin/tool", "foo/1.0/lib/big.dat"]);
         use std::os::unix::fs::PermissionsExt as _;
-        let mode = fs::metadata(dir.path().join("foo/1.0/share/plain.txt")).unwrap().permissions().mode();
+        let mode = fs::metadata(dir.path().join("foo/1.0/share/plain.txt"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o444);
-        let mtime = fs::metadata(dir.path().join("foo/1.0/bin/tool")).unwrap().modified().unwrap();
-        assert_eq!(mtime, std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000));
+        let mtime = fs::metadata(dir.path().join("foo/1.0/bin/tool"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(
+            mtime,
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)
+        );
     }
 
     #[test]

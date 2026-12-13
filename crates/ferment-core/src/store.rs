@@ -27,7 +27,9 @@ fn fingerprint(path: &Path) -> Option<(u64, u64)> {
 /// Write `bytes` to `path` through a temporary file and a rename, so readers
 /// never see a partial file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().context("a cache path has no parent directory")?;
+    let parent = path
+        .parent()
+        .context("a cache path has no parent directory")?;
     std::fs::create_dir_all(parent)
         .with_context(|| format!("create the cache directory {}", parent.display()))?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)
@@ -124,7 +126,10 @@ pub async fn update(config: &Config, force: bool) -> Result<UpdateOutcome> {
     let status = response.status();
     if status == reqwest::StatusCode::NOT_MODIFIED {
         // Touch the file so the auto-update interval restarts, as brew does.
-        let _ = std::fs::File::options().write(true).open(&jws).and_then(|file| file.set_modified(SystemTime::now()));
+        let _ = std::fs::File::options()
+            .write(true)
+            .open(&jws)
+            .and_then(|file| file.set_modified(SystemTime::now()));
         let index_path = index::index_path(&api, &tag);
         let source = fingerprint(&jws).unwrap_or_default();
         if Index::source_fingerprint(&index_path).is_some() {
@@ -148,7 +153,10 @@ pub async fn update(config: &Config, force: bool) -> Result<UpdateOutcome> {
         .get(reqwest::header::ETAG)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let body = response.bytes().await.with_context(|| format!("read the response from {url}"))?;
+    let body = response
+        .bytes()
+        .await
+        .with_context(|| format!("read the response from {url}"))?;
     let envelope = if gzipped {
         let mut decoded = Vec::with_capacity(body.len() * 4);
         flate2::read::MultiGzDecoder::new(&body[..])

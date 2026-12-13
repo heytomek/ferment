@@ -1,0 +1,260 @@
+//! `fm self-update`: replace the running `fm`/`ferment` binaries with the
+//! latest GitHub release, verified against its published sha256.
+
+use super::Ctx;
+use crate::args::Args;
+use anyhow::{Context as _, Result, bail};
+use ferment_core::ui;
+use sha2::Digest as _;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+const REPOSITORY: &str = "racetozero/ferment";
+const TAP_FORMULA: &str = "racetozero/tap/ferment";
+
+/// The release target triple of this build.
+fn target_triple() -> &'static str {
+    match (
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        cfg!(target_env = "musl"),
+    ) {
+        ("macos", "aarch64", _) => "aarch64-apple-darwin",
+        ("macos", _, _) => "x86_64-apple-darwin",
+        ("linux", "aarch64", true) => "aarch64-unknown-linux-musl",
+        ("linux", "aarch64", false) => "aarch64-unknown-linux-gnu",
+        ("linux", _, true) => "x86_64-unknown-linux-musl",
+        _ => "x86_64-unknown-linux-gnu",
+    }
+}
+
+fn parse_version(text: &str) -> Option<semver::Version> {
+    semver::Version::parse(text.trim().trim_start_matches('v')).ok()
+}
+
+/// The latest release tag, read from the `/releases/latest` redirect so no
+/// GitHub API token or rate limit is involved.
+async fn latest_version(client: &reqwest::Client, releases: &str) -> Result<semver::Version> {
+    let response = client
+        .get(format!("{releases}/latest"))
+        .send()
+        .await
+        .with_context(|| format!("check {releases}/latest for the newest ferment release"))?
+        .error_for_status()
+        .context("GitHub did not return the latest ferment release")?;
+    let final_url = response.url().as_str().trim_end_matches('/').to_owned();
+    let tag = final_url.rsplit('/').next().unwrap_or("");
+    parse_version(tag).with_context(|| {
+        format!("the latest release URL {final_url} does not end in a version tag")
+    })
+}
+
+/// Where the version check result is cached between runs.
+pub fn version_cache(ctx: &Ctx) -> PathBuf {
+    ctx.config.paths.cache.join("ferment/latest-version")
+}
+
+/// Refresh the cached latest version (called by `fm update`). Errors are
+/// silent: the check must never break `update`.
+pub async fn refresh_version_cache(path: PathBuf) {
+    let releases = format!("https://github.com/{REPOSITORY}/releases");
+    let Ok(client) = ferment_core::http::client() else {
+        return;
+    };
+    if let Ok(version) = latest_version(&client, &releases).await
+        && let Some(parent) = path.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+    {
+        let _ = std::fs::write(&path, version.to_string());
+    }
+}
+
+/// A one-line notice when the cached latest version is newer.
+pub fn update_notice(ctx: &Ctx) -> Option<String> {
+    let cached = std::fs::read_to_string(version_cache(ctx)).ok()?;
+    let latest = parse_version(&cached)?;
+    let current = parse_version(env!("CARGO_PKG_VERSION"))?;
+    (latest > current).then(|| {
+        let command = if installed_by_package_manager().is_some() {
+            format!("fm upgrade {TAP_FORMULA}")
+        } else {
+            "fm self-update".to_owned()
+        };
+        format!("A new ferment release is available: {current} -> {latest}. Run `{command}`.")
+    })
+}
+
+/// `Some(keg path)` when this binary lives in a Homebrew/ferment Cellar.
+fn installed_by_package_manager() -> Option<PathBuf> {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
+    exe.ancestors()
+        .find(|dir| {
+            dir.parent()
+                .is_some_and(|rack| rack.ends_with("Cellar/ferment"))
+        })
+        .map(Path::to_path_buf)
+}
+
+pub fn self_update(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    let check = args.flag(&["--check"]);
+    let force = args.flag(&["--force", "-f"]);
+    let requested = args.value("--version");
+    args.named()?;
+    if cfg!(debug_assertions) && !force {
+        bail!(
+            "`fm self-update` is disabled in debug builds. Install a release build, or pass --force to replace this binary anyway"
+        );
+    }
+    if let Some(command) = std::env::var("FERMENT_SELF_UPDATE_COMMAND")
+        .ok()
+        .filter(|command| !command.trim().is_empty())
+    {
+        let parts: Vec<&str> = command.split_whitespace().collect();
+        let status = std::process::Command::new(parts[0]).args(&parts[1..]).status().with_context(|| {
+            format!("run FERMENT_SELF_UPDATE_COMMAND (`{command}`). Check that `{}` is installed and on PATH", parts[0])
+        })?;
+        return Ok(u8::from(!status.success()));
+    }
+    if let Some(keg) = installed_by_package_manager() {
+        bail!(
+            "ferment at {} was installed by a package manager, so `fm self-update` will not replace it.\nRun `fm upgrade {TAP_FORMULA}` (or `brew upgrade {TAP_FORMULA}`) instead",
+            keg.display()
+        );
+    }
+
+    let releases = std::env::var("FERMENT_RELEASES_URL")
+        .unwrap_or_else(|_| format!("https://github.com/{REPOSITORY}/releases"));
+    let current = parse_version(env!("CARGO_PKG_VERSION")).context("parse this build's version")?;
+    let runtime = ferment_core::runtime()?;
+    let client = ferment_core::http::client()?;
+    let target = match requested {
+        Some(text) => parse_version(&text)
+            .with_context(|| format!("--version {text} is not a version such as 0.2.0"))?,
+        None => runtime.block_on(latest_version(&client, &releases))?,
+    };
+    if check {
+        if target > current {
+            println!("ferment {current} -> {target} is available. Run `fm self-update`.");
+            return Ok(1);
+        }
+        println!("ferment {current} is up to date.");
+        return Ok(0);
+    }
+    if target == current && !force {
+        println!("ferment {current} is up to date.");
+        return Ok(0);
+    }
+
+    let triple = target_triple();
+    let archive = format!("ferment-{triple}.tar.gz");
+    let base = format!("{releases}/download/v{target}");
+    ui::ohai(&format!("Downloading ferment {target} for {triple}"));
+    let (bytes, checksum) = runtime.block_on(async {
+        let get = |url: String| {
+            let client = client.clone();
+            async move {
+                let response = client
+                    .get(&url)
+                    .send()
+                    .await
+                    .with_context(|| format!("download {url}"))?;
+                let response = response
+                    .error_for_status()
+                    .with_context(|| format!("{url} is not available"))?;
+                anyhow::Ok(
+                    response
+                        .bytes()
+                        .await
+                        .with_context(|| format!("read {url}"))?,
+                )
+            }
+        };
+        tokio::try_join!(
+            get(format!("{base}/{archive}")),
+            get(format!("{base}/{archive}.sha256"))
+        )
+    })?;
+    let expected = String::from_utf8_lossy(&checksum)
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let actual: String = sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if expected.len() != 64 || actual != expected {
+        bail!(
+            "{archive} failed checksum verification (expected {expected}, got {actual}). Nothing was replaced; try again later"
+        );
+    }
+
+    let staging = tempfile::tempdir().context("create a staging directory for the update")?;
+    tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]))
+        .unpack(staging.path())
+        .with_context(|| format!("extract {archive}"))?;
+    let find = |name: &str| {
+        [
+            staging.path().join(format!("ferment-{triple}")).join(name),
+            staging.path().join(name),
+        ]
+        .into_iter()
+        .find(|path| path.is_file())
+    };
+    let exe = std::env::current_exe().context("find the running ferment binary")?;
+    let running_name = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("fm")
+        .to_owned();
+    let new_running = find(&running_name)
+        .with_context(|| format!("{archive} does not contain {running_name}"))?;
+    // Check that the new binary runs on this system before replacing anything.
+    let mut probe = String::new();
+    std::process::Command::new(&new_running)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| output.stdout.as_slice().read_to_string(&mut probe).ok())
+        .with_context(|| {
+            format!(
+                "the downloaded {running_name} does not run on this system; nothing was replaced"
+            )
+        })?;
+    self_replace::self_replace(&new_running).context("replace the running ferment binary")?;
+    // Replace the sibling binary (`ferment` next to `fm`, or the reverse).
+    for sibling in ["fm", "ferment"] {
+        if sibling == running_name {
+            continue;
+        }
+        let installed = exe.with_file_name(sibling);
+        if let (true, Some(new)) = (installed.exists(), find(sibling)) {
+            let temp = installed.with_file_name(format!(".{sibling}.update"));
+            std::fs::copy(&new, &temp).with_context(|| format!("stage {}", installed.display()))?;
+            std::fs::rename(&temp, &installed)
+                .with_context(|| format!("replace {}", installed.display()))?;
+        }
+    }
+    let _ = std::fs::remove_file(version_cache(ctx));
+    println!("Updated ferment {current} -> {target}.");
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_parse_with_or_without_v() {
+        assert_eq!(parse_version("v0.2.0"), Some(semver::Version::new(0, 2, 0)));
+        assert_eq!(
+            parse_version("0.2.0\n"),
+            Some(semver::Version::new(0, 2, 0))
+        );
+        assert!(parse_version("latest").is_none());
+        assert!(target_triple().contains('-'));
+    }
+}

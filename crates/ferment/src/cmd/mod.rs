@@ -16,6 +16,7 @@ mod maintenance;
 mod outdated;
 mod paths;
 mod search;
+mod self_update;
 mod uninstall;
 
 /// State shared by every command. The package index is opened lazily so
@@ -109,6 +110,8 @@ const COMMANDS: &[(&str, Command)] = &[
     ("update-if-needed", maintenance::update_if_needed),
     ("cleanup", maintenance::cleanup),
     ("postinstall", install::postinstall),
+    ("self-update", self_update::self_update),
+    ("selfupdate", self_update::self_update),
     ("post_install", install::postinstall),
 ];
 
@@ -129,11 +132,20 @@ pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         print!("{}", paths::USAGE);
         return Ok(0);
     }
+    let started = std::time::Instant::now();
     let Some((_, run)) = COMMANDS.iter().find(|(name, _)| *name == args.command) else {
         bail!(
             "Invalid usage: Unknown command: fm {}\nRun `fm commands` to list the commands ferment supports",
             args.command
         );
     };
-    run(ctx, args)
+    let result = run(ctx, args);
+    if ctx.debug {
+        eprintln!(
+            "==> fm {} finished in {:.1?}",
+            args.command,
+            started.elapsed()
+        );
+    }
+    result
 }

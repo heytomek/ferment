@@ -41,10 +41,26 @@ pub const MACOS_CODENAMES: [(u32, &str); 9] = [
 
 impl Platform {
     pub fn detect() -> Platform {
-        let os = if cfg!(target_os = "macos") { Os::Macos } else { Os::Linux };
-        let arch = if cfg!(target_arch = "aarch64") { Arch::Arm64 } else { Arch::X86_64 };
-        let macos_version = if os == Os::Macos { macos_product_version() } else { None };
-        Platform { os, arch, macos_version }
+        let os = if cfg!(target_os = "macos") {
+            Os::Macos
+        } else {
+            Os::Linux
+        };
+        let arch = if cfg!(target_arch = "aarch64") {
+            Arch::Arm64
+        } else {
+            Arch::X86_64
+        };
+        let macos_version = if os == Os::Macos {
+            macos_product_version()
+        } else {
+            None
+        };
+        Platform {
+            os,
+            arch,
+            macos_version,
+        }
     }
 
     pub fn is_macos(&self) -> bool {
@@ -55,7 +71,11 @@ impl Platform {
     pub fn macos_codename(&self) -> Option<&'static str> {
         let (major, minor) = self.macos_version?;
         // macOS 10.x releases are numbered by minor version.
-        let key = if major == 10 { minor.saturating_sub(5) } else { major };
+        let key = if major == 10 {
+            minor.saturating_sub(5)
+        } else {
+            major
+        };
         MACOS_CODENAMES
             .iter()
             .find(|(version, _)| *version <= key)
@@ -129,7 +149,11 @@ impl Paths {
 
     /// Resolve paths from the process environment.
     pub fn from_env(platform: &Platform) -> Paths {
-        Paths::resolve(platform, |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from))
+        Paths::resolve(platform, |name| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
     }
 
     /// Resolve every path. The prefix is `FERMENT_PREFIX` or the platform
@@ -142,13 +166,19 @@ impl Paths {
     pub fn resolve(platform: &Platform, env: impl Fn(&str) -> Option<PathBuf>) -> Paths {
         let prefix = env("FERMENT_PREFIX").unwrap_or_else(|| Paths::default_prefix(platform));
         // Intel macOS keeps the repository in /usr/local/Homebrew.
-        let repository = if prefix == Path::new("/usr/local") { prefix.join("Homebrew") } else { prefix.clone() };
+        let repository = if prefix == Path::new("/usr/local") {
+            prefix.join("Homebrew")
+        } else {
+            prefix.clone()
+        };
         let cellar = prefix.join("Cellar");
         let caskroom = prefix.join("Caskroom");
         let home = env("HOME").unwrap_or_else(|| PathBuf::from("/"));
         let cache = env("HOMEBREW_CACHE").unwrap_or_else(|| match platform.os {
             Os::Macos => home.join("Library/Caches/Homebrew"),
-            Os::Linux => env("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache")).join("Homebrew"),
+            Os::Linux => env("XDG_CACHE_HOME")
+                .unwrap_or_else(|| home.join(".cache"))
+                .join("Homebrew"),
         });
         let logs = env("HOMEBREW_LOGS").unwrap_or_else(|| match platform.os {
             Os::Macos => home.join("Library/Logs/Homebrew"),
@@ -160,7 +190,15 @@ impl Paths {
             Os::Linux if Path::new("/var/tmp").is_dir() => PathBuf::from("/var/tmp"),
             Os::Linux => PathBuf::from("/tmp"),
         });
-        Paths { prefix, repository, cellar, caskroom, cache, logs, temp }
+        Paths {
+            prefix,
+            repository,
+            cellar,
+            caskroom,
+            cache,
+            logs,
+            temp,
+        }
     }
 
     pub fn opt(&self) -> PathBuf {
@@ -213,11 +251,23 @@ mod tests {
 
     #[test]
     fn bottle_tag_maps_macos_versions_to_codenames() {
-        let platform = Platform { os: Os::Macos, arch: Arch::Arm64, macos_version: Some((27, 0)) };
+        let platform = Platform {
+            os: Os::Macos,
+            arch: Arch::Arm64,
+            macos_version: Some((27, 0)),
+        };
         assert_eq!(platform.macos_codename(), Some("golden_gate"));
-        let platform = Platform { os: Os::Macos, arch: Arch::X86_64, macos_version: Some((14, 6)) };
+        let platform = Platform {
+            os: Os::Macos,
+            arch: Arch::X86_64,
+            macos_version: Some((14, 6)),
+        };
         assert_eq!(platform.macos_codename(), Some("sonoma"));
-        let platform = Platform { os: Os::Macos, arch: Arch::X86_64, macos_version: Some((10, 15)) };
+        let platform = Platform {
+            os: Os::Macos,
+            arch: Arch::X86_64,
+            macos_version: Some((10, 15)),
+        };
         assert_eq!(platform.macos_codename(), Some("catalina"));
     }
 
@@ -225,7 +275,11 @@ mod tests {
     /// scratch-prefix install into the real /opt/homebrew/Cellar.
     #[test]
     fn cellar_always_follows_the_ferment_prefix() {
-        let platform = Platform { os: Os::Macos, arch: Arch::Arm64, macos_version: Some((15, 0)) };
+        let platform = Platform {
+            os: Os::Macos,
+            arch: Arch::Arm64,
+            macos_version: Some((15, 0)),
+        };
         let env = |name: &str| match name {
             "FERMENT_PREFIX" => Some(PathBuf::from("/scratch/p")),
             "HOMEBREW_PREFIX" => Some(PathBuf::from("/opt/homebrew")),
@@ -237,7 +291,9 @@ mod tests {
         assert_eq!(paths.cellar, Path::new("/scratch/p/Cellar"));
         assert_eq!(paths.caskroom, Path::new("/scratch/p/Caskroom"));
         assert_eq!(paths.repository, Path::new("/scratch/p"));
-        let defaults = Paths::resolve(&platform, |name| (name == "HOMEBREW_CELLAR").then(|| PathBuf::from("/elsewhere")));
+        let defaults = Paths::resolve(&platform, |name| {
+            (name == "HOMEBREW_CELLAR").then(|| PathBuf::from("/elsewhere"))
+        });
         assert_eq!(defaults.cellar, Path::new("/opt/homebrew/Cellar"));
     }
 }

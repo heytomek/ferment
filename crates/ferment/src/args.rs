@@ -41,7 +41,9 @@ impl Args {
                 "-v" if !args.command.is_empty() => args.verbose = true,
                 "-d" if !args.command.is_empty() => args.debug = true,
                 "-q" if !args.command.is_empty() => args.quiet = true,
-                _ if args.command.is_empty() && !(arg.starts_with('-') && arg.len() > 1 && !is_command_flag(&arg)) => {
+                _ if args.command.is_empty()
+                    && !(arg.starts_with('-') && arg.len() > 1 && !is_command_flag(&arg)) =>
+                {
                     args.command = arg;
                 }
                 _ => args.items.push(Some(arg)),

@@ -13,10 +13,11 @@ fn keg_for(ctx: &mut Ctx, name: &str) -> Result<Keg> {
     if let Some(keg) = cellar::current_keg(&paths, name) {
         return Ok(keg);
     }
-    let canonical = ctx
-        .index()
-        .ok()
-        .and_then(|index| index.resolve_formula(name).map(|id| index.formula_name(id).to_owned()));
+    let canonical = ctx.index().ok().and_then(|index| {
+        index
+            .resolve_formula(name)
+            .map(|id| index.formula_name(id).to_owned())
+    });
     canonical
         .and_then(|canonical| cellar::current_keg(&paths, &canonical))
         .ok_or_else(|| anyhow!("No such keg: {}", paths.cellar.join(name).display()))
@@ -29,12 +30,16 @@ pub fn link(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     args.flag(&["--HEAD"]);
     let names = args.named()?;
     if names.is_empty() {
-        bail!("Invalid usage: This command requires at least 1 installed formula argument.\nExample: fm link wget");
+        bail!(
+            "Invalid usage: This command requires at least 1 installed formula argument.\nExample: fm link wget"
+        );
     }
     let paths = ctx.config.paths.clone();
     for name in names {
         let keg = keg_for(ctx, &name)?;
-        if cellar::linked_version(&paths, &keg.name).as_deref() == Some(keg.version.as_str()) && !dry_run {
+        if cellar::linked_version(&paths, &keg.name).as_deref() == Some(keg.version.as_str())
+            && !dry_run
+        {
             ui::warn(&format!(
                 "Already linked: {}\nTo relink, run:\n  fm unlink {} && fm link {}",
                 keg.path.display(),
@@ -44,9 +49,13 @@ pub fn link(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             continue;
         }
         let record = ctx.index().ok().and_then(|index| {
-            index.resolve_formula(&keg.name).and_then(|id| index.formula_record(id).ok())
+            index
+                .resolve_formula(&keg.name)
+                .and_then(|id| index.formula_record(id).ok())
         });
-        let keg_only = record.as_ref().is_some_and(|record| record.is_keg_only_on(&ctx.config.platform));
+        let keg_only = record
+            .as_ref()
+            .is_some_and(|record| record.is_keg_only_on(&ctx.config.platform));
         if keg_only && !force {
             ui::warn(&format!(
                 "{} is keg-only and must be linked with `--force`.",
@@ -55,7 +64,14 @@ pub fn link(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             continue;
         }
         if dry_run {
-            let report = link::link(&paths, &keg, LinkOptions { overwrite, dry_run: true })?;
+            let report = link::link(
+                &paths,
+                &keg,
+                LinkOptions {
+                    overwrite,
+                    dry_run: true,
+                },
+            )?;
             if overwrite {
                 println!("Would remove:");
             } else {
@@ -69,7 +85,14 @@ pub fn link(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         link::optlink(&paths, &keg, &[])?;
         let shown = std::fs::canonicalize(&keg.path).unwrap_or(keg.path.clone());
         print!("Linking {}... ", shown.display());
-        let report = link::link(&paths, &keg, LinkOptions { overwrite, dry_run: false })?;
+        let report = link::link(
+            &paths,
+            &keg,
+            LinkOptions {
+                overwrite,
+                dry_run: false,
+            },
+        )?;
         println!("{} symlinks created.", report.created);
     }
     Ok(0)
@@ -79,7 +102,9 @@ pub fn unlink(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let dry_run = args.flag(&["--dry-run", "-n"]);
     let names = args.named()?;
     if names.is_empty() {
-        bail!("Invalid usage: This command requires at least 1 installed formula argument.\nExample: fm unlink wget");
+        bail!(
+            "Invalid usage: This command requires at least 1 installed formula argument.\nExample: fm unlink wget"
+        );
     }
     let paths = ctx.config.paths.clone();
     for name in names {
@@ -96,7 +121,10 @@ pub fn unlink(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             let shown = std::fs::canonicalize(&keg.path).unwrap_or(keg.path.clone());
             let removed = link::unlink(&paths, &keg, false)?;
             if removed > 0 || cellar::linked_version(&paths, &keg.name).is_none() {
-                println!("Unlinking {}... {removed} symlinks removed.", shown.display());
+                println!(
+                    "Unlinking {}... {removed} symlinks removed.",
+                    shown.display()
+                );
             }
         }
     }
@@ -107,7 +135,9 @@ pub fn pin(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     args.flag(&["--formula", "--formulae"]);
     let names = args.named()?;
     if names.is_empty() {
-        bail!("Invalid usage: This command requires at least 1 installed formula argument.\nExample: fm pin wget");
+        bail!(
+            "Invalid usage: This command requires at least 1 installed formula argument.\nExample: fm pin wget"
+        );
     }
     let paths = ctx.config.paths.clone();
     for name in names {
@@ -127,7 +157,9 @@ pub fn unpin(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     args.flag(&["--formula", "--formulae"]);
     let names = args.named()?;
     if names.is_empty() {
-        bail!("Invalid usage: This command requires at least 1 installed formula argument.\nExample: fm unpin wget");
+        bail!(
+            "Invalid usage: This command requires at least 1 installed formula argument.\nExample: fm unpin wget"
+        );
     }
     let paths = ctx.config.paths.clone();
     for name in names {

@@ -45,7 +45,9 @@ pub enum Mode {
 pub enum Action {
     Install,
     /// Replace an older version.
-    Upgrade { from: String },
+    Upgrade {
+        from: String,
+    },
     /// Pour the same version again.
     Reinstall,
 }
@@ -120,17 +122,33 @@ pub fn runtime_closure(index: &Index, root: FormulaId) -> Result<Vec<(FormulaId,
         .filter(|edge| edge.tags.is_runtime())
         .filter_map(|edge| edge.id)
         .collect();
-    visit(index, root, &direct, &mut seen, &mut on_stack, &mut order, true)?;
+    visit(
+        index,
+        root,
+        &direct,
+        &mut seen,
+        &mut on_stack,
+        &mut order,
+        true,
+    )?;
     Ok(order)
 }
 
 /// The newest installed keg version of `name`, if any.
 fn installed_version(config: &Config, name: &str) -> Option<String> {
-    cellar::kegs(&config.paths, name).last().map(|keg| keg.version.clone())
+    cellar::kegs(&config.paths, name)
+        .last()
+        .map(|keg| keg.version.clone())
 }
 
 /// Resolve names and build the plan.
-pub fn plan(config: &Config, index: &Index, names: &[String], mode: Mode, options: &InstallOptions) -> Result<Plan> {
+pub fn plan(
+    config: &Config,
+    index: &Index,
+    names: &[String],
+    mode: Mode,
+    options: &InstallOptions,
+) -> Result<Plan> {
     let mut plan = Plan::default();
     let mut planned: HashSet<FormulaId> = HashSet::new();
     let mut targets = Vec::new();
@@ -139,7 +157,9 @@ pub fn plan(config: &Config, index: &Index, names: &[String], mode: Mode, option
             anyhow!("No available formula with the name \"{name}\".\nSearch for it with `fm search {name}`, or check the spelling")
         })?;
         let canonical = index.formula_name(id);
-        if canonical != name.trim_start_matches("homebrew/core/") && index.formula_alias(name).is_none() {
+        if canonical != name.trim_start_matches("homebrew/core/")
+            && index.formula_alias(name).is_none()
+        {
             ui::warn(&format!("Formula {name} was renamed to {canonical}."));
         }
         targets.push(id);
@@ -159,7 +179,9 @@ pub fn plan(config: &Config, index: &Index, names: &[String], mode: Mode, option
                 .unwrap_or("it was disabled upstream")
                 .trim_start_matches(':')
                 .replace('_', " ");
-            bail!("{name} has been disabled because it {because}!\nUse --force to install it anyway");
+            bail!(
+                "{name} has been disabled because it {because}!\nUse --force to install it anyway"
+            );
         }
         if flags & formula_flags::HAS_BOTTLE == 0 {
             bail!(
@@ -193,9 +215,13 @@ pub fn plan(config: &Config, index: &Index, names: &[String], mode: Mode, option
                     bail!("{name} is pinned at {current}. Run `fm unpin {name}` to upgrade it");
                 }
                 if mode == Mode::Install {
-                    ui::warn(&format!("{name} {current} is already installed but outdated (so it will be upgraded)."));
+                    ui::warn(&format!(
+                        "{name} {current} is already installed but outdated (so it will be upgraded)."
+                    ));
                 }
-                Action::Upgrade { from: current.clone() }
+                Action::Upgrade {
+                    from: current.clone(),
+                }
             }
             (None, _) => Action::Install,
         };
@@ -209,7 +235,9 @@ pub fn plan(config: &Config, index: &Index, names: &[String], mode: Mode, option
                 let dep_latest = index.formula_pkg_version(dep);
                 let dep_action = match installed_version(config, &dep_name) {
                     None => Action::Install,
-                    Some(current) if compare_pkg_versions(&current, &dep_latest) != Ordering::Less => {
+                    Some(current)
+                        if compare_pkg_versions(&current, &dep_latest) != Ordering::Less =>
+                    {
                         // Installed and current; make sure it is usable.
                         if cellar::opt_version(&config.paths, &dep_name).is_none() {
                             let keg = Keg::new(&config.paths, &dep_name, &current);
@@ -218,13 +246,17 @@ pub fn plan(config: &Config, index: &Index, names: &[String], mode: Mode, option
                         continue;
                     }
                     Some(current) if cellar::pinned_version(&config.paths, &dep_name).is_some() => {
-                        ui::warn(&format!("{dep_name} {current} is pinned and outdated; keeping it."));
+                        ui::warn(&format!(
+                            "{dep_name} {current} is pinned and outdated; keeping it."
+                        ));
                         continue;
                     }
                     Some(current) => Action::Upgrade { from: current },
                 };
                 if index.formula_flags(dep) & formula_flags::HAS_BOTTLE == 0 {
-                    bail!("{dep_name} (a dependency of {name}): no bottle available! ferment installs bottles only");
+                    bail!(
+                        "{dep_name} (a dependency of {name}): no bottle available! ferment installs bottles only"
+                    );
                 }
                 let keep_request = match &dep_action {
                     Action::Install => false,
@@ -268,7 +300,12 @@ pub fn plan(config: &Config, index: &Index, names: &[String], mode: Mode, option
 }
 
 /// The bottle download job for one formula.
-pub fn bottle_job(config: &Config, index: &Index, id: FormulaId, record: &FormulaRecord) -> Result<BottleJob> {
+pub fn bottle_job(
+    config: &Config,
+    index: &Index,
+    id: FormulaId,
+    record: &FormulaRecord,
+) -> Result<BottleJob> {
     let name = index.formula_name(id).to_owned();
     let sha256 = record
         .bottle_checksum
@@ -280,22 +317,42 @@ pub fn bottle_job(config: &Config, index: &Index, id: FormulaId, record: &Formul
         .as_deref()
         .map(|tag| tag.trim_start_matches(':').to_owned())
         .unwrap_or_else(|| config.platform.bottle_tag());
-    let rebuild = if record.bottle_rebuild > 0 { format!(".{}", record.bottle_rebuild) } else { String::new() };
+    let rebuild = if record.bottle_rebuild > 0 {
+        format!(".{}", record.bottle_rebuild)
+    } else {
+        String::new()
+    };
     let file_name = format!("{name}--{pkg_version}.{tag}.bottle{rebuild}.tar.gz");
     let image = download::image_name(&name);
-    let version_rebuild = if record.bottle_rebuild > 0 { format!("{pkg_version}-{}", record.bottle_rebuild) } else { pkg_version.clone() };
-    let manifest = record.bottle_manifest_checksum.as_ref().map(|manifest_sha| {
-        (
-            format!("{}/{image}/manifests/sha256:{manifest_sha}", download::DEFAULT_BOTTLE_DOMAIN),
-            manifest_sha.clone(),
-            format!("{name}-{version_rebuild}.bottle_manifest.json"),
-        )
-    });
+    let version_rebuild = if record.bottle_rebuild > 0 {
+        format!("{pkg_version}-{}", record.bottle_rebuild)
+    } else {
+        pkg_version.clone()
+    };
+    let manifest = record
+        .bottle_manifest_checksum
+        .as_ref()
+        .map(|manifest_sha| {
+            (
+                format!(
+                    "{}/{image}/manifests/sha256:{manifest_sha}",
+                    download::DEFAULT_BOTTLE_DOMAIN
+                ),
+                manifest_sha.clone(),
+                format!("{name}-{version_rebuild}.bottle_manifest.json"),
+            )
+        });
     let mut extra_needles = Vec::new();
-    if let Some(cellar) = record.bottle_cellar.as_deref().filter(|cellar| cellar.starts_with('/'))
+    if let Some(cellar) = record
+        .bottle_cellar
+        .as_deref()
+        .filter(|cellar| cellar.starts_with('/'))
         && Path::new(cellar) != config.paths.cellar
     {
-        let built_prefix = Path::new(cellar).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let built_prefix = Path::new(cellar)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let ours = config.paths.prefix.to_string_lossy();
         if ours.len() > built_prefix.len() {
             bail!(
@@ -340,7 +397,11 @@ fn keg_only_caveat(config: &Config, name: &str, record: &FormulaRecord) -> Optio
         reason.trim_end_matches('.').to_owned() + "."
     );
     if opt.join("bin").is_dir() || opt.join("sbin").is_dir() {
-        let shell_rc = match std::env::var("SHELL").unwrap_or_default().rsplit('/').next() {
+        let shell_rc = match std::env::var("SHELL")
+            .unwrap_or_default()
+            .rsplit('/')
+            .next()
+        {
             Some("bash") => "~/.bash_profile",
             Some("fish") => "~/.config/fish/config.fish",
             _ => "~/.zshrc",
@@ -351,12 +412,17 @@ fn keg_only_caveat(config: &Config, name: &str, record: &FormulaRecord) -> Optio
         ));
     }
     if opt.join("lib").is_dir() || opt.join("include").is_dir() {
-        text.push_str(&format!("\nFor compilers to find {name} you may need to set:\n"));
+        text.push_str(&format!(
+            "\nFor compilers to find {name} you may need to set:\n"
+        ));
         if opt.join("lib").is_dir() {
             text.push_str(&format!("  export LDFLAGS=\"-L{}/lib\"\n", opt.display()));
         }
         if opt.join("include").is_dir() {
-            text.push_str(&format!("  export CPPFLAGS=\"-I{}/include\"\n", opt.display()));
+            text.push_str(&format!(
+                "  export CPPFLAGS=\"-I{}/include\"\n",
+                opt.display()
+            ));
         }
     }
     if opt.join("lib/pkgconfig").is_dir() {
@@ -377,7 +443,12 @@ pub struct Outcome {
 }
 
 /// Download, pour, link and record every step of the plan.
-pub fn execute(config: &Config, index: &Index, plan: &Plan, options: &InstallOptions) -> Result<Outcome> {
+pub fn execute(
+    config: &Config,
+    index: &Index,
+    plan: &Plan,
+    options: &InstallOptions,
+) -> Result<Outcome> {
     let mut outcome = Outcome::default();
     if plan.steps.is_empty() {
         return Ok(outcome);
@@ -398,27 +469,42 @@ pub fn execute(config: &Config, index: &Index, plan: &Plan, options: &InstallOpt
         let names: Vec<&str> = plan.steps.iter().map(|step| step.name.as_str()).collect();
         ui::ohai(&format!("Fetching downloads for: {}", names.join(", ")));
     }
-    let staging = config.paths.prefix.join("var/homebrew/tmp/.cellar").join(format!("ferment-{}", std::process::id()));
+    let staging = config
+        .paths
+        .prefix
+        .join("var/homebrew/tmp/.cellar")
+        .join(format!("ferment-{}", std::process::id()));
     std::fs::create_dir_all(&staging).with_context(|| {
-        format!("create the staging directory {}. Check that you own {}", staging.display(), config.paths.prefix.display())
+        format!(
+            "create the staging directory {}. Check that you own {}",
+            staging.display(),
+            config.paths.prefix.display()
+        )
     })?;
     let cleanup_staging = scopeguard(staging.clone());
 
     let runtime = crate::runtime()?;
     let quiet = options.quiet;
-    let results = runtime.block_on(download::fetch_all(config, jobs.clone(), &staging, |job, result| {
-        if quiet {
-            return;
-        }
-        match result {
-            Ok(staged) => {
-                let size = std::fs::metadata(&staged.cache_path).map(|meta| meta.len()).unwrap_or(0);
-                let mark = if ui::emoji() { "✔︎" } else { "==>" };
-                println!("{mark} Bottle {} ({})", job.name, cellar::disk_size(size));
+    let results = runtime.block_on(download::fetch_all(
+        config,
+        jobs.clone(),
+        &staging,
+        |job, result| {
+            if quiet {
+                return;
             }
-            Err(error) => ui::error(&format!("{}: {error:#}", job.name)),
-        }
-    }))?;
+            match result {
+                Ok(staged) => {
+                    let size = std::fs::metadata(&staged.cache_path)
+                        .map(|meta| meta.len())
+                        .unwrap_or(0);
+                    let mark = if ui::emoji() { "✔︎" } else { "==>" };
+                    println!("{mark} Bottle {} ({})", job.name, cellar::disk_size(size));
+                }
+                Err(error) => ui::error(&format!("{}: {error:#}", job.name)),
+            }
+        },
+    ))?;
     drop(runtime);
 
     // Relocate every successfully staged keg in parallel.
@@ -427,7 +513,11 @@ pub fn execute(config: &Config, index: &Index, plan: &Plan, options: &InstallOpt
         .iter()
         .map(|step| {
             runtime_closure(index, step.id)
-                .map(|deps| deps.into_iter().map(|(id, _)| index.formula_name(id).to_owned()).collect())
+                .map(|deps| {
+                    deps.into_iter()
+                        .map(|(id, _)| index.formula_name(id).to_owned())
+                        .collect()
+                })
                 .unwrap_or_default()
         })
         .collect();
@@ -441,7 +531,8 @@ pub fn execute(config: &Config, index: &Index, plan: &Plan, options: &InstallOpt
                 let staged = staged?;
                 let pairs = relocate::replacements(config, deps);
                 let candidates = keg_relative(&staged.unpacked.candidates);
-                let skip_linkage = record.bottle_cellar.is_none() || record.bottle_cellar.as_deref() == Some(":any_skip_relocation");
+                let skip_linkage = record.bottle_cellar.is_none()
+                    || record.bottle_cellar.as_deref() == Some(":any_skip_relocation");
                 let changed = relocate::relocate(&KegRelocation {
                     keg: &staged.keg_dir,
                     candidates: &candidates,
@@ -470,7 +561,10 @@ pub fn execute(config: &Config, index: &Index, plan: &Plan, options: &InstallOpt
             .find(|dep| failed.contains(*dep))
         {
             failed.insert(step.name.clone());
-            outcome.failures.push((step.name.clone(), anyhow!("its dependency {missing} failed to install")));
+            outcome.failures.push((
+                step.name.clone(),
+                anyhow!("its dependency {missing} failed to install"),
+            ));
             continue;
         }
         if !options.quiet {
@@ -482,23 +576,42 @@ pub fn execute(config: &Config, index: &Index, plan: &Plan, options: &InstallOpt
                         .filter(|other| other.dependent_of.as_deref() == Some(parent.as_str()))
                         .map(|other| other.name.as_str())
                         .collect();
-                    ui::oh1(&format!("Installing dependencies for {parent}: {}", deps.join(", ")));
+                    ui::oh1(&format!(
+                        "Installing dependencies for {parent}: {}",
+                        deps.join(", ")
+                    ));
                 }
                 match &step.action {
-                    Action::Upgrade { from } => {
-                        ui::oh1(&format!("Upgrading {parent} dependency: {} ({from} -> {})", step.name, step.pkg_version))
-                    }
-                    _ => ui::oh1(&format!("Installing {parent} dependency: {} ({})", step.name, step.pkg_version)),
+                    Action::Upgrade { from } => ui::oh1(&format!(
+                        "Upgrading {parent} dependency: {} ({from} -> {})",
+                        step.name, step.pkg_version
+                    )),
+                    _ => ui::oh1(&format!(
+                        "Installing {parent} dependency: {} ({})",
+                        step.name, step.pkg_version
+                    )),
                 }
-            } else if announced_deps.contains(&step.name) || plan.steps.iter().any(|s| s.dependent_of.as_deref() == Some(step.name.as_str())) {
+            } else if announced_deps.contains(&step.name)
+                || plan
+                    .steps
+                    .iter()
+                    .any(|s| s.dependent_of.as_deref() == Some(step.name.as_str()))
+            {
                 ui::oh1(&format!("Installing {}", step.name));
             }
             if let Action::Upgrade { from } = &step.action {
                 if step.named {
-                    ui::ohai(&format!("Upgrading {} {from} -> {}", step.name, step.pkg_version));
+                    ui::ohai(&format!(
+                        "Upgrading {} {from} -> {}",
+                        step.name, step.pkg_version
+                    ));
                 }
             }
-            if let Some(file_name) = jobs.iter().find(|job| job.name == step.name).map(|job| job.file_name.clone()) {
+            if let Some(file_name) = jobs
+                .iter()
+                .find(|job| job.name == step.name)
+                .map(|job| job.file_name.clone())
+            {
                 ui::ohai(&format!("Pouring {file_name}"));
             }
         }
@@ -569,24 +682,33 @@ fn pour_step(
     let previous = cellar::current_keg(paths, &step.name);
 
     // Unlink whichever version is linked now; relink it if pouring fails.
-    let previously_linked = cellar::linked_version(paths, &step.name).map(|version| Keg::new(paths, &step.name, &version));
+    let previously_linked = cellar::linked_version(paths, &step.name)
+        .map(|version| Keg::new(paths, &step.name, &version));
     if let Some(old) = &previously_linked {
         link::unlink(paths, old, false)?;
     }
     let aside = keg.path.with_extension("ferment-old");
     if keg.path.exists() {
         let _ = std::fs::remove_dir_all(&aside);
-        std::fs::rename(&keg.path, &aside).with_context(|| format!("move the old keg {} aside", keg.path.display()))?;
+        std::fs::rename(&keg.path, &aside)
+            .with_context(|| format!("move the old keg {} aside", keg.path.display()))?;
     }
     let result = (|| -> Result<()> {
         std::fs::create_dir_all(paths.cellar.join(&step.name))
             .with_context(|| format!("create {}", paths.cellar.join(&step.name).display()))?;
         std::fs::rename(&staged.keg_dir, &keg.path).with_context(|| {
-            format!("move {} into {}", staged.keg_dir.display(), keg.path.display())
+            format!(
+                "move {} into {}",
+                staged.keg_dir.display(),
+                keg.path.display()
+            )
         })?;
         let deps: Vec<DepEntry> = runtime_closure(index, step.id)?
             .into_iter()
-            .map(|(id, declared_directly)| DepEntry { id, declared_directly })
+            .map(|(id, declared_directly)| DepEntry {
+                id,
+                declared_directly,
+            })
             .collect();
         let receipt = receipt::build(
             config,
@@ -604,7 +726,14 @@ fn pour_step(
         link::optlink(paths, &keg, &record.aliases)?;
         let keg_only = record.is_keg_only_on(&config.platform);
         if !options.skip_link && !keg_only {
-            if let Err(error) = link::link(paths, &keg, LinkOptions { overwrite: options.overwrite, dry_run: false }) {
+            if let Err(error) = link::link(
+                paths,
+                &keg,
+                LinkOptions {
+                    overwrite: options.overwrite,
+                    dry_run: false,
+                },
+            ) {
                 ui::error(&format!(
                     "The `fm link` step did not complete successfully\nThe formula built, but is not symlinked into {}\n{error:#}",
                     paths.prefix.display()
@@ -689,7 +818,9 @@ fn install_etc_var(config: &Config, keg: &Keg) -> Result<()> {
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir)?.flatten() {
                 let source = entry.path();
-                let Ok(relative) = source.strip_prefix(&source_root) else { continue };
+                let Ok(relative) = source.strip_prefix(&source_root) else {
+                    continue;
+                };
                 let target = target_root.join(relative);
                 let kind = entry.file_type()?;
                 if kind.is_dir() {
@@ -699,7 +830,8 @@ fn install_etc_var(config: &Config, keg: &Keg) -> Result<()> {
                     if let Some(parent) = target.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
-                    std::fs::copy(&source, &target).with_context(|| format!("install {}", target.display()))?;
+                    std::fs::copy(&source, &target)
+                        .with_context(|| format!("install {}", target.display()))?;
                 } else if std::fs::read(&target).ok() != std::fs::read(&source).ok() {
                     let mut default = target.clone().into_os_string();
                     default.push(".default");
@@ -741,14 +873,20 @@ pub fn unneeded_dependencies(config: &Config, index: &Index) -> Vec<String> {
         receipts.insert(name.clone(), receipt);
     }
     for (name, receipt) in &receipts {
-        let recorded = receipt.as_ref().and_then(|receipt| receipt.runtime_dependencies.clone());
+        let recorded = receipt
+            .as_ref()
+            .and_then(|receipt| receipt.runtime_dependencies.clone());
         match recorded {
             Some(deps) => required.extend(deps.into_iter().map(|dep| dep.full_name)),
             None => {
                 if let Some(id) = index.resolve_formula(name)
                     && let Ok(closure) = runtime_closure(index, id)
                 {
-                    required.extend(closure.into_iter().map(|(id, _)| index.formula_name(id).to_owned()));
+                    required.extend(
+                        closure
+                            .into_iter()
+                            .map(|(id, _)| index.formula_name(id).to_owned()),
+                    );
                 }
             }
         }
@@ -765,7 +903,9 @@ pub fn outdated_names(config: &Config, index: &Index) -> Vec<String> {
     cellar::installed_formulae(&config.paths)
         .into_iter()
         .filter(|name| {
-            let Some(id) = index.formula_id(name) else { return false };
+            let Some(id) = index.formula_id(name) else {
+                return false;
+            };
             if index.formula_flags(id) & formula_flags::DISABLED != 0 {
                 return false;
             }
@@ -773,7 +913,9 @@ pub fn outdated_names(config: &Config, index: &Index) -> Vec<String> {
             let scheme = index.formula_version_scheme(id);
             !cellar::kegs(&config.paths, name).iter().any(|keg| {
                 let keg_scheme = keg.receipt().map_or(0, |receipt| receipt.version_scheme());
-                keg_scheme > scheme || (keg_scheme == scheme && compare_pkg_versions(&keg.version, &latest) != Ordering::Less)
+                keg_scheme > scheme
+                    || (keg_scheme == scheme
+                        && compare_pkg_versions(&keg.version, &latest) != Ordering::Less)
             })
         })
         .collect()

@@ -5,8 +5,8 @@ pub mod config;
 pub mod http;
 pub mod index;
 pub mod jws;
-pub mod ui;
 pub mod store;
+pub mod ui;
 pub mod version;
 
 /// Build the multi-threaded runtime used by network commands. Read-only
@@ -18,14 +18,14 @@ pub fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
         .build()
         .context("start the async runtime")
 }
+pub mod cask;
 pub mod cellar;
-pub mod outdated;
-pub mod query;
 pub mod download;
-pub mod unpack;
-pub mod link;
 pub mod install;
+pub mod link;
+pub mod outdated;
 pub mod post_install;
+pub mod query;
 pub mod receipt;
 pub mod relocate;
-pub mod cask;
+pub mod unpack;

@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/racetozero/ferment"
+homepage = "https://github.com/racetozero/ferment"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -41,7 +42,6 @@ serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
 sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 tempfile = "3"
-thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "process"] }
 xattr = "1"
 

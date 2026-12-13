@@ -14,7 +14,6 @@
 //! noted.
 
 use crate::api::{self, CaskRecord, DepTags, FormulaRecord};
-use std::io::{Seek as _, SeekFrom, Write as _};
 use crate::config::Platform;
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
@@ -22,6 +21,7 @@ use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
+use std::io::{Seek as _, SeekFrom, Write as _};
 use std::ops::Range;
 use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
@@ -145,7 +145,10 @@ impl Index {
             let start = (offset - tables_start) as usize;
             let end = start + *len as usize;
             if end > tables.len() {
-                bail!("{} is truncated. Run `fm update` to rebuild it", path.display());
+                bail!(
+                    "{} is truncated. Run `fm update` to rebuild it",
+                    path.display()
+                );
             }
             sections[slot] = start..end;
         }
@@ -193,11 +196,17 @@ impl Index {
     }
 
     fn formula_field(&self, id: FormulaId, field: usize) -> u32 {
-        u32_at(self.section(Section::Formulae), id as usize * FORMULA_STRIDE + field * 4)
+        u32_at(
+            self.section(Section::Formulae),
+            id as usize * FORMULA_STRIDE + field * 4,
+        )
     }
 
     fn cask_field(&self, id: CaskId, field: usize) -> u32 {
-        u32_at(self.section(Section::Casks), id as usize * CASK_STRIDE + field * 4)
+        u32_at(
+            self.section(Section::Casks),
+            id as usize * CASK_STRIDE + field * 4,
+        )
     }
 
     pub fn formula_name(&self, id: FormulaId) -> &str {
@@ -369,8 +378,14 @@ impl Index {
             name
         };
         self.formula_id(name)
-            .or_else(|| self.formula_alias(name).and_then(|target| self.formula_id(target)))
-            .or_else(|| self.formula_rename(name).and_then(|target| self.formula_id(target)))
+            .or_else(|| {
+                self.formula_alias(name)
+                    .and_then(|target| self.formula_id(target))
+            })
+            .or_else(|| {
+                self.formula_rename(name)
+                    .and_then(|target| self.formula_id(target))
+            })
     }
 
     pub fn resolve_cask(&self, token: &str) -> Option<CaskId> {
@@ -382,8 +397,10 @@ impl Index {
         } else {
             token
         };
-        self.cask_id(token)
-            .or_else(|| self.cask_rename(token).and_then(|target| self.cask_id(target)))
+        self.cask_id(token).or_else(|| {
+            self.cask_rename(token)
+                .and_then(|target| self.cask_id(target))
+        })
     }
 
     fn payload_bytes(&self, offset: u32, len: u32) -> Result<Vec<u8>> {
@@ -420,7 +437,10 @@ impl Index {
     }
 
     /// Formulae that list `id` as a dependency (any tag), in table order.
-    pub fn formula_dependents(&self, id: FormulaId) -> impl Iterator<Item = (FormulaId, DepTags)> + '_ {
+    pub fn formula_dependents(
+        &self,
+        id: FormulaId,
+    ) -> impl Iterator<Item = (FormulaId, DepTags)> + '_ {
         (0..self.formula_count()).filter_map(move |candidate| {
             self.formula_deps(candidate)
                 .find(|edge| edge.id == Some(id))
@@ -449,12 +469,16 @@ impl Index {
 
 /// Where ferment keeps its index for one bottle tag.
 pub fn index_path(api_cache: &Path, tag: &str) -> PathBuf {
-    api_cache.join("internal").join(format!("packages.{tag}.fmidx"))
+    api_cache
+        .join("internal")
+        .join(format!("packages.{tag}.fmidx"))
 }
 
 /// Where the signed API file lives; the same path `brew` uses.
 pub fn jws_path(api_cache: &Path, tag: &str) -> PathBuf {
-    api_cache.join("internal").join(format!("packages.{tag}.jws.json"))
+    api_cache
+        .join("internal")
+        .join(format!("packages.{tag}.jws.json"))
 }
 
 // ---------------------------------------------------------------------------
@@ -560,7 +584,11 @@ pub fn verify_jws(envelope_bytes: &[u8]) -> Result<String> {
         })
         .or_else(|| envelope.signatures.first())
         .context("the Homebrew API file has no signature. Run `fm update` again; set HOMEBREW_API_DOMAIN only to a mirror that serves signed files")?;
-    crate::jws::verify_ps512(&signature.protected, &signature.signature, envelope.payload.as_bytes())?;
+    crate::jws::verify_ps512(
+        &signature.protected,
+        &signature.signature,
+        envelope.payload.as_bytes(),
+    )?;
     Ok(envelope.payload.into_owned())
 }
 
@@ -615,25 +643,37 @@ pub fn build(payload: &str, platform: &Platform, source: (u64, u64)) -> Result<V
         serde_json::from_str(payload).context("parse the Homebrew API payload")?;
 
     let formula_names: Vec<&str> = parsed.formulae.keys().map(|name| name.as_ref()).collect();
-    let name_to_id: HashMap<&str, u32> =
-        formula_names.iter().enumerate().map(|(id, name)| (*name, id as u32)).collect();
+    let name_to_id: HashMap<&str, u32> = formula_names
+        .iter()
+        .enumerate()
+        .map(|(id, name)| (*name, id as u32))
+        .collect();
 
     // Parse each record's small fields in parallel; this is most of the cost.
     use rayon::prelude::*;
-    let records: Vec<(&str, &RawValue)> =
-        parsed.formulae.iter().map(|(name, raw)| (name.as_ref(), *raw)).collect();
+    let records: Vec<(&str, &RawValue)> = parsed
+        .formulae
+        .iter()
+        .map(|(name, raw)| (name.as_ref(), *raw))
+        .collect();
     let lites: Vec<FormulaLite<'_>> = records
         .par_iter()
         .map(|(_, raw)| serde_json::from_str(raw.get()).unwrap_or_default())
         .collect();
-    let cask_records: Vec<(&str, &RawValue)> =
-        parsed.casks.iter().map(|(token, raw)| (token.as_ref(), *raw)).collect();
+    let cask_records: Vec<(&str, &RawValue)> = parsed
+        .casks
+        .iter()
+        .map(|(token, raw)| (token.as_ref(), *raw))
+        .collect();
     let cask_lites: Vec<CaskLite<'_>> = cask_records
         .par_iter()
         .map(|(_, raw)| serde_json::from_str(raw.get()).unwrap_or_default())
         .collect();
 
-    let mut builder = Builder { strings: Vec::with_capacity(2 << 20), string_ids: HashMap::new() };
+    let mut builder = Builder {
+        strings: Vec::with_capacity(2 << 20),
+        string_ids: HashMap::new(),
+    };
     let mut formulae = Vec::with_capacity(records.len() * FORMULA_STRIDE);
     let mut deps = Vec::new();
     let mut dep_count = 0u32;
@@ -647,7 +687,10 @@ pub fn build(payload: &str, platform: &Platform, source: (u64, u64)) -> Result<V
             let (off, len) = builder.intern(dep_name);
             push_u32(&mut deps, off);
             push_u32(&mut deps, len);
-            push_u32(&mut deps, name_to_id.get(dep_name).copied().unwrap_or(u32::MAX));
+            push_u32(
+                &mut deps,
+                name_to_id.get(dep_name).copied().unwrap_or(u32::MAX),
+            );
             push_u32(&mut deps, u32::from(tags));
             dep_count += 1;
         };
@@ -826,14 +869,24 @@ mod tests {
 
     #[test]
     fn tables_answer_lookups_without_the_payload() {
-        let mac = Platform { os: Os::Macos, arch: Arch::Arm64, macos_version: Some((15, 0)) };
+        let mac = Platform {
+            os: Os::Macos,
+            arch: Arch::Arm64,
+            macos_version: Some((15, 0)),
+        };
         let (_dir, index) = open_built(&mac);
         let wget = index.resolve_formula("wget").unwrap();
         assert_eq!(index.formula_pkg_version(wget), "1.25.0_2");
         assert_eq!(index.formula_desc(wget), "Internet file retriever");
-        let deps: Vec<_> = index.formula_deps(wget).map(|edge| (edge.name, edge.tags.is_runtime())).collect();
+        let deps: Vec<_> = index
+            .formula_deps(wget)
+            .map(|edge| (edge.name, edge.tags.is_runtime()))
+            .collect();
         assert_eq!(deps, [("openssl@3", true), ("pkgconf", false)]);
-        assert_eq!(index.resolve_formula("openssl"), index.formula_id("openssl@3"));
+        assert_eq!(
+            index.resolve_formula("openssl"),
+            index.formula_id("openssl@3")
+        );
         assert_eq!(index.resolve_formula("wget2-old"), Some(wget));
         assert_eq!(index.resolve_formula("homebrew/core/WGET"), Some(wget));
         assert!(index.formula_flags(wget) & formula_flags::HAS_BOTTLE != 0);
@@ -850,7 +903,11 @@ mod tests {
 
     #[test]
     fn linux_adds_uses_from_macos_dependencies() {
-        let linux = Platform { os: Os::Linux, arch: Arch::X86_64, macos_version: None };
+        let linux = Platform {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+            macos_version: None,
+        };
         let (_dir, index) = open_built(&linux);
         let openssl = index.formula_id("openssl@3").unwrap();
         let names: Vec<_> = index.formula_deps(openssl).map(|edge| edge.name).collect();

@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "ferment: a very fast drop-in replacement for Homebrew"
 
 [lints]
@@ -25,10 +26,16 @@ path = "src/bin/ferment.rs"
 [dependencies]
 anyhow.workspace = true
 ferment-core.workspace = true
+flate2.workspace = true
 mimalloc.workspace = true
+reqwest.workspace = true
+self-replace.workspace = true
+semver.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex = "1"
 
-[dev-dependencies]
-tempfile.workspace = true

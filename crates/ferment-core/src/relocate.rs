@@ -20,12 +20,21 @@ pub fn replacements(config: &Config, runtime_deps: &[String]) -> Vec<(String, St
     };
     let mut pairs = vec![
         ("@@HOMEBREW_REPOSITORY@@".to_owned(), repository.clone()),
-        ("@@HOMEBREW_LIBRARY@@".to_owned(), format!("{repository}/Library")),
+        (
+            "@@HOMEBREW_LIBRARY@@".to_owned(),
+            format!("{repository}/Library"),
+        ),
         ("@@HOMEBREW_PREFIX@@".to_owned(), prefix.clone()),
-        ("@@HOMEBREW_CELLAR@@".to_owned(), paths.cellar.to_string_lossy().into_owned()),
+        (
+            "@@HOMEBREW_CELLAR@@".to_owned(),
+            paths.cellar.to_string_lossy().into_owned(),
+        ),
         ("@@HOMEBREW_PERL@@".to_owned(), perl),
     ];
-    if let Some(java) = runtime_deps.iter().find(|dep| *dep == "openjdk" || dep.starts_with("openjdk@")) {
+    if let Some(java) = runtime_deps
+        .iter()
+        .find(|dep| *dep == "openjdk" || dep.starts_with("openjdk@"))
+    {
         let home = if config.platform.is_macos() {
             format!("{prefix}/opt/{java}/libexec/openjdk.jdk/Contents/Home")
         } else {

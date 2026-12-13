@@ -22,7 +22,9 @@ fn public_key_der() -> Result<Vec<u8>> {
         .lines()
         .filter(|line| !line.starts_with("-----"))
         .collect();
-    STANDARD.decode(body).context("decode the built-in Homebrew API public key")
+    STANDARD
+        .decode(body)
+        .context("decode the built-in Homebrew API public key")
 }
 
 pub fn verify_ps512(protected_b64: &str, signature_b64: &str, payload: &[u8]) -> Result<()> {
@@ -54,9 +56,13 @@ pub fn verify_ps512(protected_b64: &str, signature_b64: &str, payload: &[u8]) ->
 mod tests {
     #[test]
     fn verifies_the_cached_homebrew_file_when_present() {
-        let Some(home) = std::env::var_os("HOME") else { return };
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
         let dir = std::path::Path::new(&home).join("Library/Caches/Homebrew/api/internal");
-        let Ok(entries) = std::fs::read_dir(&dir) else { return };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let name = entry.file_name();
             if name.to_string_lossy().ends_with(".jws.json") {
