@@ -17,16 +17,8 @@ use std::path::{Path, PathBuf};
 
 const CASKFILE_EXTENSIONS: [&str; 3] = ["json", "internal.json", "rb"];
 
-pub fn rack(paths: &Paths, token: &str) -> PathBuf {
-    paths.caskroom.join(token)
-}
-
 pub fn metadata_dir(paths: &Paths, token: &str) -> PathBuf {
-    rack(paths, token).join(".metadata")
-}
-
-pub fn staged_path(paths: &Paths, token: &str, version: &str) -> PathBuf {
-    rack(paths, token).join(version)
+    paths.caskroom.join(token).join(".metadata")
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -190,7 +182,7 @@ pub fn is_pinned(paths: &Paths, token: &str) -> bool {
 /// directories.
 pub fn purge_version(paths: &Paths, token: &str, version: &str) -> Result<()> {
     super::guard(&paths.caskroom)?;
-    let staged = staged_path(paths, token, version);
+    let staged = paths.caskroom.join(token).join(version);
     if staged.symlink_metadata().is_ok() {
         crate::install::make_writable_and_remove(&staged)
             .with_context(|| format!("remove {}. Remove it yourself with `rm -rf {}`", staged.display(), staged.display()))?;
@@ -201,14 +193,14 @@ pub fn purge_version(paths: &Paths, token: &str, version: &str) -> Result<()> {
         let _ = std::fs::remove_file(metadata.join(file));
     }
     let _ = std::fs::remove_dir(&metadata);
-    let _ = std::fs::remove_dir(rack(paths, token));
+    let _ = std::fs::remove_dir(paths.caskroom.join(token));
     Ok(())
 }
 
 /// Remove `Caskroom/<token>` entirely (zap, `uninstall --force`).
 pub fn purge_all(paths: &Paths, token: &str) -> Result<()> {
     super::guard(&paths.caskroom)?;
-    let rack = rack(paths, token);
+    let rack = paths.caskroom.join(token);
     if rack.symlink_metadata().is_ok() {
         crate::install::make_writable_and_remove(&rack)
             .with_context(|| format!("remove {}. Remove it yourself with `rm -rf {}`", rack.display(), rack.display()))?;
@@ -248,11 +240,11 @@ mod tests {
         write_caskfile(&paths, "x", "1.0", &json!({})).unwrap();
         assert_eq!(names(&metadata_dir(&paths, "x").join("1.0")).len(), 1);
         assert_eq!(installed_casks(&paths), [("x".to_owned(), "2.0".to_owned())]);
-        std::fs::create_dir_all(staged_path(&paths, "x", "2.0")).unwrap();
+        std::fs::create_dir_all(paths.caskroom.join("x/2.0")).unwrap();
         purge_version(&paths, "x", "2.0").unwrap();
         assert_eq!(installed_version(&paths, "x").as_deref(), Some("1.0"));
         purge_all(&paths, "x").unwrap();
-        assert!(!rack(&paths, "x").exists());
+        assert!(!paths.caskroom.join("x").exists());
     }
 
     #[test]

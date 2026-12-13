@@ -295,6 +295,14 @@ fn expand_launchctl_label(label: &str, dry_run: bool) -> Result<Vec<String>> {
 pub fn launchctl_commands(label: &str, sudo: bool, home: &Path, dry_run: bool) -> Result<Vec<SysCommand>> {
     let check = SysCommand::new("/bin/launchctl", &["list", label]).sudo(sudo);
     let remove = SysCommand::new("/bin/launchctl", &["remove", label]).sudo(sudo);
+    // Skip the root pass (and its password prompt) when there is no system
+    // plist and launchd has no such system service, as brew does.
+    if sudo && !dry_run {
+        let has_plist = ["/Library/LaunchAgents", "/Library/LaunchDaemons"].iter().any(|dir| Path::new(dir).join(format!("{label}.plist")).exists());
+        if !has_plist && !system::run(&SysCommand::new("/bin/launchctl", &["print", &format!("system/{label}")]), false, false)?.success {
+            return Ok(Vec::new());
+        }
+    }
     let found = dry_run || system::run(&check, false, false)?.success;
     let mut commands = if dry_run { vec![check] } else { Vec::new() };
     if found {

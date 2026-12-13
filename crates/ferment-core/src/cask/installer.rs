@@ -240,7 +240,7 @@ fn set_aside(config: &Config, prepared: &Prepared, version: &str, options: &Cask
     let receipt = state::read_receipt(paths, token);
     let artifacts = receipt.as_ref().and_then(state::receipt_artifacts).unwrap_or_else(|| prepared.artifacts.clone());
     let saved = state::read_config(paths, token).unwrap_or_else(|| prepared.config.clone());
-    let staged = state::staged_path(paths, token, version);
+    let staged = paths.caskroom.join(token).join(version);
     let env = Env {
         paths,
         token,
@@ -275,7 +275,7 @@ fn restore(config: &Config, prepared: &Prepared, previous: &Previous, options: &
     let paths = &config.paths;
     let token = prepared.token.as_str();
     ui::warn(&format!("Reverting upgrade for Cask {token}"));
-    let staged = state::staged_path(paths, token, &previous.version);
+    let staged = paths.caskroom.join(token).join(&previous.version);
     let metadata = state::metadata_dir(paths, token).join(&previous.version);
     for (backup, original) in [(&previous.staged_backup, &staged), (&previous.metadata_backup, &metadata)] {
         if original.symlink_metadata().is_ok() {
@@ -331,7 +331,7 @@ pub fn install(config: &Config, prepared: &Prepared, fetched: &Fetched, action: 
         None => None,
     };
     ui::ohai(&format!("Installing Cask {token}"));
-    let staged = state::staged_path(paths, token, version);
+    let staged = paths.caskroom.join(token).join(version);
     let result = stage_and_install(config, prepared, fetched, options, meta, &staged, temp.path(), previous.as_ref().and_then(|p| p.on_request).unwrap_or(on_request));
     match (result, previous) {
         (Ok(()), previous) => {
@@ -517,7 +517,7 @@ pub fn uninstall(config: &Config, token: &str, options: &CaskOptions, zap: bool,
         paths,
         token,
         version: &version,
-        staged: state::staged_path(paths, token, &version),
+        staged: paths.caskroom.join(token).join(&version),
         config: &saved,
         options,
         home,
@@ -642,6 +642,7 @@ mod tests {
         Config { platform, paths }
     }
 
+    #[cfg(target_os = "macos")]
     fn zip(dir: &Path, files: &[(&str, &[u8])]) -> PathBuf {
         let source = dir.join("zip-src");
         for (name, data) in files {
@@ -657,6 +658,7 @@ mod tests {
     /// A full install, reinstall, upgrade and uninstall from a local zip,
     /// with the app dir and home inside a temporary directory.
     #[test]
+    #[cfg(target_os = "macos")]
     fn install_upgrade_and_uninstall_from_a_local_archive() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

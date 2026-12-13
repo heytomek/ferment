@@ -85,6 +85,16 @@ pub fn detect(path: &Path, explicit: Option<&str>) -> Result<Kind> {
     let length = file.metadata()?.len();
     let name = display_name(path);
     let ext = extension(Path::new(&name));
+    // A UDIF disk image ends with a `koly` trailer. Check it first: bzip2 and
+    // lzfse images start with compressor magic (brew checks Dmg before Bzip2).
+    if length >= 512 {
+        use std::io::{Seek as _, SeekFrom};
+        let mut tail = [0u8; 4];
+        file.seek(SeekFrom::Start(length - 512))?;
+        if file.read_exact(&mut tail).is_ok() && &tail == b"koly" {
+            return Ok(Kind::Dmg);
+        }
+    }
     if head.len() >= 262 && &head[257..262] == b"ustar" {
         return Ok(Kind::Tar);
     }
@@ -116,14 +126,6 @@ pub fn detect(path: &Path, explicit: Option<&str>) -> Result<Kind> {
     }
     if head.starts_with(&[b'7', b'z', 0xbc, 0xaf, 0x27, 0x1c]) {
         return Ok(Kind::SevenZip);
-    }
-    if length >= 512 {
-        use std::io::{Seek as _, SeekFrom};
-        let mut tail = [0u8; 4];
-        file.seek(SeekFrom::Start(length - 512))?;
-        if file.read_exact(&mut tail).is_ok() && &tail == b"koly" {
-            return Ok(Kind::Dmg);
-        }
     }
     Ok(match ext.as_str() {
         "dmg" => Kind::Dmg,
@@ -428,6 +430,36 @@ fn extract_dmg(image: &Path, dest: &Path, work: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A real bzip2-compressed disk image is attached read-only, copied and
+    /// detached; the `Applications -> /Applications` alias is skipped.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn bzip2_disk_image_stages() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("volume");
+        std::fs::create_dir_all(source.join("Demo.app/Contents")).unwrap();
+        std::fs::write(source.join("Demo.app/Contents/Info.plist"), b"<plist/>").unwrap();
+        std::os::unix::fs::symlink("/Applications", source.join("Applications")).unwrap();
+        let image = dir.path().join(format!("{}--Demo.dmg", "d".repeat(64)));
+        let created = Command::new("/usr/bin/hdiutil")
+            .args(["create", "-quiet", "-format", "UDBZ", "-srcfolder"])
+            .arg(&source)
+            .arg(&image)
+            .status()
+            .unwrap();
+        assert!(created.success());
+        assert_eq!(detect(&image, None).unwrap(), Kind::Dmg);
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let dest = dir.path().join("staged");
+        stage(&image, &dest, None, &work).unwrap();
+        assert!(dest.join("Demo.app/Contents/Info.plist").is_file());
+        assert!(dest.join("Applications").symlink_metadata().is_err());
+        let mounts = String::from_utf8(Command::new("/usr/bin/hdiutil").arg("info").output().unwrap().stdout).unwrap();
+        assert!(!mounts.contains(&image.to_string_lossy().into_owned()), "the image is still attached");
+    }
+
+    #[cfg(target_os = "macos")]
     fn zip_fixture(dir: &Path, files: &[(&str, &[u8])]) -> PathBuf {
         let source = dir.join("src");
         for (name, data) in files {
@@ -442,6 +474,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn detects_by_magic_and_extension() {
         let dir = tempfile::tempdir().unwrap();
         let zip = zip_fixture(dir.path(), &[("a.txt", b"x")]);
@@ -451,6 +484,8 @@ mod tests {
         assert_eq!(detect(&font, None).unwrap(), Kind::Naked);
         assert_eq!(detect(&font, Some("zip")).unwrap(), Kind::Zip);
         let mut dmg = vec![0u8; 2048];
+        // A bzip2-compressed (UDBZ) image starts with bzip2 magic.
+        dmg[..3].copy_from_slice(b"BZh");
         dmg[2048 - 512..2048 - 508].copy_from_slice(b"koly");
         let image = dir.path().join("x.bin");
         std::fs::write(&image, &dmg).unwrap();
@@ -471,6 +506,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn zip_with_one_nested_zip_is_extracted_twice() {
         let dir = tempfile::tempdir().unwrap();
         let inner_dir = dir.path().join("inner");
@@ -522,6 +558,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn quarantine_propagates_with_no_translocation_bit() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("f");

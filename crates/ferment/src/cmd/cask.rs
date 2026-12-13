@@ -262,6 +262,15 @@ pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode:
                 continue;
             }
         };
+        // A `version :latest` cask is current when the new download has the
+        // sha256 recorded at its install.
+        if item.action == Action::Upgrade && item.prepared.version() == "latest" {
+            let recorded = std::fs::read_to_string(state::metadata_dir(&paths, token).join("LATEST_DOWNLOAD_SHA256")).unwrap_or_default();
+            if recorded.trim() == download.sha256 {
+                ui::warn(&format!("Not upgrading {token}, the latest version is already installed"));
+                continue;
+            }
+        }
         if item.action == Action::Upgrade && mode == Mode::Upgrade {
             ui::ohai(&format!("Upgrading {token}"));
             println!("  {} -> {}", item.from.as_deref().unwrap_or(""), item.prepared.version());

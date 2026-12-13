@@ -44,10 +44,6 @@ fn display_name(path: &Path) -> String {
 }
 
 impl Env<'_> {
-    pub fn rack(&self) -> PathBuf {
-        self.paths.caskroom.join(self.token)
-    }
-
     /// A source path from the record: absolute stays, else inside the
     /// staged path.
     pub fn source(&self, text: &str) -> Result<PathBuf> {
@@ -333,7 +329,7 @@ fn link(env: &Env<'_>, source: &Path, target: &Path, name: &str, make_executable
                 ui::ohai(&format!("{name} '{}' is already linked to '{}'", display_name(source), target.display()));
                 return Ok(());
             }
-            Some(current) if current.starts_with(env.rack()) && (env.options.force || env.options.adopt) => remove_path(target)?,
+            Some(current) if current.starts_with(env.paths.caskroom.join(env.token)) && (env.options.force || env.options.adopt) => remove_path(target)?,
             Some(current) if current.starts_with(&env.paths.cellar) => {
                 let formula = current.strip_prefix(&env.paths.cellar).ok().and_then(|rest| rest.iter().next()).map(|part| part.to_string_lossy().into_owned()).unwrap_or_default();
                 ui::warn(&format!("It seems there is already {} {name} at '{}' from formula {formula}; skipping link.", article(name), target.display()));

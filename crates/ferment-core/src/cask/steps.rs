@@ -40,7 +40,7 @@ pub fn expand(env: &Env<'_>, text: &str) -> String {
             "version.major" => Some(version.major()),
             "version.major_minor" => Some(version.major_minor()),
             "staged_path" => Some(env.staged.to_string_lossy().into_owned()),
-            "caskroom_path" => Some(env.rack().to_string_lossy().into_owned()),
+            "caskroom_path" => Some(env.paths.caskroom.join(env.token).to_string_lossy().into_owned()),
             "temp" => Some(env.temp.to_string_lossy().into_owned()),
             "home" => Some(env.home.to_string_lossy().into_owned()),
             "bash_completion" => Some(prefix.join("etc/bash_completion.d").to_string_lossy().into_owned()),
@@ -74,7 +74,7 @@ pub fn path(env: &Env<'_>, spec: &Value) -> Result<PathBuf> {
         Some("temp") => env.temp.clone(),
         Some("homebrew_prefix") => env.paths.prefix.clone(),
         Some("staged_path") => env.staged.clone(),
-        Some("caskroom_path") => env.rack(),
+        Some("caskroom_path") => env.paths.caskroom.join(env.token),
         Some("search_path") => {
             let found = std::env::var("PATH").unwrap_or_default().split(':').map(|dir| Path::new(dir).join(&text)).find(|candidate| candidate.exists());
             return Ok(found.unwrap_or_else(|| PathBuf::from(&text)));
