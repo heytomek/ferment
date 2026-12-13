@@ -21,6 +21,7 @@ futures-util.workspace = true
 jiff.workspace = true
 libdeflater = "1"
 libc.workspace = true
+ferment-rb.workspace = true
 ferment-reloc.workspace = true
 memchr.workspace = true
 rayon.workspace = true

@@ -87,6 +87,48 @@ fn split_kinds(
     Ok((formulae, casks))
 }
 
+/// `user/repo/name` (not `homebrew/core/name`) is a tap formula.
+fn is_tap_name(name: &str) -> bool {
+    name.matches('/').count() == 2 && !name.starts_with("homebrew/core/")
+}
+
+/// Install tap formulae: their core dependencies first through the bottle
+/// plan, then each formula from its source with the Ruby subset.
+fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -> Result<u8> {
+    let config = ctx.config.clone();
+    let mut code = 0;
+    for name in names {
+        let formula = ferment_core::tap::load_formula(&config, name, options.quiet)?;
+        let deps = ferment_core::tap::runtime_dependency_names(&formula.record);
+        if !deps.is_empty() && !options.ignore_dependencies {
+            let dep_options = InstallOptions {
+                as_dependency: true,
+                ..options.clone()
+            };
+            code |= run_formulae(ctx, &deps, Mode::Install, &dep_options)?;
+        }
+        let installed = cellar::kegs(&config.paths, &formula.name);
+        let version = formula.def.version().unwrap_or("");
+        if installed.iter().any(|keg| keg.version == version) && !options.force {
+            ui::warn(&format!(
+                "{name} {version} is already installed and up-to-date.\nTo reinstall {version}, run:\n  fm reinstall {name}"
+            ));
+            continue;
+        }
+        if options.dry_run {
+            println!("Would install {name} {version}");
+            continue;
+        }
+        ferment_core::tap::install_formula(
+            &config,
+            &formula,
+            !options.as_dependency,
+            options.quiet,
+        )?;
+    }
+    Ok(code)
+}
+
 fn run_formulae(
     ctx: &mut Ctx,
     names: &[String],
@@ -96,6 +138,19 @@ fn run_formulae(
     if names.is_empty() {
         return Ok(0);
     }
+    let (taps, names): (Vec<String>, Vec<String>) =
+        names.iter().cloned().partition(|name| is_tap_name(name));
+    if !taps.is_empty() {
+        let options = InstallOptions {
+            force: options.force || mode == Mode::Reinstall,
+            ..options.clone()
+        };
+        let code = run_tap_formulae(ctx, &taps, &options)?;
+        if names.is_empty() {
+            return Ok(code);
+        }
+    }
+    let names = names.as_slice();
     ferment_core::store::auto_update(&ctx.config);
     ctx.reload_index();
     let config = ctx.config.clone();

@@ -29,3 +29,4 @@ pub mod query;
 pub mod receipt;
 pub mod relocate;
 pub mod unpack;
+pub mod tap;

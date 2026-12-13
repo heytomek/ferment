@@ -17,6 +17,7 @@ mod outdated;
 mod paths;
 mod search;
 mod self_update;
+mod tap;
 mod uninstall;
 
 /// State shared by every command. The package index is opened lazily so
@@ -110,6 +111,9 @@ const COMMANDS: &[(&str, Command)] = &[
     ("update-if-needed", maintenance::update_if_needed),
     ("cleanup", maintenance::cleanup),
     ("postinstall", install::postinstall),
+    ("tap", tap::tap),
+    ("untap", tap::untap),
+    ("tap-info", tap::tap_info),
     ("self-update", self_update::self_update),
     ("selfupdate", self_update::self_update),
     ("post_install", install::postinstall),
