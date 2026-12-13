@@ -117,6 +117,11 @@ pub fn pretty_installed(name: &str) -> String {
     }
 }
 
+/// The bold name brew prints for a package that is not installed.
+pub fn pretty_unmarked(name: &str) -> String {
+    if stdout_is_tty() && color() { format!("\x1b[1m{name}\x1b[0m") } else { name.to_owned() }
+}
+
 /// `name ✘` for a dependency that is needed but not installed.
 pub fn pretty_uninstalled(name: &str) -> String {
     if !stdout_is_tty() {

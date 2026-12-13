@@ -268,18 +268,19 @@ mod human {
         }
         let state = Lifecycle::from_record(&record);
         let mut title = if !installed {
-            name.to_owned()
+            term::pretty_unmarked(name)
         } else if outdated {
             term::pretty_upgradable(name)
         } else {
             term::pretty_installed(name)
         };
         title.push_str(&term::lifecycle_suffix(state.deprecated, state.disabled));
-        let mut heading = format!("{title}: {}", versions.join(", "));
+        // Only the name is the headline; the versions follow it unstyled.
+        let mut heading = format!("{}: {}", term::oh1_title(&title), versions.join(", "));
         if get("keg_only") == Some(&Value::Bool(true)) {
             heading.push_str(" [keg-only]");
         }
-        let mut lines = vec![term::oh1_title(&heading)];
+        let mut lines = vec![heading];
         if let Some(desc) = get("desc").and_then(Value::as_str) {
             lines.push(desc.to_owned());
         }
@@ -445,6 +446,16 @@ mod human {
                 required.push(text);
             }
         }
+        let satisfied = |text: &String| {
+            let met = match text.as_str() {
+                "Linux" => !config.platform.is_macos(),
+                "Xcode (on macOS)" => std::path::Path::new("/Applications/Xcode.app").is_dir(),
+                _ => config.platform.is_macos(),
+            };
+            if met { term::pretty_installed(text) } else { term::pretty_uninstalled(text) }
+        };
+        let build: Vec<String> = build.iter().map(satisfied).collect();
+        let required: Vec<String> = required.iter().map(satisfied).collect();
         let mut requirement_lines = Vec::new();
         if !build.is_empty() {
             requirement_lines.push(format!("Build: {}", build.join(", ")));
@@ -498,7 +509,7 @@ mod human {
         let outdated = get("outdated") == Some(&Value::Bool(true));
         let state = Lifecycle::from_record(&record);
         let mut name = match &installed {
-            None => token.to_owned(),
+            None => term::pretty_unmarked(token),
             Some(_) if outdated => term::pretty_upgradable(token),
             Some(_) => term::pretty_installed(token),
         };
@@ -610,7 +621,9 @@ mod human {
             None => None,
         };
         if let Some(requirement) = requirement {
-            writeln!(out, "{}\nRequired: {requirement}", term::ohai_title("Requirements"))?;
+            // brew marks a requirement this machine meets.
+            let shown = if config.platform.is_macos() { term::pretty_installed(&requirement) } else { requirement };
+            writeln!(out, "{}\nRequired: {shown}", term::ohai_title("Requirements"))?;
         }
         let languages: Vec<&str> = get("languages").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
         if !languages.is_empty() {
