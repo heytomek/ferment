@@ -17,6 +17,7 @@ fm=/target/release/fm
 "$fm" --version
 brew --version | head -1
 
+timed() { local label=$1; shift; local s e; s=$(date +%s%N); "$@" >/dev/null 2>&1; e=$(date +%s%N); echo "$label $(( (e - s) / 1000000 ))ms"; }
 section() { printf '\n==> %s\n' "$*"; }
 cache=$(brew --cache)
 clean_downloads() { rm -rf "$cache/downloads" "$cache"/*--* 2>/dev/null || true; }
@@ -28,7 +29,7 @@ for formula in "${formulae[@]}"; do
   section "fm installs $formula; brew must see and remove it"
   "$fm" install "$formula"
   brew list --versions "$formula"
-  brew info --json=v2 "$formula" | python3 -c 'import json,sys; f=json.load(sys.stdin)["formulae"][0]; print("brew sees installed:", [i["version"] for i in f["installed"]], "linked:", f["linked_keg"])'
+  brew info --json=v2 "$formula" | grep -o '"linked_keg": *"[^"]*"' | sed 's/^/brew sees /'
   binary=$(brew list "$formula" | grep '/bin/' | head -1 || true)
   [ -n "$binary" ] && "$binary" --version 2>&1 | head -1 || true
   brew uninstall --ignore-dependencies "$formula"
@@ -53,13 +54,13 @@ for formula in "${formulae[@]}"; do
   deps=$(brew deps "$formula" | tr '\n' ' ')
   reset() { brew uninstall --quiet --force --ignore-dependencies "$formula" $deps >/dev/null 2>&1 || true; }
   reset; clean_downloads
-  /usr/bin/time -f "brew cold %es" brew install --quiet "$formula" >/dev/null
+  timed "brew cold" brew install --quiet "$formula"
   reset
-  /usr/bin/time -f "brew warm %es" brew install --quiet "$formula" >/dev/null
+  timed "brew warm" brew install --quiet "$formula"
   reset; clean_downloads
-  /usr/bin/time -f "fm cold %es" "$fm" install -q "$formula"
+  timed "fm cold" "$fm" install -q "$formula"
   reset
-  /usr/bin/time -f "fm warm %es" "$fm" install -q "$formula"
+  timed "fm warm" "$fm" install -q "$formula"
   reset
 done
 
