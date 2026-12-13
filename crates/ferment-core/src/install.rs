@@ -650,7 +650,12 @@ pub fn execute(
                 ui::ohai(&format!("Pouring {file_name}"));
             }
         }
-        match pour_step(config, index, step, record, staged, changed, options) {
+        let pour_started = std::time::Instant::now();
+        let poured = pour_step(config, index, step, record, staged, changed, options);
+        if options.timings {
+            eprintln!("    pour {}: {:.1?}", step.name, pour_started.elapsed());
+        }
+        match poured {
             Ok(keg) => {
                 if !options.quiet {
                     let badge = if ui::emoji() { "🍺  " } else { "" };

@@ -470,13 +470,11 @@ impl Runner<'_> {
                 }
             }
             "set_permissions" => {
-                let mode = u32::from_str_radix(
-                    step.get("permissions")
-                        .and_then(Value::as_str)
-                        .unwrap_or("0755"),
-                    8,
-                )
-                .context("parse post-install permissions")?;
+                let mode_spec = step
+                    .get("permissions")
+                    .and_then(Value::as_str)
+                    .unwrap_or("0755")
+                    .to_owned();
                 let recursive = !flag("non_recursive");
                 for spec in field("paths")?.as_array().cloned().unwrap_or_default() {
                     for path in self.glob(&self.path(&spec)?) {
@@ -489,6 +487,8 @@ impl Runner<'_> {
                             if meta.file_type().is_symlink() {
                                 continue;
                             }
+                            let mode =
+                                apply_mode(&mode_spec, meta.permissions().mode(), meta.is_dir())?;
                             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
                             if recursive && meta.is_dir() {
                                 stack.extend(
@@ -662,6 +662,60 @@ impl Runner<'_> {
     }
 }
 
+/// Apply a chmod mode, octal (`0755`) or symbolic (`u+w`, `go-w,a+rX`), to
+/// the current mode bits.
+fn apply_mode(spec: &str, current: u32, is_dir: bool) -> Result<u32> {
+    if let Ok(octal) = u32::from_str_radix(spec, 8) {
+        return Ok(octal);
+    }
+    let mut mode = current & 0o7777;
+    for clause in spec.split(',') {
+        let operator_at = clause.find(['+', '-', '=']).ok_or_else(|| {
+            anyhow!("post-install permissions `{spec}` are not a chmod mode such as 0755 or u+w")
+        })?;
+        let (who, rest) = clause.split_at(operator_at);
+        let mut mask = 0u32;
+        for ch in if who.is_empty() {
+            "a".chars()
+        } else {
+            who.chars()
+        } {
+            mask |= match ch {
+                'u' => 0o4700,
+                'g' => 0o2070,
+                'o' => 0o0007,
+                'a' => 0o6777,
+                _ => bail!(
+                    "post-install permissions `{spec}` use an unknown class `{ch}`; use u, g, o or a"
+                ),
+            };
+        }
+        let operator = rest.as_bytes()[0];
+        let mut bits = 0u32;
+        for ch in rest[1..].chars() {
+            bits |= match ch {
+                'r' => 0o444,
+                'w' => 0o222,
+                'x' => 0o111,
+                'X' if is_dir || current & 0o111 != 0 => 0o111,
+                'X' => 0,
+                's' => 0o6000,
+                't' => 0o1000,
+                _ => bail!(
+                    "post-install permissions `{spec}` use an unknown permission `{ch}`; use r, w, x, X, s or t"
+                ),
+            };
+        }
+        let bits = bits & mask;
+        mode = match operator {
+            b'+' => mode | bits,
+            b'-' => mode & !bits,
+            _ => (mode & !mask) | bits,
+        };
+    }
+    Ok(mode)
+}
+
 /// Expand `{a,b}` alternatives (no nesting needed for Homebrew data).
 fn expand_braces(pattern: &str) -> Vec<String> {
     let (Some(open), Some(close)) = (pattern.find('{'), pattern.find('}')) else {
@@ -740,6 +794,15 @@ pub fn run(config: &Config, keg: &Keg, record: &FormulaRecord) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symbolic_modes() {
+        assert_eq!(apply_mode("u+w", 0o555, false).unwrap(), 0o755);
+        assert_eq!(apply_mode("go-w", 0o777, false).unwrap(), 0o755);
+        assert_eq!(apply_mode("0644", 0o777, false).unwrap(), 0o644);
+        assert_eq!(apply_mode("a+rX", 0o600, true).unwrap(), 0o755);
+        assert_eq!(apply_mode("u=rw,go=r", 0o777, false).unwrap(), 0o644);
+    }
 
     #[test]
     fn globs_and_braces() {
