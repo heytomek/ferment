@@ -30,9 +30,21 @@ pub fn parse_flags(args: &mut Args) -> Result<()> {
         }
     }
     if let Some(value) = args.value("--language") {
-        cask::apply_flag("--language", Some(&value), &mut explicit, &mut options, &home)?;
+        cask::apply_flag(
+            "--language",
+            Some(&value),
+            &mut explicit,
+            &mut options,
+            &home,
+        )?;
     }
-    for flag in ["--require-sha", "--no-binaries", "--binaries", "--no-quarantine", "--quarantine"] {
+    for flag in [
+        "--require-sha",
+        "--no-binaries",
+        "--binaries",
+        "--no-quarantine",
+        "--quarantine",
+    ] {
         if args.flag(&[flag]) {
             cask::apply_flag(flag, None, &mut explicit, &mut options, &home)?;
         }
@@ -41,7 +53,8 @@ pub fn parse_flags(args: &mut Args) -> Result<()> {
     options.adopt = args.flag(&["--adopt"]);
     options.skip_cask_deps = args.flag(&["--skip-cask-deps"]);
     options.zap = args.flag(&["--zap"]);
-    options.no_quit = args.flag(&["--no-quit"]) || std::env::var_os("HOMEBREW_NO_UPGRADE_QUIT_CASKS").is_some();
+    options.no_quit =
+        args.flag(&["--no-quit"]) || std::env::var_os("HOMEBREW_NO_UPGRADE_QUIT_CASKS").is_some();
     let _ = FLAGS.set(options);
     Ok(())
 }
@@ -69,7 +82,9 @@ fn cask_options(options: Option<&InstallOptions>) -> Result<CaskOptions> {
 
 fn require_macos(ctx: &Ctx) -> Result<()> {
     if !ctx.config.platform.is_macos() {
-        bail!("Installing casks is supported only on macOS. Install the formula instead, or run this on a Mac");
+        bail!(
+            "Installing casks is supported only on macOS. Install the formula instead, or run this on a Mac"
+        );
     }
     Ok(())
 }
@@ -82,11 +97,18 @@ struct Planned {
     from: Option<String>,
 }
 
-pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode: Mode) -> Result<u8> {
+pub fn install(
+    ctx: &mut Ctx,
+    tokens: &[String],
+    options: &InstallOptions,
+    mode: Mode,
+) -> Result<u8> {
     require_macos(ctx)?;
     let cask_options = cask_options(Some(options))?;
     if cask_options.adopt && cask_options.force {
-        bail!("Options --adopt and --force are mutually exclusive. Use --adopt to keep an existing app, or --force to replace it");
+        bail!(
+            "Options --adopt and --force are mutually exclusive. Use --adopt to keep an existing app, or --force to replace it"
+        );
     }
     let config = ctx.config.clone();
     let paths = config.paths.clone();
@@ -96,20 +118,43 @@ pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode:
     {
         let index = ctx.index()?;
         // Depth-first so dependencies come before the casks that need them.
-        let mut stack: Vec<(String, bool)> = tokens.iter().rev().map(|token| (token.clone(), true)).collect();
+        let mut stack: Vec<(String, bool)> = tokens
+            .iter()
+            .rev()
+            .map(|token| (token.clone(), true))
+            .collect();
         let mut seen: Vec<String> = Vec::new();
         let mut waiting: Vec<String> = Vec::new();
         while let Some((token, named)) = stack.pop() {
-            let Some(id) = index.resolve_cask(&token) else {
-                ui::error(&format!("Cask '{token}' is unavailable: No Cask with this name exists. Search for it with `fm search --cask {token}`"));
-                code = 1;
-                continue;
+            // `user/repo/token` comes from a tap's Ruby file, everything else from the API.
+            let source = if ferment_core::tap::split_full_name(&token).is_some() {
+                ferment_core::tap::load_cask_json(&config, &token, options.quiet)
+            } else {
+                match index.resolve_cask(&token) {
+                    Some(id) => index
+                        .cask_json(id)
+                        .map(|json| (index.cask_token(id).to_owned(), json)),
+                    None => {
+                        ui::error(&format!(
+                            "Cask '{token}' is unavailable: No Cask with this name exists. Search for it with `fm search --cask {token}`"
+                        ));
+                        code = 1;
+                        continue;
+                    }
+                }
             };
-            let canonical = index.cask_token(id).to_owned();
+            let (canonical, json) = match source {
+                Ok(found) => found,
+                Err(error) => {
+                    ui::error(&format!("{token}: {error:#}"));
+                    code = 1;
+                    continue;
+                }
+            };
             if seen.contains(&canonical) {
                 continue;
             }
-            let prepared = match index.cask_json(id).and_then(|json| Prepared::new(&config, &canonical, &json, &cask_options)) {
+            let prepared = match Prepared::new(&config, &canonical, &json, &cask_options) {
                 Ok(prepared) => prepared,
                 Err(error) => {
                     ui::error(&format!("{canonical}: {error:#}"));
@@ -124,19 +169,29 @@ pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode:
                 (Mode::Install, None) | (Mode::Reinstall, None) => Some(Action::Install),
                 (Mode::Reinstall, Some(_)) => Some(Action::Reinstall),
                 (Mode::Upgrade, None) => {
-                    ui::error(&format!("Cask '{canonical}' is not installed. Install it with `fm install --cask {canonical}`"));
+                    ui::error(&format!(
+                        "Cask '{canonical}' is not installed. Install it with `fm install --cask {canonical}`"
+                    ));
                     code = 1;
                     None
                 }
                 (Mode::Install | Mode::Upgrade, Some(version)) => {
                     if *version == current && current != "latest" {
-                        ui::warn(&format!("Not upgrading {canonical}, the latest version is already installed"));
+                        ui::warn(&format!(
+                            "Not upgrading {canonical}, the latest version is already installed"
+                        ));
                         None
                     } else if mode == Mode::Upgrade && state::is_pinned(&paths, &canonical) {
-                        ui::warn(&format!("Not upgrading {canonical}, it is pinned. Unpin it with `fm unpin {canonical}`"));
+                        ui::warn(&format!(
+                            "Not upgrading {canonical}, it is pinned. Unpin it with `fm unpin {canonical}`"
+                        ));
                         None
-                    } else if mode == Mode::Install && std::env::var_os("HOMEBREW_NO_INSTALL_UPGRADE").is_some() {
-                        ui::warn(&format!("{canonical} {version} is installed but outdated. Upgrade it with `fm upgrade --cask {canonical}`"));
+                    } else if mode == Mode::Install
+                        && std::env::var_os("HOMEBREW_NO_INSTALL_UPGRADE").is_some()
+                    {
+                        ui::warn(&format!(
+                            "{canonical} {version} is installed but outdated. Upgrade it with `fm upgrade --cask {canonical}`"
+                        ));
                         None
                     } else {
                         Some(Action::Upgrade)
@@ -150,26 +205,43 @@ pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode:
                 code = 1;
                 continue;
             }
-            if let Some(conflict) = prepared.conflicts().into_iter().find(|other| state::installed_version(&paths, other).is_some()) {
-                ui::error(&format!("Cask '{canonical}' conflicts with '{conflict}'. Uninstall it first with `fm uninstall --cask {conflict}`"));
+            if let Some(conflict) = prepared
+                .conflicts()
+                .into_iter()
+                .find(|other| state::installed_version(&paths, other).is_some())
+            {
+                ui::error(&format!(
+                    "Cask '{canonical}' conflicts with '{conflict}'. Uninstall it first with `fm uninstall --cask {conflict}`"
+                ));
                 code = 1;
                 continue;
             }
             for formula in prepared.dependencies("formula") {
-                if ferment_core::cellar::kegs(&paths, &formula).is_empty() && !formulae.contains(&formula) {
+                if ferment_core::cellar::kegs(&paths, &formula).is_empty()
+                    && !formulae.contains(&formula)
+                {
                     formulae.push(formula);
                 }
             }
             let cask_deps: Vec<String> = prepared
                 .dependencies("cask")
                 .into_iter()
-                .filter(|dep| state::installed_version(&paths, dep).is_none() && !planned.iter().any(|item| item.prepared.token == *dep))
+                .filter(|dep| {
+                    state::installed_version(&paths, dep).is_none()
+                        && !planned.iter().any(|item| item.prepared.token == *dep)
+                })
                 .collect();
             if !cask_deps.is_empty() && cask_options.skip_cask_deps {
-                ui::warn(&format!("Skipping the cask dependencies of {canonical}: {}", cask_deps.join(", ")));
+                ui::warn(&format!(
+                    "Skipping the cask dependencies of {canonical}: {}",
+                    cask_deps.join(", ")
+                ));
             } else if !cask_deps.is_empty() {
                 if waiting.contains(&canonical) {
-                    bail!("Cask '{canonical}' depends on itself through {}. Report it to the cask's maintainers", cask_deps.join(", "));
+                    bail!(
+                        "Cask '{canonical}' depends on itself through {}. Report it to the cask's maintainers",
+                        cask_deps.join(", ")
+                    );
                 }
                 // Revisit this cask after its dependencies.
                 waiting.push(canonical.clone());
@@ -180,7 +252,12 @@ pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode:
                 }
                 continue;
             }
-            planned.push(Planned { prepared, action, on_request: named, from: installed });
+            planned.push(Planned {
+                prepared,
+                action,
+                on_request: named,
+                from: installed,
+            });
         }
     }
     if planned.is_empty() {
@@ -188,12 +265,20 @@ pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode:
     }
 
     if cask_options.dry_run {
-        let verb = if mode == Mode::Upgrade { "upgrade" } else { "install" };
+        let verb = if mode == Mode::Upgrade {
+            "upgrade"
+        } else {
+            "install"
+        };
         let noun = if planned.len() == 1 { "cask" } else { "casks" };
         ui::ohai(&format!("Would {verb} {} {noun}:", planned.len()));
         for item in &planned {
             match &item.from {
-                Some(from) if item.action == Action::Upgrade => println!("{} {from} -> {}", item.prepared.token, item.prepared.version()),
+                Some(from) if item.action == Action::Upgrade => println!(
+                    "{} {from} -> {}",
+                    item.prepared.token,
+                    item.prepared.version()
+                ),
                 _ => println!("{} {}", item.prepared.token, item.prepared.version()),
             }
         }
@@ -203,25 +288,52 @@ pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode:
     if !formulae.is_empty() {
         ui::ohai(&format!("Installing dependencies: {}", formulae.join(", ")));
         let index = ctx.index()?;
-        let dependency_options = InstallOptions { as_dependency: true, ..options.clone() };
-        let plan = ferment_core::install::plan(&config, index, &formulae, Mode::Install, &dependency_options)?;
+        let dependency_options = InstallOptions {
+            as_dependency: true,
+            ..options.clone()
+        };
+        let plan = ferment_core::install::plan(
+            &config,
+            index,
+            &formulae,
+            Mode::Install,
+            &dependency_options,
+        )?;
         let outcome = ferment_core::install::execute(&config, index, &plan, &dependency_options)?;
         if let Some((name, error)) = outcome.failures.first() {
             bail!("the formula dependency {name} could not be installed: {error:#}");
         }
     }
 
-    let upgrades: Vec<&Planned> = planned.iter().filter(|item| item.action == Action::Upgrade).collect();
+    let upgrades: Vec<&Planned> = planned
+        .iter()
+        .filter(|item| item.action == Action::Upgrade)
+        .collect();
     if mode == Mode::Upgrade && !upgrades.is_empty() {
-        let noun = if upgrades.len() == 1 { "package" } else { "packages" };
+        let noun = if upgrades.len() == 1 {
+            "package"
+        } else {
+            "packages"
+        };
         ui::ohai(&format!("Upgrading {} outdated {noun}:", upgrades.len()));
         for item in &upgrades {
-            println!("{} {} -> {}", item.prepared.token, item.from.as_deref().unwrap_or(""), item.prepared.version());
+            println!(
+                "{} {} -> {}",
+                item.prepared.token,
+                item.from.as_deref().unwrap_or(""),
+                item.prepared.version()
+            );
         }
     }
 
-    let jobs: Vec<Result<fetch::FetchJob>> = planned.iter().map(|item| item.prepared.fetch_job(&cask_options)).collect();
-    let runnable: Vec<fetch::FetchJob> = jobs.iter().filter_map(|job| job.as_ref().ok().cloned()).collect();
+    let jobs: Vec<Result<fetch::FetchJob>> = planned
+        .iter()
+        .map(|item| item.prepared.fetch_job(&cask_options))
+        .collect();
+    let runnable: Vec<fetch::FetchJob> = jobs
+        .iter()
+        .filter_map(|job| job.as_ref().ok().cloned())
+        .collect();
     if !cask_options.quiet && !runnable.is_empty() {
         let names: Vec<&str> = runnable.iter().map(|job| job.token.as_str()).collect();
         ui::ohai(&format!("Fetching downloads for: {}", names.join(", ")));
@@ -234,8 +346,18 @@ pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode:
                 return;
             }
             match result {
-                Ok(_) => println!("{} Cask {} ({})", if ui::emoji() { "✔︎" } else { "==>" }, job.token, job.version),
-                Err(_) => println!("{} Cask {} ({})", if ui::emoji() { "✘" } else { "==>" }, job.token, job.version),
+                Ok(_) => println!(
+                    "{} Cask {} ({})",
+                    if ui::emoji() { "✔︎" } else { "==>" },
+                    job.token,
+                    job.version
+                ),
+                Err(_) => println!(
+                    "{} Cask {} ({})",
+                    if ui::emoji() { "✘" } else { "==>" },
+                    job.token,
+                    job.version
+                ),
             }
         }))?
         .into_iter();
@@ -245,13 +367,18 @@ pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode:
     let meta = Meta {
         homebrew_version: index.meta.homebrew_version.clone(),
         tap_git_head: Some(index.meta.cask_tap_git_head.clone()).filter(|head| !head.is_empty()),
-        source_path: ferment_core::index::jws_path(&config.paths.api_cache(), &config.platform.bottle_tag()),
+        source_path: ferment_core::index::jws_path(
+            &config.paths.api_cache(),
+            &config.platform.bottle_tag(),
+        ),
     };
     let mut caveats: Vec<(String, String)> = Vec::new();
     for (item, job) in planned.iter().zip(jobs) {
         let token = &item.prepared.token;
         let download = match job {
-            Ok(_) => fetched.next().unwrap_or_else(|| Err(anyhow::anyhow!("the download of {token} did not run"))),
+            Ok(_) => fetched
+                .next()
+                .unwrap_or_else(|| Err(anyhow::anyhow!("the download of {token} did not run"))),
             Err(error) => Err(error),
         };
         let download = match download {
@@ -265,17 +392,34 @@ pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode:
         // A `version :latest` cask is current when the new download has the
         // sha256 recorded at its install.
         if item.action == Action::Upgrade && item.prepared.version() == "latest" {
-            let recorded = std::fs::read_to_string(state::metadata_dir(&paths, token).join("LATEST_DOWNLOAD_SHA256")).unwrap_or_default();
+            let recorded = std::fs::read_to_string(
+                state::metadata_dir(&paths, token).join("LATEST_DOWNLOAD_SHA256"),
+            )
+            .unwrap_or_default();
             if recorded.trim() == download.sha256 {
-                ui::warn(&format!("Not upgrading {token}, the latest version is already installed"));
+                ui::warn(&format!(
+                    "Not upgrading {token}, the latest version is already installed"
+                ));
                 continue;
             }
         }
         if item.action == Action::Upgrade && mode == Mode::Upgrade {
             ui::ohai(&format!("Upgrading {token}"));
-            println!("  {} -> {}", item.from.as_deref().unwrap_or(""), item.prepared.version());
+            println!(
+                "  {} -> {}",
+                item.from.as_deref().unwrap_or(""),
+                item.prepared.version()
+            );
         }
-        match installer::install(&config, &item.prepared, &download, item.action, &cask_options, &meta, item.on_request) {
+        match installer::install(
+            &config,
+            &item.prepared,
+            &download,
+            item.action,
+            &cask_options,
+            &meta,
+            item.on_request,
+        ) {
             Ok(()) => {
                 if let Some(text) = item.prepared.caveats() {
                     caveats.push((token.clone(), text));
@@ -300,7 +444,13 @@ pub fn install(ctx: &mut Ctx, tokens: &[String], options: &InstallOptions, mode:
     Ok(code)
 }
 
-pub fn uninstall(ctx: &mut Ctx, tokens: &[String], force: bool, zap: bool, dry_run: bool) -> Result<u8> {
+pub fn uninstall(
+    ctx: &mut Ctx,
+    tokens: &[String],
+    force: bool,
+    zap: bool,
+    dry_run: bool,
+) -> Result<u8> {
     require_macos(ctx)?;
     let mut options = cask_options(None)?;
     options.force = force;
@@ -314,14 +464,18 @@ pub fn uninstall(ctx: &mut Ctx, tokens: &[String], force: bool, zap: bool, dry_r
             token.to_owned()
         } else {
             let index = ctx.index()?;
-            index.resolve_cask(token).map_or_else(|| token.to_owned(), |id| index.cask_token(id).to_owned())
+            index
+                .resolve_cask(token)
+                .map_or_else(|| token.to_owned(), |id| index.cask_token(id).to_owned())
         };
         // Without a receipt, fall back to the current API record's artifacts.
         let fallback = if state::read_receipt(&config.paths, &token).is_none() {
             ctx.index().ok().and_then(|index| {
                 let id = index.resolve_cask(&token)?;
                 let json = index.cask_json(id).ok()?;
-                Prepared::new(&config, &token, &json, &options).ok().map(|prepared| prepared.artifacts)
+                Prepared::new(&config, &token, &json, &options)
+                    .ok()
+                    .map(|prepared| prepared.artifacts)
             })
         } else {
             None
@@ -336,17 +490,37 @@ pub fn uninstall(ctx: &mut Ctx, tokens: &[String], force: bool, zap: bool, dry_r
 
 /// Outdated casks with their installed and current versions (pinned ones
 /// included), for `fm outdated --cask`.
-pub fn outdated(ctx: &mut Ctx, tokens: Option<&[String]>, greedy: bool, greedy_latest: bool, greedy_auto: bool) -> Result<Vec<OutdatedCask>> {
+pub fn outdated(
+    ctx: &mut Ctx,
+    tokens: Option<&[String]>,
+    greedy: bool,
+    greedy_latest: bool,
+    greedy_auto: bool,
+) -> Result<Vec<OutdatedCask>> {
     if !ctx.config.platform.is_macos() {
         return Ok(Vec::new());
     }
     let config = ctx.config.clone();
     let index = ctx.index()?;
-    Ok(installer::outdated(&config, index, tokens, Greedy { all: greedy, latest: greedy_latest, auto_updates: greedy_auto }))
+    Ok(installer::outdated(
+        &config,
+        index,
+        tokens,
+        Greedy {
+            all: greedy,
+            latest: greedy_latest,
+            auto_updates: greedy_auto,
+        },
+    ))
 }
 
 /// Outdated, unpinned cask tokens for `fm upgrade` without names.
-pub fn outdated_tokens(ctx: &mut Ctx, greedy: bool, greedy_latest: bool, greedy_auto: bool) -> Result<Vec<String>> {
+pub fn outdated_tokens(
+    ctx: &mut Ctx,
+    greedy: bool,
+    greedy_latest: bool,
+    greedy_auto: bool,
+) -> Result<Vec<String>> {
     let paths = ctx.config.paths.clone();
     Ok(outdated(ctx, None, greedy, greedy_latest, greedy_auto)?
         .into_iter()

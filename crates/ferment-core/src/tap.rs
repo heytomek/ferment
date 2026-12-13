@@ -645,6 +645,31 @@ pub fn installed_full_name(paths: &Paths, name: &str) -> Option<String> {
     Some(format!("{tap}/{name}"))
 }
 
+/// Load `user/repo/token` from its tap (tapping it first) and return the
+/// token and the cask in Homebrew's API JSON shape.
+pub fn load_cask_json(config: &Config, full_name: &str, quiet: bool) -> Result<(String, Vec<u8>)> {
+    let (tap_name, token) = split_full_name(full_name)
+        .ok_or_else(|| anyhow!("{full_name} is not a tap cask name. Use user/repo/token"))?;
+    tap(&config.paths, &tap_name, None, quiet)?;
+    let file = find_cask_file(&config.paths, &tap_name, &token).ok_or_else(|| {
+        anyhow!(
+            "Cask '{full_name}' is unavailable: the tap {} has no Casks/{token}.rb",
+            tap_name.full()
+        )
+    })?;
+    let source =
+        std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
+    let def = ferment_rb::load_cask(&source, &token, &host(config))
+        .map_err(|error| anyhow!("{full_name} ({}): {error}", file.display()))?;
+    let mut record = def.to_api_record();
+    if let Some(object) = record.as_object_mut() {
+        object
+            .entry("tap_string")
+            .or_insert_with(|| Value::String(tap_name.full()));
+    }
+    Ok((token, serde_json::to_vec(&record)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

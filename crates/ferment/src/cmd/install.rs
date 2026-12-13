@@ -75,7 +75,14 @@ fn split_kinds(
     let mut formulae = Vec::new();
     let mut casks = Vec::new();
     for name in names {
-        if let Some(full) = ferment_core::tap::installed_full_name(&paths, name) {
+        if let Some((tap, item)) = ferment_core::tap::split_full_name(name)
+            .filter(|(tap, _)| !tap.is_official() && !formula_only)
+            && ferment_core::tap::tap(&paths, &tap, None, true).is_ok()
+            && ferment_core::tap::find_formula_file(&paths, &tap, &item).is_none()
+            && ferment_core::tap::find_cask_file(&paths, &tap, &item).is_some()
+        {
+            casks.push(name.clone());
+        } else if let Some(full) = ferment_core::tap::installed_full_name(&paths, name) {
             // An installed tap formula keeps resolving to its tap.
             formulae.push(full);
         } else if formula_only
