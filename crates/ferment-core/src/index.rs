@@ -928,3 +928,47 @@ impl Index {
         })
     }
 }
+
+impl Index {
+    /// Formulae whose record JSON contains `needle`. Reads the formula part of
+    /// the payload in large sequential chunks instead of one read per record,
+    /// which is faster when many records must be checked.
+    pub fn formulae_containing(&self, needle: &[u8]) -> Result<Vec<FormulaId>> {
+        let mut ranges: Vec<(u64, u64, FormulaId)> = (0..self.formula_count())
+            .map(|id| {
+                let start = u64::from(self.formula_field(id, 8));
+                (start, start + u64::from(self.formula_field(id, 9)), id)
+            })
+            .collect();
+        ranges.sort_unstable();
+        let (Some(first), Some(last)) = (ranges.first(), ranges.iter().map(|range| range.1).max()) else {
+            return Ok(Vec::new());
+        };
+        const CHUNK: u64 = 4 << 20;
+        let overlap = needle.len().saturating_sub(1) as u64;
+        let mut found = Vec::new();
+        let mut at = first.0;
+        let mut buffer = Vec::new();
+        while at < last {
+            let len = (CHUNK + overlap).min(last - at);
+            buffer.resize(len as usize, 0);
+            self.file
+                .read_exact_at(&mut buffer, self.payload.start + at)
+                .context("read the formula records of the package index")?;
+            for hit in memchr::memmem::find_iter(&buffer, needle) {
+                let offset = at + hit as u64;
+                let slot = ranges.partition_point(|range| range.0 <= offset);
+                if let Some(range) = slot.checked_sub(1).map(|slot| ranges[slot])
+                    && offset < range.1
+                    && found.last() != Some(&range.2)
+                {
+                    found.push(range.2);
+                }
+            }
+            at += CHUNK;
+        }
+        found.sort_unstable();
+        found.dedup();
+        Ok(found)
+    }
+}

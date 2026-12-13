@@ -36,10 +36,33 @@ impl Query {
 
     pub fn matches(&self, candidate: &str) -> bool {
         match self {
-            Query::Text(simple) => simplify(candidate).contains(simple.as_str()),
+            Query::Text(simple) => {
+                if candidate.is_ascii() {
+                    // Simplify into a stack buffer: names are short ASCII.
+                    let mut buffer = [0u8; 256];
+                    let mut len = 0;
+                    for byte in candidate.bytes() {
+                        let byte = byte.to_ascii_lowercase();
+                        if (byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'@' || byte == b'+')
+                            && len < buffer.len()
+                        {
+                            buffer[len] = byte;
+                            len += 1;
+                        }
+                    }
+                    if len < buffer.len() {
+                        return memchr_contains(&buffer[..len], simple.as_bytes());
+                    }
+                }
+                simplify(candidate).contains(simple.as_str())
+            }
             Query::Regex(regex) => regex.is_match(candidate),
         }
     }
+}
+
+fn memchr_contains(haystack: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty() || haystack.windows(needle.len()).any(|window| window == needle)
 }
 
 /// brew's `simplify_string`: lower case, only `[a-z0-9@+]` kept.
@@ -73,7 +96,7 @@ fn inspect(text: &str) -> String {
 fn wrong_platform(index: &Index, id: u32, macos: bool) -> bool {
     let Ok(bytes) = index.formula_json(id) else { return false };
     let marker: &[u8] = if macos { b"\":linux\"" } else { b"\":macos\"" };
-    if !bytes.windows(marker.len()).any(|window| window == marker) {
+    if !memchr_contains(&bytes, marker) {
         return false;
     }
     #[derive(serde::Deserialize)]
@@ -141,6 +164,14 @@ fn search_formulae(index: &Index, paths: &Paths, query: &Query, raw: &str) -> Ve
         }
     }
     let listed: HashSet<String> = results.iter().cloned().collect();
+    let installed: HashSet<String> = ferment_core::cellar::installed_formulae(paths).into_iter().collect();
+    // With many hits, find the few records that name the other platform in
+    // one sequential pass instead of reading every record.
+    let marker: &[u8] = if macos { b"\":linux\"" } else { b"\":macos\"" };
+    let suspects: Option<HashSet<u32>> = (results.len() > 64)
+        .then(|| index.formulae_containing(marker).ok())
+        .flatten()
+        .map(|ids| ids.into_iter().collect());
     results
         .iter()
         .filter_map(|name| {
@@ -152,8 +183,9 @@ fn search_formulae(index: &Index, paths: &Paths, query: &Query, raw: &str) -> Ve
             if aliases.contains(name) && listed.contains(target) {
                 return None;
             }
-            let installed = installed::rack_installed(paths, target);
-            if !installed && wrong_platform(index, id, macos) {
+            let installed = installed.contains(target);
+            let suspect = suspects.as_ref().is_none_or(|suspects| suspects.contains(&id));
+            if !installed && suspect && wrong_platform(index, id, macos) {
                 return None;
             }
             let flags = index.formula_flags(id);
