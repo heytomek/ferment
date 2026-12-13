@@ -214,6 +214,21 @@ pub fn utc_time(seconds: u64, format: &str) -> Option<String> {
     Some(time.strftime(format).to_string())
 }
 
+/// Today's date in the local time zone (read from `/etc/localtime`), `YYYY-MM-DD`.
+pub fn local_date() -> String {
+    let zone = std::fs::read("/etc/localtime")
+        .ok()
+        .and_then(|data| jiff::tz::TimeZone::tzif("localtime", &data).ok())
+        .unwrap_or(jiff::tz::TimeZone::UTC);
+    zone.to_datetime(jiff::Timestamp::now()).date().to_string()
+}
+
+/// `YYYY-MM-DD` plus `months`, clamped to the month's last day (Ruby's `Date#>>`).
+pub fn add_months(date: &str, months: i32) -> Option<String> {
+    let date: jiff::civil::Date = date.parse().ok()?;
+    Some(date.checked_add(jiff::Span::new().months(months)).ok()?.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

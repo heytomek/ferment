@@ -68,15 +68,6 @@ pub fn license_string(value: &Value, bracket: bool) -> String {
     }
 }
 
-/// Today's date in local time, `YYYY-MM-DD`.
-fn today() -> String {
-    let zone = std::fs::read("/etc/localtime")
-        .ok()
-        .and_then(|data| jiff::tz::TimeZone::tzif("localtime", &data).ok())
-        .unwrap_or(jiff::tz::TimeZone::UTC);
-    zone.to_datetime(jiff::Timestamp::now()).date().to_string()
-}
-
 /// brew's deprecation and disable state (`DeprecateDisable::DSL`).
 #[derive(Debug, Default, Clone)]
 pub struct Lifecycle {
@@ -97,7 +88,7 @@ pub struct Lifecycle {
 impl Lifecycle {
     pub fn from_record(record: &Value) -> Lifecycle {
         let mut state = Lifecycle { deprecate_args: Value::Null, disable_args: Value::Null, ..Lifecycle::default() };
-        let today = today();
+        let today = super::term::local_date();
         let field = |args: &Value, key: &str| args.get(key).and_then(Value::as_str).map(|text| unsymbol(text).to_owned());
         let stanza = |args: &Value| {
             json!({

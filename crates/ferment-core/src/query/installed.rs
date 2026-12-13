@@ -185,3 +185,67 @@ pub fn rack_installed(paths: &Paths, name: &str) -> bool {
     let rack = paths.cellar.join(short_name(name));
     std::fs::read_dir(&rack).is_ok_and(|mut entries| entries.any(|entry| entry.is_ok_and(|e| e.path().is_dir())))
 }
+
+/// brew's `compute_disk_usage`: walks with `lstat` (symlinks are not
+/// followed), counts every file name (hard links included) but adds each
+/// inode's size once, and counts a symlink to a directory as a directory.
+/// Returns `(files, bytes)`.
+pub fn disk_usage(path: &std::path::Path) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return (0, 0) };
+    let root = if meta.file_type().is_symlink() {
+        match std::fs::canonicalize(path) {
+            Ok(real) => real,
+            Err(_) => return (1, 0),
+        }
+    } else {
+        path.to_path_buf()
+    };
+    if !root.is_dir() {
+        return (1, std::fs::symlink_metadata(&root).map_or(0, |meta| meta.len()));
+    }
+    let mut files = 0;
+    let mut bytes = std::fs::symlink_metadata(&root).map_or(0, |meta| meta.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            let path = entry.path();
+            if meta.is_dir() {
+                bytes += meta.len();
+                stack.push(path);
+            } else if meta.file_type().is_symlink() && path.is_dir() {
+                bytes += meta.len();
+            } else {
+                if entry.file_name() != ".DS_Store" {
+                    files += 1;
+                }
+                if seen.insert((meta.dev(), meta.ino())) {
+                    bytes += meta.len();
+                }
+            }
+        }
+    }
+    (files, bytes)
+}
+
+/// brew's `Pathname#abv`: `1,234 files, 5.6MB`, or just the size for one file.
+pub fn abv(path: &std::path::Path) -> String {
+    let (files, bytes) = disk_usage(path);
+    let size = crate::cellar::disk_size(bytes);
+    if files > 1 {
+        let digits = files.to_string();
+        let mut grouped = String::new();
+        for (position, digit) in digits.chars().enumerate() {
+            if position > 0 && (digits.len() - position) % 3 == 0 {
+                grouped.push(',');
+            }
+            grouped.push(digit);
+        }
+        format!("{grouped} files, {size}")
+    } else {
+        size
+    }
+}
