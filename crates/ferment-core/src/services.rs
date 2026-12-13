@@ -75,7 +75,8 @@ impl Cron {
             "@weekly" => (cron.minute, cron.hour, cron.weekday) = (Some(0), Some(0), Some(0)),
             "@monthly" => (cron.minute, cron.hour, cron.day) = (Some(0), Some(0), Some(1)),
             "@yearly" | "@annually" => {
-                (cron.minute, cron.hour, cron.day, cron.month) = (Some(0), Some(0), Some(1), Some(1));
+                (cron.minute, cron.hour, cron.day, cron.month) =
+                    (Some(0), Some(0), Some(1), Some(1));
             }
             _ => {
                 let parts: Vec<&str> = text.split_whitespace().collect();
@@ -118,7 +119,10 @@ impl Cron {
     pub fn to_json(&self) -> Value {
         let mut map = serde_json::Map::new();
         for (key, value) in self.entries() {
-            map.insert(key.to_owned(), value.map_or_else(|| Value::from("*"), Value::from));
+            map.insert(
+                key.to_owned(),
+                value.map_or_else(|| Value::from("*"), Value::from),
+            );
         }
         Value::Object(map)
     }
@@ -207,7 +211,11 @@ fn integer(value: &Value) -> Option<i64> {
 impl ServiceSpec {
     /// Build the spec from an API record. `None` when the formula has no
     /// `service` block.
-    pub fn from_record(name: &str, record: &FormulaRecord, cx: &SpecContext<'_>) -> Option<ServiceSpec> {
+    pub fn from_record(
+        name: &str,
+        record: &FormulaRecord,
+        cx: &SpecContext<'_>,
+    ) -> Option<ServiceSpec> {
         let present = |value: &Option<Value>| match value {
             None | Some(Value::Null) => false,
             Some(Value::Array(items)) => !items.is_empty(),
@@ -286,7 +294,13 @@ impl ServiceSpec {
             _ => Vec::new(),
         };
         let mut environment = Vec::new();
-        for pair in record.service_args.as_ref().and_then(Value::as_array).into_iter().flatten() {
+        for pair in record
+            .service_args
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let (Some(key), Some(value)) = (pair.get(0).and_then(symbol), pair.get(1)) else {
                 continue;
             };
@@ -411,7 +425,9 @@ impl ServiceSpec {
     /// Directories `services start` creates before loading the service.
     pub fn path_dirs(&self) -> Vec<PathBuf> {
         let dir = |path: &Option<String>| {
-            let path = path.as_deref().filter(|path| path.starts_with(['/', '~']))?;
+            let path = path
+                .as_deref()
+                .filter(|path| path.starts_with(['/', '~']))?;
             Some(PathBuf::from(self.expand_home(path)))
         };
         let mut dirs: Vec<PathBuf> = [dir(&self.working_dir), dir(&self.root_dir)]
@@ -476,7 +492,12 @@ impl ServiceSpec {
             let mut chars = kind.chars();
             let capitalized: String = chars
                 .next()
-                .map(|first| first.to_uppercase().chain(chars.flat_map(char::to_lowercase)).collect())
+                .map(|first| {
+                    first
+                        .to_uppercase()
+                        .chain(chars.flat_map(char::to_lowercase))
+                        .collect()
+                })
                 .unwrap_or_default();
             put("ProcessType", Plist::String(capitalized));
         }
@@ -513,14 +534,19 @@ impl ServiceSpec {
             let value = if keep.always == Some(true) {
                 Some(Plist::Bool(true))
             } else if let Some(value) = keep.successful_exit {
-                Some(Plist::Dict(vec![("SuccessfulExit".into(), Plist::Bool(value))]))
+                Some(Plist::Dict(vec![(
+                    "SuccessfulExit".into(),
+                    Plist::Bool(value),
+                )]))
             } else if let Some(value) = keep.crashed {
                 Some(Plist::Dict(vec![("Crashed".into(), Plist::Bool(value))]))
             } else {
                 keep.path
                     .as_ref()
                     .filter(|path| !path.is_empty())
-                    .map(|path| Plist::Dict(vec![("PathState".into(), Plist::String(path.clone()))]))
+                    .map(|path| {
+                        Plist::Dict(vec![("PathState".into(), Plist::String(path.clone()))])
+                    })
             };
             if let Some(value) = value {
                 put("KeepAlive", value);
@@ -536,7 +562,10 @@ impl ServiceSpec {
                         Plist::Dict(vec![
                             ("SockNodeName".into(), Plist::String(socket.host.clone())),
                             ("SockServiceName".into(), Plist::String(socket.port.clone())),
-                            ("SockProtocol".into(), Plist::String(socket.kind.to_uppercase())),
+                            (
+                                "SockProtocol".into(),
+                                Plist::String(socket.kind.to_uppercase()),
+                            ),
                         ]),
                     )
                 })
@@ -570,9 +599,20 @@ impl ServiceSpec {
 
     /// The systemd unit, as brew's `to_systemd_unit` writes it.
     pub fn to_systemd_unit(&self) -> String {
-        let command: Vec<String> = self.command().iter().map(|arg| systemd_quote(arg)).collect();
+        let command: Vec<String> = self
+            .command()
+            .iter()
+            .map(|arg| systemd_quote(arg))
+            .collect();
         let mut options = vec![
-            format!("Type={}", if self.launch_only_once { "oneshot" } else { "simple" }),
+            format!(
+                "Type={}",
+                if self.launch_only_once {
+                    "oneshot"
+                } else {
+                    "simple"
+                }
+            ),
             format!("ExecStart={}", command.join(" ")),
         ];
         let keep = &self.keep_alive;
@@ -580,7 +620,10 @@ impl ServiceSpec {
             if keep.always == Some(true) || keep.crashed == Some(true) {
                 options.push("Restart=on-failure".into());
             } else if let Some(success) = keep.successful_exit {
-                options.push(format!("Restart={}", if success { "on-success" } else { "on-failure" }));
+                options.push(format!(
+                    "Restart={}",
+                    if success { "on-success" } else { "on-failure" }
+                ));
             }
         }
         if let Some(value) = self.restart_delay {
@@ -624,11 +667,15 @@ impl ServiceSpec {
         }
         if self.run_type == RunType::Cron {
             let cron = self.cron.unwrap_or_default();
-            let two = |value: Option<i64>| value.map_or_else(|| "*".to_owned(), |v| format!("{v:02}"));
+            let two =
+                |value: Option<i64>| value.map_or_else(|| "*".to_owned(), |v| format!("{v:02}"));
             let raw = |value: Option<i64>| value.map_or_else(|| "*".to_owned(), |v| v.to_string());
             let weekday = match cron.weekday {
                 Some(day @ 0..=7) => {
-                    format!("{} ", ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][day as usize % 7])
+                    format!(
+                        "{} ",
+                        ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][day as usize % 7]
+                    )
                 }
                 _ => String::new(),
             };
@@ -656,7 +703,10 @@ fn effective_environment(
     formula: &str,
     cx: &SpecContext<'_>,
 ) -> Vec<(String, String)> {
-    let file = cx.user_config_home.join("services").join(format!("{formula}.env"));
+    let file = cx
+        .user_config_home
+        .join("services")
+        .join(format!("{formula}.env"));
     let Ok(meta) = std::fs::metadata(&file) else {
         return environment;
     };
@@ -665,7 +715,9 @@ fn effective_environment(
     }
     let shown = file.display();
     if cx.root {
-        crate::ui::warn(&format!("Skipping {shown}: user env overrides are not supported for root services."));
+        crate::ui::warn(&format!(
+            "Skipping {shown}: user env overrides are not supported for root services."
+        ));
         return environment;
     }
     let mode = meta.permissions().mode();
@@ -684,12 +736,18 @@ fn effective_environment(
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((key, value)) = line.split_once('=').filter(|(key, _)| !key.trim().is_empty()) else {
+        let Some((key, value)) = line
+            .split_once('=')
+            .filter(|(key, _)| !key.trim().is_empty())
+        else {
             crate::ui::warn(&format!("Skipping invalid line in {shown}: {line}"));
             continue;
         };
         let (key, value) = (key.trim().to_owned(), value.trim().to_owned());
-        match environment.iter_mut().find(|(existing, _)| *existing == key) {
+        match environment
+            .iter_mut()
+            .find(|(existing, _)| *existing == key)
+        {
             Some(entry) => entry.1 = value,
             None => environment.push((key, value)),
         }
@@ -728,7 +786,9 @@ impl Plist {
         let indent = "\t".repeat(level);
         match self {
             Plist::String(text) if text.is_empty() => out.push_str(&format!("{indent}<string/>\n")),
-            Plist::String(text) => out.push_str(&format!("{indent}<string>{}</string>\n", escape_xml(text))),
+            Plist::String(text) => {
+                out.push_str(&format!("{indent}<string>{}</string>\n", escape_xml(text)))
+            }
             Plist::Integer(value) => out.push_str(&format!("{indent}<integer>{value}</integer>\n")),
             Plist::Bool(value) => out.push_str(&format!("{indent}<{value}/>\n")),
             Plist::Array(items) if items.is_empty() => out.push_str(&format!("{indent}<array/>\n")),
@@ -739,7 +799,9 @@ impl Plist {
                 }
                 out.push_str(&format!("{indent}</array>\n"));
             }
-            Plist::Dict(entries) if entries.is_empty() => out.push_str(&format!("{indent}<dict/>\n")),
+            Plist::Dict(entries) if entries.is_empty() => {
+                out.push_str(&format!("{indent}<dict/>\n"))
+            }
             Plist::Dict(entries) => {
                 let mut sorted: Vec<&(String, Plist)> = entries.iter().collect();
                 sorted.sort_by(|a, b| a.0.cmp(&b.0));
@@ -785,9 +847,18 @@ pub fn sh_quote(text: &str) -> String {
     for ch in text.chars() {
         match ch {
             '\n' => out.push_str("'\n'"),
-            'A'..='Z' | 'a'..='z' | '0'..='9' | '_' | '-' | '.' | ',' | ':' | '+' | '/' | '@' | '~' => {
-                out.push(ch)
-            }
+            'A'..='Z'
+            | 'a'..='z'
+            | '0'..='9'
+            | '_'
+            | '-'
+            | '.'
+            | ','
+            | ':'
+            | '+'
+            | '/'
+            | '@'
+            | '~' => out.push(ch),
             other => {
                 out.push('\\');
                 out.push(other);
@@ -800,7 +871,12 @@ pub fn sh_quote(text: &str) -> String {
 /// Write `<keg>/sh.brew.<name>.plist` and `.service` (plus `.timer` for
 /// timed services) the way brew's `install_service` does after a pour.
 /// Formulae without a run command get no files. Returns the files written.
-pub fn write_keg_service_files(config: &Config, keg: &Path, name: &str, record: &FormulaRecord) -> Result<Vec<PathBuf>> {
+pub fn write_keg_service_files(
+    config: &Config,
+    keg: &Path,
+    name: &str,
+    record: &FormulaRecord,
+) -> Result<Vec<PathBuf>> {
     let system = System::from_env(config)?;
     let Some(spec) = ServiceSpec::from_record(name, record, &system.spec_context()) else {
         return Ok(Vec::new());
@@ -816,9 +892,15 @@ pub fn write_keg_service_files(config: &Config, keg: &Path, name: &str, record: 
         written.push(path);
         Ok(())
     };
-    write(keg.join(format!("{}.service", spec.service_name)), &spec.to_systemd_unit())?;
+    write(
+        keg.join(format!("{}.service", spec.service_name)),
+        &spec.to_systemd_unit(),
+    )?;
     if spec.timed() {
-        write(keg.join(format!("{}.timer", spec.service_name)), &spec.to_systemd_timer())?;
+        write(
+            keg.join(format!("{}.timer", spec.service_name)),
+            &spec.to_systemd_timer(),
+        )?;
     }
     let plist = spec.to_plist();
     write(keg.join(format!("{}.plist", spec.plist_name)), &plist)?;
@@ -906,9 +988,9 @@ impl System {
             Os::Linux => bail!(MISSING_MANAGER),
         };
         let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-        let home = var("HOME")
-            .map(PathBuf::from)
-            .context("HOME is not set. Set HOME to your home directory and run the command again")?;
+        let home = var("HOME").map(PathBuf::from).context(
+            "HOME is not set. Set HOME to your home directory and run the command again",
+        )?;
         // A new file is owned by the effective user id; this avoids `unsafe`
         // calls into libc.
         let uid = tempfile::tempfile_in(&config.paths.temp)
@@ -969,7 +1051,11 @@ impl System {
 
     /// Where service files are registered: the boot path as root, else the user path.
     pub fn dest_dir(&self) -> PathBuf {
-        if self.root { self.boot_path() } else { self.user_path() }
+        if self.root {
+            self.boot_path()
+        } else {
+            self.user_path()
+        }
     }
 
     /// The launchd domain: `system` as root, else `gui/<uid>`.
@@ -1039,9 +1125,16 @@ impl System {
                 command
             }
         };
-        match command.args(args).stderr(Stdio::null()).stdin(Stdio::null()).output() {
+        match command
+            .args(args)
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .output()
+        {
             Ok(output) => (
-                String::from_utf8_lossy(&output.stdout).trim_end().to_owned(),
+                String::from_utf8_lossy(&output.stdout)
+                    .trim_end()
+                    .to_owned(),
                 output.status.success(),
             ),
             Err(_) => (String::new(), false),
@@ -1062,9 +1155,14 @@ impl System {
                 ]);
                 let mut jobs = Jobs::default();
                 for line in text.lines() {
-                    if let Some(unit) = line.split_whitespace().find(|word| word.ends_with(".service")) {
-                        jobs.labels.insert(unit.trim_end_matches(".service").to_owned(), (None, None));
-                        jobs.order.push(unit.trim_end_matches(".service").to_owned());
+                    if let Some(unit) = line
+                        .split_whitespace()
+                        .find(|word| word.ends_with(".service"))
+                    {
+                        jobs.labels
+                            .insert(unit.trim_end_matches(".service").to_owned(), (None, None));
+                        jobs.order
+                            .push(unit.trim_end_matches(".service").to_owned());
                     }
                 }
                 jobs
@@ -1087,7 +1185,9 @@ impl Jobs {
         let mut jobs = Jobs::default();
         for line in text.lines().skip_while(|line| line.starts_with("PID")) {
             let mut fields = line.split('\t');
-            let (Some(pid), Some(status), Some(label)) = (fields.next(), fields.next(), fields.next()) else {
+            let (Some(pid), Some(status), Some(label)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
                 continue;
             };
             let pid = pid.trim().parse().ok().filter(|pid| *pid > 0);
@@ -1143,13 +1243,19 @@ pub struct Status {
 /// and `path = <file>`.
 pub fn parse_launchctl_print(label: &str, text: &str) -> Status {
     let value = |key: &str| {
-        text.lines()
-            .find_map(|line| line.trim_start().strip_prefix(key).map(str::trim).map(str::to_owned))
+        text.lines().find_map(|line| {
+            line.trim_start()
+                .strip_prefix(key)
+                .map(str::trim)
+                .map(str::to_owned)
+        })
     };
     Status {
         label: label.to_owned(),
         loaded: !text.trim().is_empty(),
-        pid: value("pid = ").and_then(|pid| pid.parse().ok()).filter(|pid| *pid > 0),
+        pid: value("pid = ")
+            .and_then(|pid| pid.parse().ok())
+            .filter(|pid| *pid > 0),
         exit_code: value("last exit code = ").and_then(|code| code.parse().ok()),
         loaded_file: value("path = "),
         blank: text.trim().is_empty(),
@@ -1193,10 +1299,421 @@ pub fn parse_systemctl_status(label: &str, text: &str, success: bool) -> Status 
     }
 }
 
+/// One formula's service as `fm services` sees it (brew's `FormulaWrapper`).
+pub struct Service<'a> {
+    pub sys: &'a System,
+    pub name: String,
+    pub spec: Option<ServiceSpec>,
+    /// `opt/<name>` when opt-linked, else the newest keg (brew's
+    /// `any_installed_prefix`), else the `opt` path that does not exist yet.
+    pub prefix: PathBuf,
+    pub installed: bool,
+    /// A label found in `launchctl list` (`services cleanup`), which
+    /// overrides the names derived from the formula.
+    pub label: Option<String>,
+}
+
+/// The state words of `brew services list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Started,
+    Scheduled,
+    Stopped,
+    None,
+    Error,
+    Unknown,
+    Other,
+}
+
+impl State {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Started => "started",
+            State::Scheduled => "scheduled",
+            State::Stopped => "stopped",
+            State::None => "none",
+            State::Error => "error",
+            State::Unknown => "unknown",
+            State::Other => "other",
+        }
+    }
+}
+
+impl<'a> Service<'a> {
+    pub fn new(sys: &'a System, name: &str, spec: Option<ServiceSpec>) -> Service<'a> {
+        let opt = sys.paths.opt().join(name);
+        let mut kegs = crate::cellar::kegs(&sys.paths, name);
+        let installed = !kegs.is_empty();
+        let prefix = if opt.exists() {
+            opt
+        } else {
+            kegs.pop().map_or(opt, |keg| keg.path)
+        };
+        Service {
+            sys,
+            name: name.to_owned(),
+            spec,
+            prefix,
+            installed,
+            label: None,
+        }
+    }
+
+    /// The label (launchd) or unit name (systemd) the service is loaded as.
+    pub fn service_name(&self) -> String {
+        if let Some(label) = &self.label {
+            return label.clone();
+        }
+        match (&self.spec, self.sys.manager) {
+            (Some(spec), Manager::Launchd) => spec.plist_name.clone(),
+            (Some(spec), Manager::Systemd) => spec.service_name.clone(),
+            (None, _) => format!("sh.brew.{}", self.name),
+        }
+    }
+
+    /// The service name plus the canonical and legacy names brew still
+    /// recognises, unless the formula names its service explicitly.
+    pub fn service_names(&self) -> Vec<String> {
+        if let Some(label) = &self.label {
+            return vec![label.clone()];
+        }
+        let explicit = self
+            .spec
+            .as_ref()
+            .is_some_and(|spec| match self.sys.manager {
+                Manager::Launchd => spec.plist_name_explicit,
+                Manager::Systemd => spec.service_name_explicit,
+            });
+        if explicit {
+            return vec![self.service_name()];
+        }
+        let legacy = match self.sys.manager {
+            Manager::Launchd => format!("homebrew.mxcl.{}", self.name),
+            Manager::Systemd => format!("homebrew.{}", self.name),
+        };
+        let mut names = vec![self.service_name()];
+        for name in [format!("sh.brew.{}", self.name), legacy] {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    fn file_name(&self, label: &str) -> String {
+        format!("{label}{}", self.sys.manager.extension())
+    }
+
+    /// The service files in the keg, such as `opt/redis/sh.brew.redis.plist`.
+    pub fn source_files(&self) -> Vec<PathBuf> {
+        self.service_names()
+            .iter()
+            .map(|name| self.prefix.join(self.file_name(name)))
+            .collect()
+    }
+
+    /// The first keg service file that exists, else the first candidate.
+    pub fn source_file(&self) -> PathBuf {
+        let mut files = self.source_files();
+        let at = files.iter().position(|file| file.exists()).unwrap_or(0);
+        files.swap_remove(at)
+    }
+
+    /// Where the service file is registered, for every name.
+    pub fn destinations(&self) -> Vec<PathBuf> {
+        let dir = self.sys.dest_dir();
+        self.service_names()
+            .iter()
+            .map(|name| dir.join(self.file_name(name)))
+            .collect()
+    }
+
+    pub fn dest(&self) -> PathBuf {
+        self.destinations().swap_remove(0)
+    }
+
+    pub fn timer_destinations(&self) -> Vec<PathBuf> {
+        let dir = self.sys.dest_dir();
+        self.service_names()
+            .iter()
+            .map(|name| dir.join(format!("{name}.timer")))
+            .collect()
+    }
+
+    /// The formula's service block has a run command, so files are generated.
+    pub fn generated(&self) -> bool {
+        self.spec.as_ref().is_some_and(ServiceSpec::has_command)
+    }
+
+    pub fn timed(&self) -> bool {
+        self.spec.as_ref().is_some_and(ServiceSpec::timed)
+    }
+
+    pub fn keeps_alive(&self) -> bool {
+        self.spec.as_ref().is_some_and(ServiceSpec::keeps_alive)
+    }
+
+    /// The formula defines a service, or its keg ships a service file.
+    pub fn is_service(&self) -> bool {
+        self.spec.is_some() || self.source_files().iter().any(|file| file.exists())
+    }
+
+    /// The service file text: generated from the formula, else read from the keg.
+    pub fn contents(&self) -> Result<String> {
+        if let Some(spec) = self.spec.as_ref().filter(|spec| spec.has_command()) {
+            return Ok(match self.sys.manager {
+                Manager::Launchd => spec.to_plist(),
+                Manager::Systemd => spec.to_systemd_unit(),
+            });
+        }
+        let file = self.source_file();
+        std::fs::read_to_string(&file).with_context(|| {
+            format!(
+                "Formula `{}` has not implemented #plist, #service or provided a locatable service file ({} is missing). Reinstall it with `fm reinstall {}`, or pass a service file with `--file=`",
+                self.name,
+                file.display(),
+                self.name
+            )
+        })
+    }
+
+    /// The systemd timer text of a timed service.
+    pub fn timer_contents(&self) -> Result<String> {
+        if let Some(spec) = self.spec.as_ref().filter(|spec| spec.has_command()) {
+            return Ok(spec.to_systemd_timer());
+        }
+        let file = self.prefix.join(format!("{}.timer", self.service_name()));
+        std::fs::read_to_string(&file)
+            .with_context(|| format!("read the timer file {}", file.display()))
+    }
+
+    /// Labels launchd may know the service by: its names plus the `Label`
+    /// of the keg and registered property lists.
+    pub fn launchd_labels(&self) -> Vec<String> {
+        let mut labels = self.service_names();
+        if self.label.is_some() {
+            return labels;
+        }
+        let mut files = self.source_files();
+        files.extend(self.destinations());
+        for file in files {
+            if let Some(label) = plist_label(&file)
+                && !labels.contains(&label)
+            {
+                labels.push(label);
+            }
+        }
+        labels
+    }
+
+    /// The service state. On launchd `jobs` is one `launchctl list`
+    /// snapshot; on systemd each name is asked with `systemctl status`.
+    pub fn status(&self, jobs: &Jobs) -> Status {
+        let mut found: Option<Status> = None;
+        let mut consider = |candidate: Status| {
+            let running = candidate.pid.is_some();
+            if running || found.is_none() {
+                found = Some(candidate);
+            }
+            running
+        };
+        match self.sys.manager {
+            Manager::Launchd => {
+                for label in self.launchd_labels() {
+                    let Some((pid, exit_code)) = jobs.labels.get(&label) else {
+                        continue;
+                    };
+                    let candidate = Status {
+                        label,
+                        loaded: true,
+                        pid: *pid,
+                        exit_code: *exit_code,
+                        loaded_file: None,
+                        blank: false,
+                    };
+                    if consider(candidate) {
+                        break;
+                    }
+                }
+            }
+            Manager::Systemd => {
+                for name in self.service_names() {
+                    let (text, success) = self.sys.query(&["status", &self.file_name(&name)]);
+                    if !text.is_empty() && consider(parse_systemctl_status(&name, &text, success)) {
+                        break;
+                    }
+                }
+            }
+        }
+        found.unwrap_or_else(|| Status {
+            label: self.service_name(),
+            blank: true,
+            ..Status::default()
+        })
+    }
+
+    /// The detailed launchd status from `launchctl print` (pid, last exit
+    /// code and the loaded file) for a loaded label.
+    pub fn print_status(&self, label: &str) -> Option<Status> {
+        if self.sys.manager != Manager::Launchd {
+            return None;
+        }
+        self.sys.candidate_domains().iter().find_map(|domain| {
+            let (text, success) = self.sys.query(&["print", &format!("{domain}/{label}")]);
+            (success && !text.is_empty()).then(|| parse_launchctl_print(label, &text))
+        })
+    }
+
+    /// Names the service is loaded as right now.
+    pub fn loaded_names(&self, jobs: &Jobs) -> Vec<String> {
+        match self.sys.manager {
+            Manager::Launchd => self
+                .launchd_labels()
+                .into_iter()
+                .filter(|label| jobs.labels.contains_key(label))
+                .collect(),
+            Manager::Systemd => self
+                .service_names()
+                .into_iter()
+                .filter(|name| {
+                    (self.timed() && self.sys.query(&["status", &format!("{name}.timer")]).1)
+                        || self.sys.query(&["status", &format!("{name}.service")]).1
+                })
+                .collect(),
+        }
+    }
+
+    /// A service file is registered in the boot or the user directory.
+    pub fn file_present(&self) -> bool {
+        self.boot_file_present() || self.user_file_present()
+    }
+
+    fn boot_file_present(&self) -> bool {
+        let dir = self.sys.boot_path();
+        self.service_names()
+            .iter()
+            .any(|name| dir.join(self.file_name(name)).exists())
+    }
+
+    fn user_file_present(&self) -> bool {
+        let dir = self.sys.user_path();
+        self.service_names()
+            .iter()
+            .any(|name| dir.join(self.file_name(name)).exists())
+    }
+
+    /// The registered file for the active label, else any registered file.
+    pub fn registered_destination(&self, active: &str) -> PathBuf {
+        let active = self.sys.dest_dir().join(self.file_name(active));
+        if active.exists() {
+            return active;
+        }
+        self.destinations()
+            .into_iter()
+            .find(|file| file.exists())
+            .unwrap_or_else(|| self.dest())
+    }
+
+    /// The user the service runs as: the plist `UserName`, else root for
+    /// the boot directory and the current user for the user directory.
+    pub fn owner(&self, active: &str) -> Option<String> {
+        if self.sys.manager == Manager::Launchd {
+            let registered = self.registered_destination(active);
+            if registered.exists() {
+                let user_name = std::fs::read_to_string(&registered)
+                    .ok()
+                    .and_then(|text| plist_string(&text, "UserName"))
+                    .filter(|name| !name.is_empty());
+                if user_name.is_some() {
+                    return user_name;
+                }
+                let dir = registered.parent();
+                if dir == Some(self.sys.boot_path().as_path()) {
+                    return Some("root".to_owned());
+                }
+                if dir == Some(self.sys.user_path().as_path()) {
+                    return Some(self.sys.user.clone());
+                }
+            }
+        }
+        if self.boot_file_present() {
+            return Some("root".to_owned());
+        }
+        self.user_file_present().then(|| self.sys.user.clone())
+    }
+
+    /// brew's status word.
+    pub fn state(&self, status: &Status) -> State {
+        if status.pid.is_some() {
+            State::Started
+        } else if !status.loaded {
+            State::None
+        } else if status.exit_code == Some(0) {
+            if self.timed() {
+                State::Scheduled
+            } else {
+                State::Stopped
+            }
+        } else if status.exit_code.is_some() {
+            State::Error
+        } else if status.blank {
+            State::Unknown
+        } else {
+            State::Other
+        }
+    }
+
+    /// brew's `FormulaWrapper#to_hash`, in its key order.
+    pub fn to_json(&self, status: &Status) -> serde_json::Map<String, Value> {
+        let present = self.file_present();
+        let file = if present {
+            self.registered_destination(&status.label)
+        } else {
+            self.source_file()
+        };
+        let text = |value: &Option<String>| value.clone().map_or(Value::Null, Value::from);
+        let mut map = serde_json::Map::new();
+        map.insert("name".into(), Value::from(self.name.clone()));
+        map.insert("service_name".into(), Value::from(status.label.clone()));
+        map.insert("running".into(), Value::from(status.pid.is_some()));
+        map.insert("loaded".into(), Value::from(status.loaded));
+        map.insert("schedulable".into(), Value::from(self.timed()));
+        map.insert("pid".into(), status.pid.map_or(Value::Null, Value::from));
+        map.insert(
+            "exit_code".into(),
+            status.exit_code.map_or(Value::Null, Value::from),
+        );
+        map.insert("user".into(), text(&self.owner(&status.label)));
+        map.insert("status".into(), Value::from(self.state(status).as_str()));
+        map.insert(
+            "file".into(),
+            Value::from(file.to_string_lossy().into_owned()),
+        );
+        map.insert("registered".into(), Value::from(present));
+        map.insert("loaded_file".into(), text(&status.loaded_file));
+        if let Some(spec) = self.spec.as_ref().filter(|spec| spec.has_command()) {
+            map.insert("command".into(), Value::from(spec.manual_command()));
+            map.insert("working_dir".into(), text(&spec.working_dir));
+            map.insert("root_dir".into(), text(&spec.root_dir));
+            map.insert("log_path".into(), text(&spec.log_path));
+            map.insert("error_log_path".into(), text(&spec.error_log_path));
+            map.insert(
+                "interval".into(),
+                spec.interval.map_or(Value::Null, Value::from),
+            );
+            map.insert(
+                "cron".into(),
+                spec.cron.map_or(Value::Null, |cron| cron.to_json()),
+            );
+        }
+        map
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Platform, Arch};
+    use crate::config::{Arch, Platform};
     use serde_json::json;
 
     fn paths() -> Paths {
@@ -1275,7 +1792,10 @@ mod tests {
         let plist = colima.to_plist();
         assert!(plist.contains("\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<true/>\n\t</dict>\n"));
         assert!(colima.to_systemd_unit().contains("\nRestart=on-success\n"));
-        assert_eq!(colima.manual_command(), "/opt/homebrew/opt/colima/bin/colima start -f");
+        assert_eq!(
+            colima.manual_command(),
+            "/opt/homebrew/opt/colima/bin/colima start -f"
+        );
     }
 
     #[test]
@@ -1289,9 +1809,14 @@ mod tests {
         assert!(logrotate.to_plist().contains(
             "\t<key>StartCalendarInterval</key>\n\t<dict>\n\t\t<key>Hour</key>\n\t\t<integer>6</integer>\n\t\t<key>Minute</key>\n\t\t<integer>25</integer>\n\t\t<key>Weekday</key>\n\t\t<integer>1</integer>\n\t</dict>\n"
         ));
-        assert!(logrotate.to_systemd_timer().ends_with("Unit=sh.brew.logrotate.service\nPersistent=true\nOnCalendar=Mon *-*-* 06:25:00\n"));
+        assert!(logrotate.to_systemd_timer().ends_with(
+            "Unit=sh.brew.logrotate.service\nPersistent=true\nOnCalendar=Mon *-*-* 06:25:00\n"
+        ));
         assert_eq!(logrotate.cron.unwrap().statement(), "25 6 * * 1");
-        assert_eq!(logrotate.cron.unwrap().inspect(), "{Month: \"*\", Day: \"*\", Weekday: 1, Hour: 6, Minute: 25}");
+        assert_eq!(
+            logrotate.cron.unwrap().inspect(),
+            "{Month: \"*\", Day: \"*\", Weekday: 1, Hour: 6, Minute: 25}"
+        );
 
         let asimov = spec(
             "asimov",
@@ -1302,7 +1827,11 @@ mod tests {
         let plist = asimov.to_plist();
         assert!(plist.contains("<key>StartInterval</key>\n\t<integer>86400</integer>"));
         assert!(!plist.contains("KeepAlive"));
-        assert!(asimov.to_systemd_timer().ends_with("Unit=sh.brew.asimov.service\nOnUnitActiveSec=86400\n"));
+        assert!(
+            asimov
+                .to_systemd_timer()
+                .ends_with("Unit=sh.brew.asimov.service\nOnUnitActiveSec=86400\n")
+        );
         assert!(!asimov.to_systemd_unit().contains("Restart="));
 
         let bitlbee = spec(
@@ -1315,7 +1844,11 @@ mod tests {
         assert!(plist.contains("<string>/x &amp; &lt;y&gt;</string>"));
         assert!(plist.contains("<key>ProcessType</key>\n\t<string>Background</string>"));
 
-        let dbus = spec("dbus", json!({"service_name_args": {":macos": "org.freedesktop.dbus-session"}}), Os::Macos);
+        let dbus = spec(
+            "dbus",
+            json!({"service_name_args": {":macos": "org.freedesktop.dbus-session"}}),
+            Os::Macos,
+        );
         assert!(!dbus.has_command());
         assert!(dbus.plist_name_explicit);
         assert_eq!(dbus.plist_name, "org.freedesktop.dbus-session");
@@ -1351,9 +1884,15 @@ mod tests {
         let spec = ServiceSpec::from_record("postgresql@17", &record, &cx).unwrap();
         assert_eq!(
             spec.environment,
-            [("LC_ALL".into(), "C".into()), ("TZ".into(), "UTC".into()), ("PGDATA".into(), "/data".into())]
+            [
+                ("LC_ALL".into(), "C".into()),
+                ("TZ".into(), "UTC".into()),
+                ("PGDATA".into(), "/data".into())
+            ]
         );
-        assert!(spec.to_systemd_unit().ends_with("Environment=\"LC_ALL=C\"\nEnvironment=\"TZ=UTC\"\nEnvironment=\"PGDATA=/data\"\n"));
+        assert!(spec.to_systemd_unit().ends_with(
+            "Environment=\"LC_ALL=C\"\nEnvironment=\"TZ=UTC\"\nEnvironment=\"PGDATA=/data\"\n"
+        ));
     }
 
     #[test]
@@ -1367,7 +1906,10 @@ mod tests {
         assert_eq!(
             jobs.brew_labels(),
             [
-                ("sh.brew.postgresql@17".to_owned(), "postgresql@17".to_owned()),
+                (
+                    "sh.brew.postgresql@17".to_owned(),
+                    "postgresql@17".to_owned()
+                ),
                 ("homebrew.mxcl.redis".to_owned(), "redis".to_owned()),
                 ("sh.brew.x".to_owned(), "x".to_owned())
             ]
@@ -1378,16 +1920,25 @@ mod tests {
         );
         assert_eq!(printed.pid, Some(4242));
         assert_eq!(printed.exit_code, None);
-        assert_eq!(printed.loaded_file.as_deref(), Some("/Users/test/Library/LaunchAgents/sh.brew.redis.plist"));
+        assert_eq!(
+            printed.loaded_file.as_deref(),
+            Some("/Users/test/Library/LaunchAgents/sh.brew.redis.plist")
+        );
         let unit = parse_systemctl_status(
             "sh.brew.redis",
             "● sh.brew.redis.service - Homebrew generated unit for redis\n     Loaded: loaded (/home/u/.config/systemd/user/sh.brew.redis.service; enabled; preset: enabled)\n     Active: active (running)\n   Main PID: 917 (redis-server)\n",
             true,
         );
         assert_eq!(unit.pid, Some(917));
-        assert_eq!(unit.loaded_file.as_deref(), Some("/home/u/.config/systemd/user/sh.brew.redis.service"));
+        assert_eq!(
+            unit.loaded_file.as_deref(),
+            Some("/home/u/.config/systemd/user/sh.brew.redis.service")
+        );
         let failed = parse_systemctl_status("x", "Main PID: 12 (code=exited, status=3)\n", false);
-        assert_eq!((failed.pid, failed.exit_code, failed.loaded), (None, Some(3), false));
+        assert_eq!(
+            (failed.pid, failed.exit_code, failed.loaded),
+            (None, Some(3), false)
+        );
     }
 
     #[test]
@@ -1396,9 +1947,15 @@ mod tests {
         assert_eq!(sh_quote("~/x"), "~/x");
         assert_eq!(sh_quote(""), "''");
         assert_eq!(systemd_quote("a \"b\"\\"), "\"a \\\"b\\\"\\\\\"");
-        assert_eq!(formula_from_label("homebrew.mxcl.mysql@8.4.plist").as_deref(), Some("mysql@8.4"));
+        assert_eq!(
+            formula_from_label("homebrew.mxcl.mysql@8.4.plist").as_deref(),
+            Some("mysql@8.4")
+        );
         assert_eq!(formula_from_label("com.apple.x"), None);
-        assert_eq!(plist_string(REDIS_PLIST, "Label").as_deref(), Some("sh.brew.redis"));
+        assert_eq!(
+            plist_string(REDIS_PLIST, "Label").as_deref(),
+            Some("sh.brew.redis")
+        );
         assert_eq!(plist_string(REDIS_PLIST, "UserName"), None);
     }
 
@@ -1424,7 +1981,10 @@ mod tests {
             .iter()
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, ["sh.brew.x.service", "sh.brew.x.timer", "sh.brew.x.plist"]);
+        assert_eq!(
+            names,
+            ["sh.brew.x.service", "sh.brew.x.timer", "sh.brew.x.plist"]
+        );
         assert!(dir.path().join("prefix/var/log").is_dir());
         let mode = std::fs::metadata(&written[2]).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o644);

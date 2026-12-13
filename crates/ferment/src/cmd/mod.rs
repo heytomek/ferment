@@ -19,6 +19,7 @@ mod paths;
 mod search;
 mod self_update;
 mod tap;
+mod services;
 mod uninstall;
 
 /// State shared by every command. The package index is opened lazily so
@@ -119,6 +120,7 @@ const COMMANDS: &[(&str, Command)] = &[
     ("self-update", self_update::self_update),
     ("selfupdate", self_update::self_update),
     ("post_install", install::postinstall),
+    ("services", services::services),
 ];
 
 pub fn command_names() -> impl Iterator<Item = &'static str> {
