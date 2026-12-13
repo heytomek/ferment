@@ -94,6 +94,28 @@ fn safe_relative(path: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Reject a path whose parent directories include a symlink this archive
+/// created, so no entry is written (or linked) through a symlink that could
+/// point outside the extraction root.
+fn check_no_symlink_parent(
+    path: &Path,
+    symlinks: &std::collections::HashSet<PathBuf>,
+) -> Result<()> {
+    let mut prefix = PathBuf::new();
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
+        prefix.push(component);
+        if components.peek().is_some() && symlinks.contains(&prefix) {
+            bail!(
+                "the archive writes {} through its own symlink {}. The download may be corrupt or malicious; run `fm cleanup` and try again",
+                path.display(),
+                prefix.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Extract a tar stream (already decompressed) into `root`.
 ///
 /// `needles` are byte strings (such as `@@HOMEBREW_`) whose presence marks a
@@ -104,10 +126,8 @@ pub fn untar(
     needles: &[&[u8]],
     with_magic: bool,
 ) -> Result<Unpacked> {
-    let finders: Vec<memchr::memmem::Finder<'_>> = needles
-        .iter()
-        .map(memchr::memmem::Finder::new)
-        .collect();
+    let finders: Vec<memchr::memmem::Finder<'_>> =
+        needles.iter().map(memchr::memmem::Finder::new).collect();
     let overlap = needles
         .iter()
         .map(|n| n.len())
@@ -119,6 +139,7 @@ pub fn untar(
     let mut buffer = vec![0u8; 256 * 1024];
     let mut created_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     created_dirs.insert(root.to_path_buf());
+    let mut symlinks: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
 
     for entry in archive.entries().context("read the tar archive")? {
         let mut entry = entry.context("read a tar entry")?;
@@ -126,6 +147,7 @@ pub fn untar(
         if relative.as_os_str().is_empty() {
             continue;
         }
+        check_no_symlink_parent(&relative, &symlinks)?;
         let target = root.join(&relative);
         let header = entry.header();
         let mode = header.mode().unwrap_or(0o644) & 0o7777;
@@ -159,6 +181,7 @@ pub fn untar(
                     .context("a symlink entry has no target")?
                     .into_owned();
                 let _ = fs::remove_file(&target);
+                symlinks.insert(relative.clone());
                 std::os::unix::fs::symlink(&link, &target)
                     .with_context(|| format!("create the symlink {}", target.display()))?;
             }
@@ -168,7 +191,9 @@ pub fn untar(
                     .context("read a hard link target")?
                     .context("a hard link entry has no target")?
                     .into_owned();
-                let source = root.join(safe_relative(&link)?);
+                let link_relative = safe_relative(&link)?;
+                check_no_symlink_parent(&link_relative, &symlinks)?;
+                let source = root.join(link_relative);
                 let _ = fs::remove_file(&target);
                 fs::hard_link(&source, &target)
                     .with_context(|| format!("create the hard link {}", target.display()))?;
@@ -346,6 +371,29 @@ pub fn untar_memory(
             _ => {}
         }
     }
+    // Files and directories are created before any symlink, but reject
+    // archives that place entries under their own symlinks all the same.
+    let symlinks: std::collections::HashSet<PathBuf> = members
+        .iter()
+        .filter_map(|member| match member {
+            Member::Symlink { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    for member in &members {
+        match member {
+            Member::File { path, .. } | Member::Symlink { path, .. } => {
+                check_no_symlink_parent(path, &symlinks)?
+            }
+            Member::HardLink { path, source } => {
+                check_no_symlink_parent(path, &symlinks)?;
+                check_no_symlink_parent(source, &symlinks)?;
+            }
+        }
+    }
+    for dir in &dirs {
+        check_no_symlink_parent(&dir.join("x"), &symlinks)?;
+    }
     // Parents sort before children in a BTreeSet, so plain create_dir works.
     fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
     for dir in &dirs {
@@ -361,10 +409,8 @@ pub fn untar_memory(
             }
         }
     }
-    let finders: Vec<memchr::memmem::Finder<'_>> = needles
-        .iter()
-        .map(memchr::memmem::Finder::new)
-        .collect();
+    let finders: Vec<memchr::memmem::Finder<'_>> =
+        needles.iter().map(memchr::memmem::Finder::new).collect();
     let written: Vec<Option<PathBuf>> = members
         .par_iter()
         .filter_map(|member| match member {
@@ -551,7 +597,10 @@ mod bench {
             let started = std::time::Instant::now();
             super::unpack_file(
                 std::path::Path::new(&path),
-                &super::tests_sha(&bytes),
+                &<sha2::Sha256 as sha2::Digest>::digest(&bytes)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>(),
                 dir2.path(),
                 &[b"@@HOMEBREW_"],
             )
@@ -563,15 +612,6 @@ mod bench {
             );
         }
     }
-}
-
-#[cfg(test)]
-fn tests_sha(bytes: &[u8]) -> String {
-    use sha2::Digest as _;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 #[cfg(test)]
@@ -609,5 +649,38 @@ mod memory_tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o444);
+    }
+}
+
+#[cfg(test)]
+mod symlink_escape_tests {
+    fn escaping_archive() -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Symlink);
+        link.set_size(0);
+        link.set_cksum();
+        builder.append_link(&mut link, "a/1/x", "/tmp").unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "a/1/x/escaped", &b"bad"[..])
+            .unwrap();
+        builder.into_inner().unwrap()
+    }
+
+    #[test]
+    fn streaming_and_memory_extraction_refuse_writes_through_archive_symlinks() {
+        let data = escaping_archive();
+        let dir = tempfile::tempdir().unwrap();
+        let error = super::untar(&data[..], dir.path(), &[], false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("through its own symlink"), "{error}");
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::untar_memory(&data, dir.path(), &[], false).is_err());
+        assert!(!std::path::Path::new("/tmp/escaped").exists());
     }
 }
