@@ -1,0 +1,14 @@
+[package]
+name = "ferment-rb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Evaluator for the Homebrew formula and cask Ruby DSL subset used by taps"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true

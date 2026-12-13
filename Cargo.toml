@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = ["crates/ferment", "crates/ferment-core", "crates/ferment-rb"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/racetozero/ferment"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
+[workspace.dependencies]
+anyhow = "1"
+aws-lc-rs = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "wrap_help", "env"] }
+ferment-core = { path = "crates/ferment-core", version = "0.1.0" }
+ferment-rb = { path = "crates/ferment-rb", version = "0.1.0" }
+filetime = "0.2"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+futures-util = "0.3"
+jiff = { version = "1", default-features = false, features = ["std"] }
+libc = "0.2"
+memchr = "2"
+mimalloc = "0.1"
+rayon = "1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "system-proxy", "stream"] }
+self-replace = "1"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "process"] }
+xattr = "1"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.dist]
+inherits = "release"

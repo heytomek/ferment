@@ -1,0 +1,9 @@
+/target/
+**/*.rs.bk
+.DS_Store
+*.pdb
+
+# Local agent instructions, plans, and design notes (at any depth)
+AGENTS.md
+CLAUDE.md
+.agent/

@@ -1,0 +1,24 @@
+[package]
+name = "ferment"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ferment: a very fast drop-in replacement for Homebrew"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "fm"
+path = "src/main.rs"
+
+[[bin]]
+name = "ferment"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+ferment-core.workspace = true
+mimalloc.workspace = true
