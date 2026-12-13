@@ -433,6 +433,17 @@ impl Runner<'_> {
                             .collect()
                     })
                     .unwrap_or_default();
+                // ca-certificates' bundle script takes seconds; build the same
+                // bytes natively when the step and script are the known ones,
+                // and run the script on any error.
+                if self.keg.name == "ca-certificates"
+                    && step.as_object().is_some_and(|object| object.len() == 3)
+                    && let [source, destination] = args.as_slice()
+                    && crate::ca_bundle::is_known_script(&program)
+                    && crate::ca_bundle::build(Path::new(source), Path::new(destination)).is_ok()
+                {
+                    return Ok(());
+                }
                 let mut process = Command::new(&program);
                 process.args(&args);
                 if let Some(env) = step.get("env").and_then(Value::as_object) {

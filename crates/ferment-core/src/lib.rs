@@ -32,3 +32,5 @@ pub mod relocate;
 pub mod services;
 pub mod tap;
 pub mod unpack;
+pub mod advisories;
+pub mod ca_bundle;

@@ -35,6 +35,10 @@ tempfile.workspace = true
 tokio.workspace = true
 xattr.workspace = true
 zip.workspace = true
+x509-cert.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
