@@ -500,10 +500,15 @@ mod tests {
     /// A 64-bit little-endian ET_DYN image with one PT_LOAD at vaddr == offset. With
     /// `with_interp` it also has PT_PHDR and PT_INTERP (a PIE executable).
     fn image(with_interp: bool, tag: u64) -> Vec<u8> {
+        image_with_rpath(with_interp, tag, RPATH)
+    }
+
+    /// [`image`] with another RPATH string.
+    fn image_with_rpath(with_interp: bool, tag: u64, rpath: &str) -> Vec<u8> {
         let nph: u64 = if with_interp { 4 } else { 2 };
         let interp_off = 64 + nph * 56;
         let dynstr_off = (interp_off + if with_interp { 30 } else { 0 }).next_multiple_of(8);
-        let dynstr = format!("\0libc.so.6\0{RPATH}\0");
+        let dynstr = format!("\0libc.so.6\0{rpath}\0");
         let dyn_off = (dynstr_off + dynstr.len() as u64).next_multiple_of(8);
         let dyn_len = 5 * 16;
         let sh_off = dyn_off + dyn_len;
@@ -754,6 +759,42 @@ mod tests {
             view(&out).interp,
             Some(format!("{}/lib/ld.so", dir.path().display()))
         );
+    }
+
+    /// The RPATH is read in 4 KiB pieces: one that spans several pieces is read whole, in
+    /// place and when it grows, and one without a NUL before `DT_STRSZ` is rejected.
+    #[test]
+    fn reads_rpaths_longer_than_one_read() {
+        let entries: Vec<String> = (0..400)
+            .map(|i| format!("@@HOMEBREW_PREFIX@@/lib/dir{i:04}"))
+            .collect();
+        let rpath = entries.join(":");
+        assert!(rpath.len() > 2 * 4096);
+        let input = image_with_rpath(false, DT_RPATH, &rpath);
+        for prefix in ["/p", "/a/much/longer/prefix/than/the/placeholder/itself"] {
+            let (changed, out) = relocate(&input, Path::new(prefix), false);
+            assert!(changed);
+            let expected: Vec<String> = entries
+                .iter()
+                .map(|entry| entry.replace("@@HOMEBREW_PREFIX@@", prefix))
+                .chain([format!("{prefix}/lib")])
+                .collect();
+            assert_eq!(view(&out).rpath, expected.join(":"), "prefix {prefix}");
+        }
+
+        // DT_STRSZ one byte short: the RPATH has no NUL inside the string table.
+        let strsz = format!("\0libc.so.6\0{rpath}\0").len() as u64;
+        let entry = [DT_STRSZ.to_le_bytes(), strsz.to_le_bytes()].concat();
+        let at = memmem::find(&input, &entry).unwrap() + 8;
+        let mut unterminated = input.clone();
+        unterminated[at..at + 8].copy_from_slice(&(strsz - 1).to_le_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        fs::write(&path, &unterminated).unwrap();
+        let repl = Replacements::new(vec![("@@HOMEBREW_PREFIX@@".into(), "/p".into())]);
+        let err = relocate_elf_file(&path, Path::new("/p"), &repl, false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(err.to_string().contains("unterminated RPATH"), "{err}");
     }
 
     #[test]
