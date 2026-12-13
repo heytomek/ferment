@@ -24,6 +24,7 @@ pub mod cask;
 pub mod cellar;
 pub mod download;
 pub mod install;
+pub mod keg_store;
 pub mod link;
 pub mod outdated;
 pub mod post_install;

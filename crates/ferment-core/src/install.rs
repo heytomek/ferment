@@ -367,8 +367,13 @@ pub fn bottle_job(
         manifest,
         file_name,
         extra_needles,
+        store_key: None,
     })
 }
+
+/// Replacement pairs for relocation, and the bottle's build prefix with ours
+/// when the bottle was built for another prefix.
+type RelocationInput = (Vec<(String, String)>, Option<(String, String)>);
 
 /// Paths the unpacker reports are relative to the staging root
 /// (`<name>/<version>/bin/x`); relocation wants them keg-relative.
@@ -456,12 +461,49 @@ pub fn execute(
         .iter()
         .map(|step| index.formula_record(step.id))
         .collect::<Result<_>>()?;
-    let jobs: Vec<BottleJob> = plan
+    let mut jobs: Vec<BottleJob> = plan
         .steps
         .iter()
         .zip(&records)
         .map(|(step, record)| bottle_job(config, index, step.id, record))
         .collect::<Result<_>>()?;
+    // What relocation will replace in each keg. Known before downloading, so
+    // a keg store entry relocated the same way can be found.
+    let relocation_inputs: Vec<RelocationInput> = plan
+        .steps
+        .iter()
+        .zip(&records)
+        .map(|(step, record)| {
+            let deps: Vec<String> = runtime_closure(index, step.id)
+                .map(|deps| {
+                    deps.into_iter()
+                        .map(|(id, _)| index.formula_name(id).to_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let build_prefix = record
+                .bottle_cellar
+                .as_deref()
+                .filter(|cellar| {
+                    cellar.starts_with('/') && Path::new(cellar) != config.paths.cellar
+                })
+                .and_then(|cellar| Path::new(cellar).parent())
+                .map(|built| {
+                    (
+                        built.to_string_lossy().into_owned(),
+                        config.paths.prefix.to_string_lossy().into_owned(),
+                    )
+                });
+            (relocate::replacements(config, &deps), build_prefix)
+        })
+        .collect();
+    for (job, (pairs, build_prefix)) in jobs.iter_mut().zip(&relocation_inputs) {
+        job.store_key = Some(crate::keg_store::key(
+            &job.sha256,
+            pairs,
+            build_prefix.as_ref(),
+        ));
+    }
 
     if !options.quiet {
         let names: Vec<&str> = plan.steps.iter().map(|step| step.name.as_str()).collect();
@@ -521,62 +563,41 @@ pub fn execute(
     // a first install into a fresh Linux prefix would otherwise keep the
     // system loader.
     linux_global_setup(config)?;
-    // Relocate every successfully staged keg in parallel.
-    let dep_names: Vec<Vec<String>> = plan
-        .steps
-        .iter()
-        .map(|step| {
-            runtime_closure(index, step.id)
-                .map(|deps| {
-                    deps.into_iter()
-                        .map(|(id, _)| index.formula_name(id).to_owned())
-                        .collect()
-                })
-                .unwrap_or_default()
-        })
-        .collect();
+    // Relocate every successfully staged keg in parallel, then keep a clone
+    // of it in the keg store. Kegs cloned from the store are already done.
     let relocated: Vec<Result<(download::Staged, Vec<String>)>> = {
         use rayon::prelude::*;
         results
             .into_par_iter()
             .zip(records.par_iter())
-            .zip(dep_names.par_iter())
-            .map(|((staged, record), deps)| {
-                let staged = staged?;
-                let pairs = relocate::replacements(config, deps);
+            .zip(relocation_inputs.par_iter())
+            .zip(jobs.par_iter())
+            .map(|(((staged, record), (pairs, build_prefix)), job)| {
+                let mut staged = staged?;
+                if let Some(changed) = staged.from_store.take() {
+                    return Ok((staged, changed));
+                }
                 let candidates = keg_relative(&staged.unpacked.candidates);
                 let skip_linkage = record.bottle_cellar.is_none()
                     || record.bottle_cellar.as_deref() == Some(":any_skip_relocation");
-                let build_prefix = record
-                    .bottle_cellar
-                    .as_deref()
-                    .filter(|cellar| {
-                        cellar.starts_with('/') && Path::new(cellar) != config.paths.cellar
-                    })
-                    .and_then(|cellar| Path::new(cellar).parent())
-                    .map(|built| {
-                        (
-                            built.to_string_lossy().into_owned(),
-                            config.paths.prefix.to_string_lossy().into_owned(),
-                        )
-                    });
-                let name = staged
-                    .keg_dir
-                    .parent()
-                    .and_then(|rack| rack.file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
                 let changed = relocate::relocate(
                     config,
                     &KegRelocation {
                         keg: &staged.keg_dir,
-                        name: &name,
+                        name: &job.name,
                         candidates: &candidates,
-                        pairs: &pairs,
+                        pairs,
                         skip_linkage,
-                        build_prefix,
+                        build_prefix: build_prefix.clone(),
                     },
                 )?;
+                if let Some(key) = &job.store_key
+                    && let Err(error) =
+                        crate::keg_store::publish(config, key, &staged.keg_dir, &changed)
+                    && options.timings
+                {
+                    ui::warn(&format!("keg store: {error:#}"));
+                }
                 Ok((staged, changed))
             })
             .collect()

@@ -38,6 +38,9 @@ pub struct BottleJob {
     /// Extra byte strings that mark a file for relocation (the build prefix
     /// when it differs from ours). `@@HOMEBREW_` is always searched.
     pub extra_needles: Vec<String>,
+    /// The keg store entry for this bottle relocated into this prefix (see
+    /// `keg_store`), when installs should use the store.
+    pub store_key: Option<String>,
 }
 
 /// A bottle unpacked into the staging directory.
@@ -52,6 +55,9 @@ pub struct Staged {
     pub downloaded: u64,
     pub from_cache: bool,
     pub cache_path: PathBuf,
+    /// Set when the keg was cloned from the keg store: it is already
+    /// relocated, and these are the files relocation changed.
+    pub from_store: Option<Vec<String>>,
 }
 
 /// The image name for a formula: `openssl@3` → `openssl/3`, `gtk+3` → `gtkx3`.
@@ -206,9 +212,6 @@ fn tab_from_manifest(body: &[u8], url: &str) -> Result<serde_json::Value> {
 /// (it is then deleted, as `fetch_one` does).
 fn fetch_cached(config: &Config, job: &BottleJob, staging: &Path) -> Option<Staged> {
     let cache_file = cache_path(config, job.urls.last()?, &job.file_name);
-    if !cache_file.is_file() {
-        return None;
-    }
     let tab = match &job.manifest {
         Some((url, sha256, file_name)) => {
             let body = std::fs::read(cache_path(config, url, file_name)).ok()?;
@@ -219,6 +222,35 @@ fn fetch_cached(config: &Config, job: &BottleJob, staging: &Path) -> Option<Stag
         }
         None => None,
     };
+    let keg_dir = staging.join(&job.name).join(&job.pkg_version);
+    if let Some((entry, changed)) = job
+        .store_key
+        .as_deref()
+        .and_then(|key| crate::keg_store::lookup(config, key))
+    {
+        let cloned = std::fs::create_dir_all(staging.join(&job.name))
+            .map_err(anyhow::Error::from)
+            .and_then(|()| crate::keg_store::clone_tree(&entry, &keg_dir));
+        match cloned {
+            Ok(()) => {
+                return Some(Staged {
+                    keg_dir,
+                    unpacked: Unpacked::default(),
+                    tab,
+                    downloaded: 0,
+                    from_cache: true,
+                    cache_path: cache_file,
+                    from_store: Some(changed),
+                });
+            }
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&keg_dir);
+            }
+        }
+    }
+    if !cache_file.is_file() {
+        return None;
+    }
     let needles: Vec<Vec<u8>> = std::iter::once(b"@@HOMEBREW_".to_vec())
         .chain(
             job.extra_needles
@@ -231,12 +263,13 @@ fn fetch_cached(config: &Config, job: &BottleJob, staging: &Path) -> Option<Stag
         Ok(unpacked) => {
             cache_symlink(config, job, &cache_file);
             Some(Staged {
-                keg_dir: staging.join(&job.name).join(&job.pkg_version),
+                keg_dir,
                 unpacked,
                 tab,
                 downloaded: 0,
                 from_cache: true,
                 cache_path: cache_file,
+                from_store: None,
             })
         }
         Err(_) => {
@@ -345,6 +378,7 @@ async fn fetch_one(
                     downloaded: 0,
                     from_cache: true,
                     cache_path: cache_file,
+                    from_store: None,
                 });
             }
             Err(_) => {
@@ -380,6 +414,7 @@ async fn fetch_one(
                         downloaded,
                         from_cache: false,
                         cache_path: cache_file,
+                        from_store: None,
                     });
                 }
                 Err(DownloadError::Fatal(error)) => {

@@ -254,6 +254,13 @@ pub fn cleanup(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     for path in stale_downloads(ctx, only, max_age) {
         cleaner.remove(&path);
     }
+    if names.is_empty()
+        && let Some(max_age) = max_age
+    {
+        for path in ferment_core::keg_store::stale(&ctx.config, max_age) {
+            cleaner.remove(&path);
+        }
+    }
     if names.is_empty() {
         // Dangling convenience symlinks in the cache root.
         if let Ok(entries) = std::fs::read_dir(&paths.cache) {

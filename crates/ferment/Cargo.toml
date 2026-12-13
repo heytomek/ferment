@@ -28,7 +28,6 @@ anyhow.workspace = true
 ferment-core.workspace = true
 ferment-rb.workspace = true
 flate2.workspace = true
-mimalloc.workspace = true
 reqwest.workspace = true
 self-replace.workspace = true
 semver.workspace = true
