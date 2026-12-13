@@ -119,9 +119,35 @@ fn check_no_symlink_parent(
 /// Files up to this size are read whole and handed to the writer threads;
 /// larger files are written by the reading thread in `CHUNK`-sized pieces.
 const PARALLEL_FILE_MAX: u64 = 1 << 20;
-/// Files queued for the writer threads at most. With `PARALLEL_FILE_MAX`
-/// this bounds the queued bytes to 8 MiB.
+/// Files queued for the writer threads of one archive at most.
 const QUEUED_FILES: usize = 8;
+/// Bytes queued for writer threads across all archives extracting at once
+/// (several bottles unpack in parallel).
+const QUEUED_BYTES: u64 = 8 << 20;
+
+/// Bytes currently queued against `QUEUED_BYTES`.
+static QUEUED: (std::sync::Mutex<u64>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// Wait until `bytes` more fit in `QUEUED_BYTES`. Never waits while nothing
+/// is queued, so one file always proceeds.
+fn reserve_queue(bytes: u64) {
+    let (lock, freed) = &QUEUED;
+    let mut queued = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    while *queued > 0 && *queued + bytes > QUEUED_BYTES {
+        queued = freed
+            .wait(queued)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+    *queued += bytes;
+}
+
+fn release_queue(bytes: u64) {
+    let (lock, freed) = &QUEUED;
+    let mut queued = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *queued = queued.saturating_sub(bytes);
+    freed.notify_all();
+}
 /// Read size for files written by the reading thread.
 const CHUNK: usize = 128 * 1024;
 /// Small-file bytes the reading thread writes itself before it starts the
@@ -135,6 +161,8 @@ struct WriteJob {
     data: Vec<u8>,
     mode: u32,
     mtime: Option<u64>,
+    /// Bytes reserved with `reserve_queue`, released once written.
+    reserved: u64,
 }
 
 /// What each writer thread reports when the archive ends.
@@ -228,9 +256,12 @@ pub fn untar(
                     // After a failure keep draining, so the reader never
                     // blocks on a full queue, but write nothing more.
                     if result.error.is_some() {
+                        release_queue(job.reserved);
                         continue;
                     }
-                    match write_job(&job) {
+                    let written = write_job(&job);
+                    release_queue(job.reserved);
+                    match written {
                         Ok(()) => {
                             result.files += 1;
                             if matches(&job.data, true) {
@@ -340,18 +371,24 @@ pub fn untar(
                             if workers.is_empty() {
                                 workers.extend((0..writers).map(|_| spawn_writer()));
                             }
+                            reserve_queue(size);
                             let mut data = Vec::with_capacity(size as usize);
-                            entry.read_to_end(&mut data).with_context(|| {
-                                format!("read {} from the archive", relative.display())
-                            })?;
+                            if let Err(error) = entry.read_to_end(&mut data) {
+                                release_queue(size);
+                                return Err(error).with_context(|| {
+                                    format!("read {} from the archive", relative.display())
+                                });
+                            }
                             let job = WriteJob {
                                 relative,
                                 target,
                                 data,
                                 mode,
                                 mtime,
+                                reserved: size,
                             };
-                            if sender.send(job).is_err() {
+                            if let Err(std::sync::mpsc::SendError(job)) = sender.send(job) {
+                                release_queue(job.reserved);
                                 break;
                             }
                             continue;
