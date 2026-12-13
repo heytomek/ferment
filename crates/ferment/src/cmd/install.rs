@@ -1,30 +1,232 @@
-//! install commands (stub).
+//! `install`, `reinstall`, `upgrade`, `fetch` and `postinstall`.
+
 use super::Ctx;
 use crate::args::Args;
-use anyhow::Result;
+use anyhow::{Result, bail};
+use ferment_core::cellar;
+use ferment_core::install::{self, InstallOptions, Mode};
+use ferment_core::ui;
+
+fn options(ctx: &Ctx, args: &mut Args) -> InstallOptions {
+    let mut options = InstallOptions {
+        force: args.flag(&["--force", "-f"]),
+        dry_run: args.flag(&["--dry-run", "-n"]),
+        ignore_dependencies: args.flag(&["--ignore-dependencies"]),
+        only_dependencies: args.flag(&["--only-dependencies"]),
+        skip_link: args.flag(&["--skip-link"]),
+        skip_post_install: args.flag(&["--skip-post-install"]),
+        overwrite: args.flag(&["--overwrite"]),
+        as_dependency: args.flag(&["--as-dependency"]),
+        verbose: ctx.verbose,
+        quiet: ctx.quiet,
+    };
+    // Flags brew accepts that change nothing for a bottle install.
+    args.flag(&["--formula", "--formulae", "-y", "--no-ask", "--ask", "--force-bottle", "--display-times", "--no-quarantine", "--quarantine", "--adopt", "--require-sha", "--keep-tmp", "--debug-symbols", "--skip-cask-deps", "--no-binaries", "--binaries"]);
+    if args.flag(&["--build-from-source", "-s", "--HEAD", "--build-bottle", "--interactive", "-i", "--git", "-g", "--include-test"]) {
+        ui::warn("ferment installs bottles only; build flags are ignored. Use `brew` to build from source.");
+    }
+    options.verbose |= args.verbose;
+    options
+}
+
+/// Split named arguments into formulae and casks. `--cask` forces casks;
+/// otherwise a name is a formula when the index has it, else a cask.
+fn split_kinds(ctx: &mut Ctx, names: &[String], cask_only: bool, formula_only: bool) -> Result<(Vec<String>, Vec<String>)> {
+    if cask_only {
+        return Ok((Vec::new(), names.to_vec()));
+    }
+    let index = ctx.index()?;
+    let mut formulae = Vec::new();
+    let mut casks = Vec::new();
+    for name in names {
+        if formula_only || index.resolve_formula(name).is_some() || name.matches('/').count() == 2 {
+            formulae.push(name.clone());
+        } else if index.resolve_cask(name).is_some() {
+            casks.push(name.clone());
+        } else {
+            bail!(
+                "No available formula or cask with the name \"{name}\".\nSearch for it with `fm search {name}`"
+            );
+        }
+    }
+    Ok((formulae, casks))
+}
+
+fn run_formulae(ctx: &mut Ctx, names: &[String], mode: Mode, options: &InstallOptions) -> Result<u8> {
+    if names.is_empty() {
+        return Ok(0);
+    }
+    ferment_core::store::auto_update(&ctx.config);
+    ctx.reload_index();
+    let config = ctx.config.clone();
+    let index = ctx.index()?;
+    let plan = install::plan(&config, index, names, mode, options)?;
+    for (name, version) in &plan.up_to_date {
+        if mode == Mode::Upgrade {
+            ui::warn(&format!("{name} {version} already installed"));
+        } else {
+            ui::warn(&format!(
+                "{name} {version} is already installed and up-to-date.\nTo reinstall {version}, run:\n  fm reinstall {name}"
+            ));
+        }
+    }
+    if options.dry_run {
+        if !plan.steps.is_empty() {
+            let verb = if mode == Mode::Upgrade { "upgrade" } else { "install" };
+            ui::ohai(&format!("Would {verb} {} formula{}:", plan.steps.len(), if plan.steps.len() == 1 { "" } else { "e" }));
+            for step in &plan.steps {
+                match &step.action {
+                    install::Action::Upgrade { from } => println!("{} {from} -> {}", step.name, step.pkg_version),
+                    _ => println!("{} {}", step.name, step.pkg_version),
+                }
+            }
+        }
+        return Ok(0);
+    }
+    let outcome = install::execute(&config, index, &plan, options)?;
+    install::print_caveats(&outcome);
+    for (name, error) in &outcome.failures {
+        ui::error(&format!("{name}: {error:#}"));
+    }
+    Ok(u8::from(!outcome.failures.is_empty()))
+}
 
 pub fn install(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
-    let _ = (ctx, args);
-    anyhow::bail!("not implemented yet")
+    let cask_only = args.flag(&["--cask", "--casks"]);
+    let formula_only = args.flag(&["--formula", "--formulae"]);
+    let options = options(ctx, args);
+    let names = args.named()?;
+    if names.is_empty() {
+        bail!("Invalid usage: This command requires at least 1 formula or cask argument.\nExample: fm install wget");
+    }
+    let (formulae, casks) = split_kinds(ctx, &names, cask_only, formula_only)?;
+    let mut code = run_formulae(ctx, &formulae, Mode::Install, &options)?;
+    if !casks.is_empty() {
+        code |= super::cask::install(ctx, &casks, &options, Mode::Install)?;
+    }
+    Ok(code)
 }
 
 pub fn reinstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
-    let _ = (ctx, args);
-    anyhow::bail!("not implemented yet")
+    let cask_only = args.flag(&["--cask", "--casks"]);
+    let formula_only = args.flag(&["--formula", "--formulae"]);
+    let options = options(ctx, args);
+    let names = args.named()?;
+    if names.is_empty() {
+        bail!("Invalid usage: This command requires at least 1 formula or cask argument.\nExample: fm reinstall wget");
+    }
+    let (formulae, casks) = split_kinds(ctx, &names, cask_only, formula_only)?;
+    for name in &formulae {
+        let canonical = ctx.index()?.resolve_formula(name).map(|id| ctx.index().map(|index| index.formula_name(id).to_owned()));
+        let canonical = match canonical {
+            Some(found) => found?,
+            None => name.clone(),
+        };
+        if cellar::kegs(&ctx.config.paths, &canonical).is_empty() {
+            bail!("{canonical} is not installed. Run `fm install {canonical}` instead");
+        }
+    }
+    let mut code = run_formulae(ctx, &formulae, Mode::Reinstall, &options)?;
+    if !casks.is_empty() {
+        code |= super::cask::install(ctx, &casks, &options, Mode::Reinstall)?;
+    }
+    Ok(code)
 }
 
 pub fn upgrade(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
-    let _ = (ctx, args);
-    anyhow::bail!("not implemented yet")
+    let cask_only = args.flag(&["--cask", "--casks"]);
+    let formula_only = args.flag(&["--formula", "--formulae"]);
+    let greedy = args.flag(&["--greedy", "-g"]);
+    let greedy_latest = args.flag(&["--greedy-latest"]);
+    let greedy_auto = args.flag(&["--greedy-auto-updates"]);
+    args.flag(&["--no-quit", "--fetch-HEAD"]);
+    let options = options(ctx, args);
+    let names = args.named()?;
+    ferment_core::store::auto_update(&ctx.config);
+    ctx.reload_index();
+    let (formulae, casks) = if names.is_empty() {
+        let config = ctx.config.clone();
+        let index = ctx.index()?;
+        let formulae: Vec<String> = if cask_only {
+            Vec::new()
+        } else {
+            install::outdated_names(&config, index)
+                .into_iter()
+                .filter(|name| cellar::pinned_version(&config.paths, name).is_none())
+                .collect()
+        };
+        let casks = if formula_only {
+            Vec::new()
+        } else {
+            super::cask::outdated_tokens(ctx, greedy, greedy_latest, greedy_auto)?
+        };
+        (formulae, casks)
+    } else {
+        split_kinds(ctx, &names, cask_only, formula_only)?
+    };
+    if formulae.is_empty() && casks.is_empty() {
+        return Ok(0);
+    }
+    let mut code = run_formulae(ctx, &formulae, Mode::Upgrade, &options)?;
+    if !casks.is_empty() {
+        code |= super::cask::install(ctx, &casks, &options, Mode::Upgrade)?;
+    }
+    Ok(code)
 }
 
 pub fn fetch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
-    let _ = (ctx, args);
-    anyhow::bail!("not implemented yet")
+    let deps = args.flag(&["--deps"]);
+    args.flag(&["--force", "-f", "--retry", "--formula", "--formulae", "--force-bottle"]);
+    let names = args.named()?;
+    if names.is_empty() {
+        bail!("Invalid usage: This command requires at least 1 formula argument.\nExample: fm fetch wget");
+    }
+    let config = ctx.config.clone();
+    let index = ctx.index()?;
+    let mut ids = Vec::new();
+    for name in &names {
+        let id = index
+            .resolve_formula(name)
+            .ok_or_else(|| anyhow::anyhow!("No available formula with the name \"{name}\"."))?;
+        if deps {
+            ids.extend(install::runtime_closure(index, id)?.into_iter().map(|(dep, _)| dep));
+        }
+        ids.push(id);
+    }
+    ids.dedup();
+    let mut jobs = Vec::new();
+    for id in ids {
+        let record = index.formula_record(id)?;
+        jobs.push(install::bottle_job(&config, index, id, &record)?);
+    }
+    let staging = config.paths.prefix.join("var/homebrew/tmp/.cellar").join(format!("ferment-fetch-{}", std::process::id()));
+    std::fs::create_dir_all(&staging)?;
+    let runtime = ferment_core::runtime()?;
+    let results = runtime.block_on(ferment_core::download::fetch_all(&config, jobs, &staging, |job, result| match result {
+        Ok(staged) => println!("Downloaded to: {}", staged.cache_path.display()),
+        Err(error) => ui::error(&format!("{}: {error:#}", job.name)),
+    }))?;
+    let _ = std::fs::remove_dir_all(&staging);
+    Ok(u8::from(results.iter().any(Result::is_err)))
 }
 
 pub fn postinstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
-    let _ = (ctx, args);
-    anyhow::bail!("not implemented yet")
+    let names = args.named()?;
+    if names.is_empty() {
+        bail!("Invalid usage: This command requires at least 1 installed formula argument.\nExample: fm postinstall openssl@3");
+    }
+    let config = ctx.config.clone();
+    let index = ctx.index()?;
+    for name in names {
+        let id = index
+            .resolve_formula(&name)
+            .ok_or_else(|| anyhow::anyhow!("No available formula with the name \"{name}\"."))?;
+        let canonical = index.formula_name(id).to_owned();
+        let keg = cellar::current_keg(&config.paths, &canonical)
+            .ok_or_else(|| anyhow::anyhow!("{canonical} is not installed. Run `fm install {canonical}` first"))?;
+        let record = index.formula_record(id)?;
+        ui::ohai(&format!("Postinstalling {canonical}"));
+        ferment_core::post_install::run(&config, &keg, &record)?;
+    }
+    Ok(0)
 }
-

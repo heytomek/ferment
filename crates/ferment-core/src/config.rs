@@ -118,14 +118,6 @@ pub struct Paths {
     pub temp: PathBuf,
 }
 
-fn env_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
-}
-
-fn home() -> PathBuf {
-    env_path("HOME").unwrap_or_else(|| PathBuf::from("/"))
-}
-
 impl Paths {
     pub fn default_prefix(platform: &Platform) -> PathBuf {
         match (platform.os, platform.arch) {
@@ -135,33 +127,34 @@ impl Paths {
         }
     }
 
-    /// Resolve paths from `FERMENT_PREFIX`, then `HOMEBREW_PREFIX`, then the
-    /// platform default. The other locations follow the same Homebrew rules.
+    /// Resolve paths from the process environment.
     pub fn from_env(platform: &Platform) -> Paths {
-        let prefix = env_path("FERMENT_PREFIX")
-            .or_else(|| env_path("HOMEBREW_PREFIX"))
-            .unwrap_or_else(|| Paths::default_prefix(platform));
-        let repository = env_path("HOMEBREW_REPOSITORY").unwrap_or_else(|| {
-            // Intel macOS keeps the repository in /usr/local/Homebrew.
-            if prefix == Path::new("/usr/local") {
-                prefix.join("Homebrew")
-            } else {
-                prefix.clone()
-            }
-        });
-        let cellar = env_path("HOMEBREW_CELLAR").unwrap_or_else(|| prefix.join("Cellar"));
+        Paths::resolve(platform, |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from))
+    }
+
+    /// Resolve every path. The prefix is `FERMENT_PREFIX` or the platform
+    /// default; the Cellar, Caskroom and repository always derive from it.
+    /// Like brew, `HOMEBREW_PREFIX`, `HOMEBREW_CELLAR` and
+    /// `HOMEBREW_REPOSITORY` from the environment are ignored: `brew
+    /// shellenv` exports them for the default prefix, and honouring them
+    /// would mix two prefixes. Only the cache, logs and temp locations come
+    /// from `HOMEBREW_*` variables.
+    pub fn resolve(platform: &Platform, env: impl Fn(&str) -> Option<PathBuf>) -> Paths {
+        let prefix = env("FERMENT_PREFIX").unwrap_or_else(|| Paths::default_prefix(platform));
+        // Intel macOS keeps the repository in /usr/local/Homebrew.
+        let repository = if prefix == Path::new("/usr/local") { prefix.join("Homebrew") } else { prefix.clone() };
+        let cellar = prefix.join("Cellar");
         let caskroom = prefix.join("Caskroom");
-        let cache = env_path("HOMEBREW_CACHE").unwrap_or_else(|| match platform.os {
-            Os::Macos => home().join("Library/Caches/Homebrew"),
-            Os::Linux => env_path("XDG_CACHE_HOME")
-                .unwrap_or_else(|| home().join(".cache"))
-                .join("Homebrew"),
+        let home = env("HOME").unwrap_or_else(|| PathBuf::from("/"));
+        let cache = env("HOMEBREW_CACHE").unwrap_or_else(|| match platform.os {
+            Os::Macos => home.join("Library/Caches/Homebrew"),
+            Os::Linux => env("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache")).join("Homebrew"),
         });
-        let logs = env_path("HOMEBREW_LOGS").unwrap_or_else(|| match platform.os {
-            Os::Macos => home().join("Library/Logs/Homebrew"),
+        let logs = env("HOMEBREW_LOGS").unwrap_or_else(|| match platform.os {
+            Os::Macos => home.join("Library/Logs/Homebrew"),
             Os::Linux => cache.join("Logs"),
         });
-        let temp = env_path("HOMEBREW_TEMP").unwrap_or_else(|| match platform.os {
+        let temp = env("HOMEBREW_TEMP").unwrap_or_else(|| match platform.os {
             Os::Macos => PathBuf::from("/private/tmp"),
             // Homebrew prefers /var/tmp on Linux because /tmp is often a small tmpfs.
             Os::Linux if Path::new("/var/tmp").is_dir() => PathBuf::from("/var/tmp"),
@@ -226,5 +219,25 @@ mod tests {
         assert_eq!(platform.macos_codename(), Some("sonoma"));
         let platform = Platform { os: Os::Macos, arch: Arch::X86_64, macos_version: Some((10, 15)) };
         assert_eq!(platform.macos_codename(), Some("catalina"));
+    }
+
+    /// Regression: `brew shellenv` exports HOMEBREW_CELLAR, which once sent a
+    /// scratch-prefix install into the real /opt/homebrew/Cellar.
+    #[test]
+    fn cellar_always_follows_the_ferment_prefix() {
+        let platform = Platform { os: Os::Macos, arch: Arch::Arm64, macos_version: Some((15, 0)) };
+        let env = |name: &str| match name {
+            "FERMENT_PREFIX" => Some(PathBuf::from("/scratch/p")),
+            "HOMEBREW_PREFIX" => Some(PathBuf::from("/opt/homebrew")),
+            "HOMEBREW_CELLAR" => Some(PathBuf::from("/opt/homebrew/Cellar")),
+            "HOMEBREW_REPOSITORY" => Some(PathBuf::from("/opt/homebrew")),
+            _ => None,
+        };
+        let paths = Paths::resolve(&platform, env);
+        assert_eq!(paths.cellar, Path::new("/scratch/p/Cellar"));
+        assert_eq!(paths.caskroom, Path::new("/scratch/p/Caskroom"));
+        assert_eq!(paths.repository, Path::new("/scratch/p"));
+        let defaults = Paths::resolve(&platform, |name| (name == "HOMEBREW_CELLAR").then(|| PathBuf::from("/elsewhere")));
+        assert_eq!(defaults.cellar, Path::new("/opt/homebrew/Cellar"));
     }
 }

@@ -24,3 +24,7 @@ pub mod query;
 pub mod download;
 pub mod unpack;
 pub mod link;
+pub mod install;
+pub mod post_install;
+pub mod receipt;
+pub mod relocate;

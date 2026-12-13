@@ -124,7 +124,7 @@ pub async fn update(config: &Config, force: bool) -> Result<UpdateOutcome> {
     let status = response.status();
     if status == reqwest::StatusCode::NOT_MODIFIED {
         // Touch the file so the auto-update interval restarts, as brew does.
-        let _ = filetime::set_file_mtime(&jws, filetime::FileTime::now());
+        let _ = std::fs::File::options().write(true).open(&jws).and_then(|file| file.set_modified(SystemTime::now()));
         let index_path = index::index_path(&api, &tag);
         let source = fingerprint(&jws).unwrap_or_default();
         if Index::source_fingerprint(&index_path).is_some() {

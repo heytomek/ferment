@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use ferment_core::config::Config;
 use ferment_core::index::Index;
 
+mod cask;
 mod deps;
 mod info;
 mod install;
