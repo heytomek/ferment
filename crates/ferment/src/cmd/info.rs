@@ -15,7 +15,7 @@ mod human {
     use ferment_core::config::Paths;
     use ferment_core::index::{CaskId, FormulaId, Index, formula_flags};
     use ferment_core::query::installed::InstalledCask;
-    use ferment_core::query::json::{Lifecycle, license_string};
+    use ferment_core::query::json::Lifecycle;
     use ferment_core::query::term;
     use serde_json::Value;
 

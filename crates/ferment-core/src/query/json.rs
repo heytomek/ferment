@@ -631,7 +631,7 @@ fn cask_languages() -> &'static [String] {
             .ok()
             .map(|output| {
                 String::from_utf8_lossy(&output.stdout)
-                    .split(|ch: char| ch == '\n' || ch == ',')
+                    .split(['\n', ','])
                     .map(|item| item.trim().trim_matches(|ch| ch == '"' || ch == '(' || ch == ')').trim().to_owned())
                     .filter(|item| !item.is_empty())
                     .collect()

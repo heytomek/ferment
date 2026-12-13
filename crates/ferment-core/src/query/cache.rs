@@ -134,17 +134,17 @@ pub fn parse_basename(url: &str) -> String {
     let path = path_part.split_once("://").map_or(path_part, |(_, rest)| rest.split_once('/').map_or("", |(_, path)| path));
     let mut components: Vec<String> =
         path.split('/').map(|part| percent_decode(part, false)).filter(|part| !part.is_empty()).collect();
+    let disposition = regex::Regex::new(r#"(?i)attachment;\s*filename=(["']?)(.+)"#).expect("valid regex");
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let value = percent_decode(value, true);
-        if percent_decode(key, true) == "response-content-disposition" {
-            let disposition = regex::Regex::new(r#"(?i)attachment;\s*filename=(["']?)(.+)"#).expect("valid regex");
-            if let Some(found) = disposition.captures(&value) {
-                let quote = found.get(1).map_or("", |m| m.as_str());
-                let name = found.get(2).map_or("", |m| m.as_str());
-                let name = name.strip_suffix(quote).unwrap_or(name);
-                return name.rsplit('/').next().unwrap_or(name).to_owned();
-            }
+        if percent_decode(key, true) == "response-content-disposition"
+            && let Some(found) = disposition.captures(&value)
+        {
+            let quote = found.get(1).map_or("", |m| m.as_str());
+            let name = found.get(2).map_or("", |m| m.as_str());
+            let name = name.strip_suffix(quote).unwrap_or(name);
+            return name.rsplit('/').next().unwrap_or(name).to_owned();
         }
         components.push(value);
     }
