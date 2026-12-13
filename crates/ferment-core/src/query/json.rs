@@ -618,10 +618,410 @@ pub fn installed_tap_formula(rack: &Rack) -> Value {
     })
 }
 
-/// brew's `Cask#to_h` (filled in below).
+/// The user's preferred languages for cask language variations:
+/// `HOMEBREW_CASK_OPTS --language=`, then (macOS) `AppleLanguages`.
+fn cask_languages() -> &'static [String] {
+    static LANGUAGES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    LANGUAGES.get_or_init(|| {
+        let explicit: Vec<String> = std::env::var("HOMEBREW_CASK_OPTS")
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter_map(|opt| opt.strip_prefix("--language="))
+            .flat_map(|list| list.split(','))
+            .map(str::to_owned)
+            .collect();
+        if !explicit.is_empty() || !cfg!(target_os = "macos") {
+            return explicit;
+        }
+        std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .split(|ch: char| ch == '\n' || ch == ',')
+                    .map(|item| item.trim().trim_matches(|ch| ch == '"' || ch == '(' || ch == ')').trim().to_owned())
+                    .filter(|item| !item.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// `(language, script, region)` of a locale such as `en-CA` or `zh-Hans-CN`.
+fn parse_locale(text: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let mut language = None;
+    let mut script = None;
+    let mut region = None;
+    for part in text.split(['-', '_']) {
+        if language.is_none() && (2..=3).contains(&part.len()) && part.chars().all(|ch| ch.is_ascii_lowercase()) {
+            language = Some(part.to_owned());
+        } else if part.len() == 4 && part.chars().next().is_some_and(|ch| ch.is_ascii_uppercase()) {
+            script = Some(part.to_owned());
+        } else if (part.len() == 2 && part.chars().all(|ch| ch.is_ascii_uppercase()))
+            || (part.len() == 3 && part.chars().all(|ch| ch.is_ascii_digit()))
+        {
+            region = Some(part.to_owned());
+        }
+    }
+    (language, script, region)
+}
+
+/// Merge the language variation brew would pick into a cask record.
+fn localize(record: &mut Value) {
+    let Some(variations) = record.get("language_variations").and_then(Value::as_array).cloned() else { return };
+    let groups: Vec<(Vec<String>, &Value)> = variations
+        .iter()
+        .map(|variation| {
+            let languages = variation
+                .get(":languages")
+                .and_then(Value::as_array)
+                .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default();
+            (languages, variation)
+        })
+        .collect();
+    let mut chosen = None;
+    for wanted in cask_languages() {
+        let user = parse_locale(wanted);
+        let exact = groups.iter().find(|(languages, _)| languages.iter().any(|candidate| parse_locale(candidate) == user));
+        let partial = || {
+            groups.iter().find(|(languages, _)| {
+                languages.iter().any(|candidate| {
+                    let (language, script, region) = parse_locale(candidate);
+                    language.is_none_or(|value| Some(value) == user.0)
+                        && script.is_none_or(|value| Some(value) == user.1)
+                        && region.is_none_or(|value| Some(value) == user.2)
+                })
+            })
+        };
+        if let Some((_, variation)) = exact.or_else(partial) {
+            chosen = Some(*variation);
+            break;
+        }
+    }
+    let chosen = chosen.or_else(|| variations.iter().find(|variation| variation.get(":default") == Some(&Value::Bool(true))));
+    let Some(overrides) = chosen.and_then(|variation| variation.get(":overrides")).and_then(Value::as_object).cloned() else {
+        return;
+    };
+    if let Some(object) = record.as_object_mut() {
+        for (key, value) in overrides {
+            object.insert(key, value);
+        }
+    }
+}
+
+/// The install rank brew sorts cask artifacts by.
+fn artifact_rank(key: &str) -> u8 {
+    match key {
+        "preflight_steps" => 0,
+        "uninstall_preflight_steps" => 1,
+        "preflight" => 2,
+        "uninstall" => 3,
+        "generated_script" => 4,
+        "installer" => 5,
+        "pkg" => 6,
+        "binary" | "command_wrapper" => 8,
+        "manpage" => 9,
+        "bash_completion" | "zsh_completion" | "fish_completion" | "pwsh_completion" => 10,
+        "generate_completions_from_executable" => 11,
+        "postflight_steps" => 12,
+        "uninstall_postflight_steps" => 13,
+        "postflight" | "uninstall_preflight" | "uninstall_postflight" => 14,
+        "zap" => 15,
+        _ => 7,
+    }
+}
+
+/// The directory a moved artifact goes to (`Cask::Config` defaults).
+fn artifact_dir(key: &str, appdir: &str, home: &str, prefix: &str) -> Option<String> {
+    Some(match key {
+        "app" | "suite" | "artifact" => appdir.to_owned(),
+        "app_image" => format!("{home}/Applications"),
+        "keyboard_layout" => "/Library/Keyboard Layouts".to_owned(),
+        "colorpicker" => format!("{home}/Library/ColorPickers"),
+        "prefpane" => format!("{home}/Library/PreferencePanes"),
+        "qlplugin" => format!("{home}/Library/QuickLook"),
+        "mdimporter" => format!("{home}/Library/Spotlight"),
+        "dictionary" => format!("{home}/Library/Dictionaries"),
+        "font" => format!("{home}/Library/Fonts"),
+        "service" => format!("{home}/Library/Services"),
+        "input_method" => format!("{home}/Library/Input Methods"),
+        "internet_plugin" => format!("{home}/Library/Internet Plug-Ins"),
+        "audio_unit_plugin" => format!("{home}/Library/Audio/Plug-Ins/Components"),
+        "vst_plugin" => format!("{home}/Library/Audio/Plug-Ins/VST"),
+        "vst3_plugin" => format!("{home}/Library/Audio/Plug-Ins/VST3"),
+        "screen_saver" => format!("{home}/Library/Screen Savers"),
+        "binary" | "command_wrapper" => format!("{prefix}/bin"),
+        "manpage" => format!("{prefix}/share/man"),
+        "bash_completion" => format!("{prefix}/etc/bash_completion.d"),
+        "zsh_completion" => format!("{prefix}/share/zsh/site-functions"),
+        "fish_completion" => format!("{prefix}/share/fish/vendor_completions.d"),
+        "pwsh_completion" => format!("{prefix}/share/pwsh/completions"),
+        _ => return None,
+    })
+}
+
+fn file_stem(name: &str) -> &str {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => &name[..dot],
+        _ => name,
+    }
+}
+
+/// The `target` brew reports for a relocated artifact.
+fn artifact_target(key: &str, source: &str, target: Option<&str>, appdir: &str, home: &str, prefix: &str) -> Option<String> {
+    let dir = artifact_dir(key, appdir, home, prefix)?;
+    let basename = source.trim_end_matches('/').rsplit('/').next().unwrap_or(source);
+    let name = target.unwrap_or(basename);
+    let name = match key {
+        "bash_completion" => file_stem(name).to_owned(),
+        "zsh_completion" if name.starts_with('_') => name.to_owned(),
+        "zsh_completion" => format!("_{}", file_stem(name)),
+        "fish_completion" if name.ends_with(".fish") => name.to_owned(),
+        "fish_completion" => format!("{}.fish", file_stem(name)),
+        "pwsh_completion" if name.starts_with('_') && name.ends_with(".ps1") => name.to_owned(),
+        "pwsh_completion" => format!("_{}.ps1", file_stem(name)),
+        "manpage" => {
+            let section = regex::Regex::new(r"\.([1-8]|n|l)(?:\.gz)?$")
+                .expect("valid regex")
+                .captures(source)
+                .and_then(|found| found.get(1))
+                .map_or("1", |m| m.as_str())
+                .to_owned();
+            return Some(format!("{dir}/man{section}/{name}"));
+        }
+        _ => name.to_owned(),
+    };
+    if name.starts_with('/') {
+        return Some(name);
+    }
+    if name == "~" || name.starts_with("~/") {
+        return Some(format!("{home}{}", &name[1..]));
+    }
+    Some(format!("{dir}/{name}"))
+}
+
+/// Replace placeholders (`$APPDIR`, `$HOMEBREW_PREFIX`, ...) in every string.
+fn expand_cask(value: &Value, paths: &Paths, appdir: &str) -> Value {
+    match value {
+        Value::String(text) => Value::String(crate::api::expand_placeholders(&text.replace("$APPDIR", appdir), paths)),
+        Value::Array(items) => Value::Array(items.iter().map(|item| expand_cask(item, paths, appdir)).collect()),
+        Value::Object(map) => {
+            Value::Object(map.iter().map(|(key, value)| (key.clone(), expand_cask(value, paths, appdir))).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// brew's `artifacts_list` for a cask record.
+fn cask_artifacts(record: &Value, paths: &Paths, appdir: &str) -> Vec<Value> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let prefix = paths.prefix.to_string_lossy().into_owned();
+    let mut entries: Vec<(u8, Value)> = Vec::new();
+    for raw in record.get("raw_artifacts").and_then(Value::as_array).into_iter().flatten() {
+        let Some(items) = raw.as_array() else { continue };
+        let Some(key) = items.first().and_then(Value::as_str) else { continue };
+        let key = unsymbol(key);
+        let mut args: Vec<Value> = Vec::new();
+        let mut block = false;
+        for item in &items[1..] {
+            match item {
+                Value::String(text) if text == ":empty_block" => block = true,
+                Value::Array(list) => args.extend(list.iter().map(|value| expand_cask(&decode(value), paths, appdir))),
+                other => args.push(expand_cask(&decode(other), paths, appdir)),
+            }
+        }
+        let rank = artifact_rank(key);
+        if block && args.is_empty() && matches!(key, "preflight" | "postflight" | "uninstall_preflight" | "uninstall_postflight") {
+            entries.push((rank, json!({ key: null })));
+            continue;
+        }
+        // Completions generated from an executable always list these options.
+        if key == "generate_completions_from_executable" {
+            match args.iter_mut().find(|value| value.is_object()) {
+                Some(Value::Object(options)) => {
+                    let mut filled = Map::new();
+                    for option in ["base_name", "shell_parameter_format", "shells"] {
+                        filled.insert(option.into(), options.get(option).cloned().unwrap_or(Value::Null));
+                    }
+                    for (option, value) in options.iter() {
+                        filled.entry(option.clone()).or_insert_with(|| value.clone());
+                    }
+                    *options = filled;
+                }
+                _ => args.push(json!({ "base_name": null, "shell_parameter_format": null, "shells": null })),
+            }
+            entries.push((rank, json!({ key: args })));
+            continue;
+        }
+        // `to_args` drops blank values.
+        args.retain(|value| !matches!(value, Value::Null) && value != &json!({}) && value != &json!([]) && value != &json!(""));
+        let mut entry = Map::new();
+        let source = args.first().and_then(Value::as_str).unwrap_or("").to_owned();
+        let target = args.iter().find_map(|value| value.get("target")).and_then(Value::as_str).map(str::to_owned);
+        entry.insert(key.to_owned(), Value::Array(args));
+        if let Some(target) = artifact_target(key, &source, target.as_deref(), appdir, &home, &prefix) {
+            entry.insert("target".into(), target.into());
+        }
+        entries.push((rank, Value::Object(entry)));
+    }
+    entries.sort_by_key(|(rank, _)| *rank);
+    entries.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// brew's `depends_on` hash: `macos` as `{">=": ["14"]}` style requirements.
+fn cask_depends_on(record: &Value) -> Value {
+    let Some(args) = record.get("depends_on_args").and_then(Value::as_object) else { return json!({}) };
+    let mut out = Map::new();
+    for (key, value) in args {
+        let key = unsymbol(key);
+        let converted = match key {
+            "macos" | "maximum_macos" => {
+                let number = |symbol: &str| macos_version_number(unsymbol(symbol)).unwrap_or_else(|| unsymbol(symbol).to_owned());
+                match value {
+                    Value::String(symbol) if symbol == ":any" => json!({}),
+                    Value::String(symbol) if key == "macos" => json!({ ">=": [number(symbol)] }),
+                    Value::String(symbol) => json!({ "<=": [number(symbol)] }),
+                    Value::Array(list) => {
+                        json!({ "==": list.iter().filter_map(Value::as_str).map(number).collect::<Vec<_>>() })
+                    }
+                    other => decode(other),
+                }
+            }
+            "arch" => {
+                let arches: Vec<Value> = match value {
+                    Value::Array(list) => list.iter().filter_map(Value::as_str).map(|arch| unsymbol(arch).to_owned()).collect(),
+                    Value::String(arch) => vec![unsymbol(arch).to_owned()],
+                    _ => Vec::new(),
+                }
+                .into_iter()
+                .map(|arch| match arch.as_str() {
+                    "arm64" => json!({ "type": "arm", "bits": 64 }),
+                    "intel" | "x86_64" => json!({ "type": "intel", "bits": 64 }),
+                    other => json!({ "type": other, "bits": 64 }),
+                })
+                .collect();
+                Value::Array(arches)
+            }
+            _ => decode(value),
+        };
+        out.insert(key.to_owned(), converted);
+    }
+    Value::Object(out)
+}
+
+/// brew's `Cask#to_h` for a homebrew/cask cask.
 pub fn cask(config: &Config, index: &Index, id: crate::index::CaskId) -> anyhow::Result<Value> {
-    let _ = (config, index, id);
-    Ok(Value::Null)
+    let paths = &config.paths;
+    let token = index.cask_token(id);
+    let mut record: Value = serde_json::from_slice(&index.cask_json(id)?)?;
+    localize(&mut record);
+    let appdir = std::env::var("HOMEBREW_CASK_OPTS")
+        .ok()
+        .and_then(|opts| opts.split_whitespace().find_map(|opt| opt.strip_prefix("--appdir=").map(str::to_owned)))
+        .unwrap_or_else(|| "/Applications".to_owned());
+    let get = |key: &str| record.get(key);
+    let mut object = Map::new();
+    object.insert("token".into(), token.into());
+    object.insert("full_token".into(), token.into());
+    // Old tokens: cask renames, and formulae that migrated to this cask.
+    let migrated = format!("homebrew/cask/{token}");
+    let mut old_tokens: Vec<&str> = index.cask_rename_pairs().filter(|(_, new)| *new == token).map(|(old, _)| old).collect();
+    old_tokens.extend(index.formula_migration_pairs().filter(|(_, tap)| *tap == migrated).map(|(old, _)| old));
+    object.insert("old_tokens".into(), old_tokens.into());
+    object.insert("tap".into(), "homebrew/cask".into());
+    object.insert("name".into(), get("names").cloned().unwrap_or_else(|| json!([])));
+    object.insert("desc".into(), get("desc").cloned().unwrap_or(Value::Null));
+    object.insert("homepage".into(), get("homepage").cloned().unwrap_or(Value::Null));
+    object.insert("url".into(), get("url_args").and_then(|args| args.get(0)).cloned().unwrap_or(Value::Null));
+    // Keys lose their colon; symbol values such as `:fake` are kept as written.
+    fn decode_keys(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                Value::Object(
+                    map.iter()
+                        .map(|(key, value)| match (unsymbol(key), value) {
+                            ("using", Value::String(using)) => ("using".to_owned(), Value::String(unsymbol(using).to_owned())),
+                            (key, value) => (key.to_owned(), decode_keys(value)),
+                        })
+                        .collect(),
+                )
+            }
+            Value::Array(items) => Value::Array(items.iter().map(decode_keys).collect()),
+            other => other.clone(),
+        }
+    }
+    let url_specs = get("url_kwargs").filter(|specs| specs.is_object()).map_or_else(|| json!({}), decode_keys);
+    object.insert("url_specs".into(), url_specs);
+    object.insert("version".into(), get("version").and_then(Value::as_str).unwrap_or("latest").into());
+    let no_autobump = get("no_autobump_message").and_then(Value::as_str);
+    object.insert("autobump".into(), no_autobump.is_none().into());
+    object.insert("no_autobump_message".into(), no_autobump.map(|text| unsymbol(text).to_owned()).into());
+    object.insert("skip_livecheck".into(), false.into());
+    let installed = InstalledCask::read(paths, token);
+    object.insert("installed".into(), installed.as_ref().map(|cask| cask.version.clone()).into());
+    object.insert("installed_time".into(), installed.as_ref().and_then(InstalledCask::install_time).into());
+    let artifacts = cask_artifacts(&record, paths, &appdir);
+    let app_target = artifacts.iter().find(|entry| entry.get("app").is_some()).and_then(|entry| entry.get("target")).and_then(Value::as_str);
+    let (bundle_version, bundle_short_version) = app_target
+        .and_then(|app| bundle_versions(std::path::Path::new(app)))
+        .unwrap_or((None, None));
+    object.insert("bundle_version".into(), bundle_version.into());
+    object.insert("bundle_short_version".into(), bundle_short_version.into());
+    object.insert("pinned".into(), installed.as_ref().is_some_and(|cask| cask.pinned.is_some()).into());
+    object.insert("pinned_version".into(), installed.as_ref().and_then(|cask| cask.pinned.clone()).into());
+    let outdated = installed
+        .as_ref()
+        .is_some_and(|cask| crate::outdated::cask(index, cask, id, crate::outdated::Greedy::default()).is_some());
+    object.insert("outdated".into(), outdated.into());
+    let sha256 = get("sha256").and_then(Value::as_str).map(|sha| unsymbol(sha).to_owned());
+    object.insert("sha256".into(), sha256.into());
+    object.insert("artifacts".into(), artifacts.into());
+    let caveats = get("raw_caveats").and_then(Value::as_str).map(|text| {
+        crate::api::expand_placeholders(&text.replace("$APPDIR", &appdir), paths)
+    });
+    object.insert("caveats".into(), caveats.into());
+    object.insert("caveats_rosetta".into(), get("caveats_rosetta").filter(|value| value.as_bool() == Some(true)).cloned().into());
+    object.insert("depends_on".into(), cask_depends_on(&record));
+    object.insert("conflicts_with".into(), get("conflicts_with_args").map(decode).unwrap_or(Value::Null));
+    object.insert("container".into(), get("container_args").map(decode).unwrap_or(Value::Null));
+    let rename: Vec<Value> = get("renames")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|pair| json!({ "from": pair.get(0), "to": pair.get(1) }))
+        .collect();
+    object.insert("rename".into(), rename.into());
+    object.insert("auto_updates".into(), get("auto_updates").filter(|value| value.as_bool() == Some(true)).cloned().into());
+    Lifecycle::from_record(&record).insert(&mut object);
+    object.insert("tap_git_head".into(), index.meta.cask_tap_git_head.clone().into());
+    object.insert("languages".into(), get("languages").cloned().unwrap_or_else(|| json!([])));
+    object.insert("ruby_source_path".into(), get("ruby_source_path").cloned().unwrap_or(Value::Null));
+    object.insert(
+        "ruby_source_checksum".into(),
+        get("ruby_source_checksum").map(decode).unwrap_or_else(|| json!({})),
+    );
+    Ok(Value::Object(object))
+}
+
+/// `CFBundleVersion` and `CFBundleShortVersionString` of an app bundle,
+/// read with `plutil` because most `Info.plist` files are binary.
+fn bundle_versions(app: &std::path::Path) -> Option<(Option<String>, Option<String>)> {
+    let plist = app.join("Contents/Info.plist");
+    if !plist.is_file() {
+        return None;
+    }
+    let output = std::process::Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-"])
+        .arg(&plist)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let info: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let field = |key: &str| info.get(key).and_then(Value::as_str).map(str::to_owned);
+    Some((field("CFBundleVersion"), field("CFBundleShortVersionString")))
 }
 
 #[cfg(test)]

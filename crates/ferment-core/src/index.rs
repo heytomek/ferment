@@ -972,3 +972,31 @@ impl Index {
         Ok(found)
     }
 }
+
+impl Index {
+    /// Every `(old token, new token)` pair of the cask rename table.
+    pub fn cask_rename_pairs(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        let table = self.section(Section::CaskRenames);
+        (0..table.len() / PAIR_STRIDE).map(move |slot| {
+            let at = slot * PAIR_STRIDE;
+            (
+                self.string(u32_at(table, at), u32_at(table, at + 4)),
+                self.string(u32_at(table, at + 8), u32_at(table, at + 12)),
+            )
+        })
+    }
+}
+
+impl Index {
+    /// Every `(formula name, tap)` pair of the formula tap migration table.
+    pub fn formula_migration_pairs(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        let table = self.section(Section::FormulaMigrations);
+        (0..table.len() / PAIR_STRIDE).map(move |slot| {
+            let at = slot * PAIR_STRIDE;
+            (
+                self.string(u32_at(table, at), u32_at(table, at + 4)),
+                self.string(u32_at(table, at + 8), u32_at(table, at + 12)),
+            )
+        })
+    }
+}
