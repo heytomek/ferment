@@ -433,7 +433,7 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         let mut failed = false;
         if !cask_flag {
             let mut racks: Vec<String> = if named.is_empty() {
-                installed::racks(&paths).into_iter().map(|rack| rack.name).collect()
+                ferment_core::cellar::installed_formulae(&paths)
             } else {
                 named
                     .iter()
