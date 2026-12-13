@@ -18,3 +18,6 @@ pub fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
         .build()
         .context("start the async runtime")
 }
+pub mod cellar;
+pub mod outdated;
+pub mod query;

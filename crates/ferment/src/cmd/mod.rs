@@ -1,0 +1,138 @@
+//! Command dispatch. Each command lives in its own file and has the signature
+//! `fn(&mut Ctx, &mut Args) -> Result<u8>`, returning the process exit code.
+
+use crate::args::Args;
+use anyhow::{Result, bail};
+use ferment_core::config::Config;
+use ferment_core::index::Index;
+
+mod deps;
+mod info;
+mod install;
+mod link;
+mod list;
+mod maintenance;
+mod outdated;
+mod paths;
+mod search;
+mod uninstall;
+
+/// State shared by every command. The package index is opened lazily so
+/// commands that never need it (such as `--prefix` or `list`) never read it.
+pub struct Ctx {
+    pub config: Config,
+    pub verbose: bool,
+    pub debug: bool,
+    pub quiet: bool,
+    index: Option<Index>,
+}
+
+impl Ctx {
+    pub fn new(args: &Args) -> Ctx {
+        Ctx {
+            config: Config::from_env(),
+            verbose: args.verbose,
+            debug: args.debug,
+            quiet: args.quiet,
+            index: None,
+        }
+    }
+
+    /// The package index, opened on first use.
+    pub fn index(&mut self) -> Result<&Index> {
+        if self.index.is_none() {
+            self.index = Some(ferment_core::store::open_index(&self.config)?);
+        }
+        Ok(self.index.as_ref().expect("index was just opened"))
+    }
+
+    /// Drop the cached index so the next `index()` call reads a fresh one
+    /// (after `update`).
+    pub fn reload_index(&mut self) {
+        self.index = None;
+    }
+}
+
+type Command = fn(&mut Ctx, &mut Args) -> Result<u8>;
+
+/// Every command name and alias, mapped to its implementation.
+const COMMANDS: &[(&str, Command)] = &[
+    ("--prefix", paths::prefix),
+    ("--cellar", paths::cellar),
+    ("--cache", paths::cache),
+    ("--caskroom", paths::caskroom),
+    ("--repository", paths::repository),
+    ("--repo", paths::repository),
+    ("--taps", paths::taps),
+    ("--env", paths::env),
+    ("environment", paths::env),
+    ("--version", paths::version),
+    ("-v", paths::version),
+    ("config", paths::config),
+    ("--config", paths::config),
+    ("shellenv", paths::shellenv),
+    ("commands", paths::commands),
+    ("formulae", paths::formulae),
+    ("casks", paths::casks),
+    ("info", info::info),
+    ("abv", info::info),
+    ("desc", info::desc),
+    ("home", info::home),
+    ("homepage", info::home),
+    ("search", search::search),
+    ("-S", search::search),
+    ("deps", deps::deps),
+    ("uses", deps::uses),
+    ("leaves", deps::leaves),
+    ("missing", deps::missing),
+    ("list", list::list),
+    ("ls", list::list),
+    ("outdated", outdated::outdated),
+    ("install", install::install),
+    ("instal", install::install),
+    ("reinstall", install::reinstall),
+    ("upgrade", install::upgrade),
+    ("fetch", install::fetch),
+    ("uninstall", uninstall::uninstall),
+    ("uninstal", uninstall::uninstall),
+    ("rm", uninstall::uninstall),
+    ("remove", uninstall::uninstall),
+    ("autoremove", uninstall::autoremove),
+    ("link", link::link),
+    ("ln", link::link),
+    ("unlink", link::unlink),
+    ("pin", link::pin),
+    ("unpin", link::unpin),
+    ("update", maintenance::update),
+    ("up", maintenance::update),
+    ("update-if-needed", maintenance::update_if_needed),
+    ("cleanup", maintenance::cleanup),
+    ("postinstall", install::postinstall),
+    ("post_install", install::postinstall),
+];
+
+pub fn command_names() -> impl Iterator<Item = &'static str> {
+    COMMANDS.iter().map(|(name, _)| *name)
+}
+
+pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    if args.command.is_empty() {
+        if args.help {
+            print!("{}", paths::USAGE);
+            return Ok(0);
+        }
+        print!("{}", paths::USAGE);
+        return Ok(1);
+    }
+    if args.command == "help" {
+        print!("{}", paths::USAGE);
+        return Ok(0);
+    }
+    let Some((_, run)) = COMMANDS.iter().find(|(name, _)| *name == args.command) else {
+        bail!(
+            "Invalid usage: Unknown command: fm {}\nRun `fm commands` to list the commands ferment supports",
+            args.command
+        );
+    };
+    run(ctx, args)
+}

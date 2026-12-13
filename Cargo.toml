@@ -21,7 +21,6 @@ unimplemented = "warn"
 anyhow = "1"
 aws-lc-rs = "1"
 base64 = "0.22"
-clap = { version = "4", features = ["derive", "wrap_help", "env"] }
 ferment-core = { path = "crates/ferment-core", version = "0.1.0" }
 ferment-rb = { path = "crates/ferment-rb", version = "0.1.0" }
 filetime = "0.2"
@@ -36,7 +35,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 self-replace = "1"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
 sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 tempfile = "3"
