@@ -367,7 +367,16 @@ pub fn untar(
                         hard_links.push((root.join(link_relative), target));
                     }
                     tar::EntryType::Regular | tar::EntryType::Continuous => {
-                        symlinks.remove(&relative);
+                        // A file queued for a writer thread does not replace
+                        // the link until it is written, so a later entry
+                        // could still be written through it. Bottles never
+                        // do this; refuse it.
+                        if symlinks.contains(&relative) {
+                            bail!(
+                                "the archive writes the file {} over its own symlink. The download may be corrupt or malicious; run `fm cleanup` and try again",
+                                relative.display()
+                            );
+                        }
                         let small = size <= PARALLEL_FILE_MAX;
                         if small && (!workers.is_empty() || inline_bytes + size > INLINE_BYTES) {
                             if workers.is_empty() {
@@ -762,28 +771,67 @@ mod symlink_escape_tests {
     }
 
     #[test]
-    fn a_file_over_the_archives_own_symlink_replaces_the_link_not_its_target() {
+    fn a_queued_file_over_an_archive_symlink_cannot_open_a_path_through_it() {
+        // Writer threads running (past INLINE_BYTES), the queue full, then a
+        // symlink to an outside directory, a small file at the same path
+        // (only queued), and a large file below that path.
+        let outside = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(Vec::new());
+        let filler = vec![b'.'; 1 << 20];
+        for i in 0..(super::INLINE_BYTES as usize / filler.len() + 1 + super::QUEUED_FILES) {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(filler.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, format!("a/1/fill{i}"), &filler[..])
+                .unwrap();
+        }
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Symlink);
+        link.set_size(0);
+        link.set_cksum();
+        builder
+            .append_link(&mut link, "a/1/x", outside.path())
+            .unwrap();
+        let mut small = tar::Header::new_gnu();
+        small.set_size(3);
+        small.set_mode(0o644);
+        small.set_cksum();
+        builder
+            .append_data(&mut small, "a/1/x", &b"bad"[..])
+            .unwrap();
+        let large = vec![b'!'; (1 << 20) + 1];
+        let mut header = tar::Header::new_gnu();
+        header.set_size(large.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "a/1/x/escaped", &large[..])
+            .unwrap();
+        let data = builder.into_inner().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        assert!(super::untar(&data[..], root.path(), &[], false).is_err());
+        assert!(!outside.path().join("escaped").exists());
+    }
+
+    #[test]
+    fn a_file_or_hard_link_over_the_archives_own_symlink_is_refused() {
         let outside = tempfile::tempdir().unwrap();
         let victim = outside.path().join("victim");
         std::fs::write(&victim, b"keep").unwrap();
-        let root = tempfile::tempdir().unwrap();
-        super::untar(
-            &archive_over_own_symlink(&victim, false)[..],
-            root.path(),
-            &[],
-            false,
-        )
-        .unwrap();
-        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
-        assert_eq!(std::fs::read(root.path().join("a/1/x")).unwrap(), b"bad");
-        let error = super::untar(
-            &archive_over_own_symlink(&victim, true)[..],
-            tempfile::tempdir().unwrap().path(),
-            &[],
-            false,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("hard-links"), "{error}");
+        for hard_link in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let error = super::untar(
+                &archive_over_own_symlink(&victim, hard_link)[..],
+                root.path(),
+                &[],
+                false,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("own symlink"), "{error}");
+            assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        }
     }
 }
