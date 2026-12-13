@@ -27,6 +27,7 @@ pub mod install;
 pub mod link;
 pub mod outdated;
 pub mod post_install;
+mod post_install_actions;
 pub mod query;
 pub mod receipt;
 pub mod relocate;

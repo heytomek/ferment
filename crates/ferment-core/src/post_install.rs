@@ -664,10 +664,20 @@ impl Runner<'_> {
                     }
                 }
             }
-            other => bail!(
-                "the post-install step `{other}` is not supported by ferment yet. Run `brew postinstall {}` to finish it with brew",
-                self.keg.name
-            ),
+            other => {
+                let ctx = crate::post_install_actions::ActionContext {
+                    config: self.config,
+                    keg: &self.keg.path,
+                    name: &self.keg.name,
+                    version: &self.version,
+                };
+                if !crate::post_install_actions::run(other, step, &ctx)? {
+                    bail!(
+                        "the post-install step `{other}` is not supported by ferment yet. Run `brew postinstall {}` to finish it with brew",
+                        self.keg.name
+                    );
+                }
+            }
         }
         Ok(())
     }
