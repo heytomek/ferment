@@ -183,7 +183,9 @@ fn search_formulae(index: &Index, paths: &Paths, query: &Query, raw: &str) -> Ve
             if aliases.contains(name) && listed.contains(target) {
                 return None;
             }
-            let installed = installed.contains(target);
+            // A rack from another tap under the same name does not install
+            // the core formula.
+            let installed = installed.contains(target) && installed::core_rack(paths, target).is_some();
             let suspect = suspects.as_ref().is_none_or(|suspects| suspects.contains(&id));
             if !installed && suspect && wrong_platform(index, id, macos) {
                 return None;

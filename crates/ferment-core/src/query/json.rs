@@ -423,7 +423,7 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
         urls.insert(
             "stable".into(),
             json!({
-                "url": args.first(),
+                "url": args.first().and_then(Value::as_str).map(|url| url.strip_prefix('\\').unwrap_or(url)),
                 "tag": spec(args, ":tag"),
                 "revision": spec(args, ":revision"),
                 "using": using(args),
@@ -432,7 +432,7 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
         );
     }
     if let Some(args) = head_args {
-        urls.insert("head".into(), json!({ "url": args.first(), "branch": spec(args, ":branch"), "using": using(args) }));
+        urls.insert("head".into(), json!({ "url": args.first().and_then(Value::as_str).map(|url| url.strip_prefix('\\').unwrap_or(url)), "branch": spec(args, ":branch"), "using": using(args) }));
     }
     object.insert("urls".into(), Value::Object(urls));
     // Inline (`DATA`) patches cannot be loaded from the API, so brew lists none.
@@ -567,7 +567,7 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
             .replace(cellar.as_ref(), "$HOMEBREW_CELLAR")
     });
     object.insert("caveats".into(), caveats.into());
-    let rack = Rack::read(paths, name);
+    let rack = super::installed::core_rack(paths, name);
     let installed = rack.as_ref().map(installed_kegs).unwrap_or_default();
     object.insert("installed".into(), installed.into());
     object.insert("linked_keg".into(), rack.as_ref().and_then(|rack| rack.linked.clone()).into());

@@ -151,7 +151,7 @@ mod human {
         }
         let mut installed: Vec<(FormulaId, Rack)> = related
             .into_iter()
-            .filter_map(|other| Rack::read(paths, index.formula_name(other)).map(|rack| (other, rack)))
+            .filter_map(|other| installed::core_rack(paths, index.formula_name(other)).map(|rack| (other, rack)))
             .collect();
         installed.sort_by(|(_, a), (_, b)| {
             let newest = |rack: &Rack| ferment_core::version::PkgVersion::parse(&rack.kegs.last().map(|keg| keg.version.clone()).unwrap_or_default());
@@ -242,7 +242,7 @@ mod human {
         let record: Value = serde_json::from_slice(&index.formula_json(id)?)?;
         let json = json::formula(&config, index, id)?;
         let get = |key: &str| json.get(key);
-        let rack = Rack::read(&paths, name);
+        let rack = installed::core_rack(&paths, name);
         let installed = rack.is_some();
         let outdated = rack.as_ref().is_some_and(|rack| !ferment_core::outdated::outdated_kegs(index, rack, id).is_empty());
         let stable = get("versions").and_then(|versions| versions.get("stable")).and_then(Value::as_str);

@@ -78,6 +78,13 @@ impl Rack {
     }
 }
 
+/// The rack of a homebrew/core formula: `None` when the rack is missing or
+/// was installed from another tap under the same name (brew's
+/// `installed_kegs(from_tap: true)` then sees no kegs for the core formula).
+pub fn core_rack(paths: &Paths, name: &str) -> Option<Rack> {
+    Rack::read(paths, name).filter(|rack| rack.tap().is_none())
+}
+
 /// Every installed formula, sorted by rack name.
 pub fn racks(paths: &Paths) -> Vec<Rack> {
     cellar::installed_formulae(paths).iter().filter_map(|name| Rack::read(paths, name)).collect()

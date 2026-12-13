@@ -45,7 +45,7 @@ impl<'a> World<'a> {
 
     fn installed(&self, dependent: &Dependent) -> bool {
         match dependent {
-            Dependent::Formula(id) => installed::rack_installed(self.paths, self.index.formula_name(*id)),
+            Dependent::Formula(id) => installed::core_rack(self.paths, self.index.formula_name(*id)).is_some(),
             Dependent::Cask(id) => installed::InstalledCask::read(self.paths, self.index.cask_token(*id)).is_some(),
             Dependent::Installed(..) => true,
         }
@@ -108,8 +108,12 @@ impl<'a> World<'a> {
     /// `runtime_dependencies`).
     fn runtime(&self, dependent: &Dependent, memo: &mut Recursive<'_>) -> Vec<Dep> {
         let rack_name = self.name(dependent);
-        if !matches!(dependent, Dependent::Cask(_))
-            && let Some(rack) = Rack::read(self.paths, &rack_name)
+        let rack = match dependent {
+            Dependent::Formula(_) => installed::core_rack(self.paths, &rack_name),
+            Dependent::Installed(..) => Rack::read(self.paths, &rack_name),
+            Dependent::Cask(_) => None,
+        };
+        if let Some(rack) = rack
             && let Some(names) = rack.runtime_dependency_names()
         {
             return names

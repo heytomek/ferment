@@ -67,7 +67,7 @@ pub fn outdated(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         for name in &named {
             match names::resolve(index, &paths, name, only).map_err(anyhow::Error::msg)? {
                 Package::Formula(id) => {
-                    if let Some(rack) = Rack::read(&paths, index.formula_name(id)) {
+                    if let Some(rack) = installed::core_rack(&paths, index.formula_name(id)) {
                         racks.push((rack, id));
                     }
                 }
