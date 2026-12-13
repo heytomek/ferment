@@ -3,12 +3,19 @@
 //! suggestions at the end of `brew search` results.
 
 fn normalize(word: &str) -> Vec<char> {
-    word.to_lowercase().chars().filter(|ch| *ch != '@').collect()
+    word.to_lowercase()
+        .chars()
+        .filter(|ch| *ch != '@')
+        .collect()
 }
 
 fn jaro(a: &[char], b: &[char]) -> f64 {
     let (short, long) = if a.len() > b.len() { (b, a) } else { (a, b) };
-    let range = if long.len() > 3 { long.len() / 2 - 1 } else { 0 };
+    let range = if long.len() > 3 {
+        long.len() / 2 - 1
+    } else {
+        0
+    };
     let mut short_flags = vec![false; short.len()];
     let mut long_flags = vec![false; long.len()];
     let mut matches = 0.0;
@@ -50,7 +57,10 @@ fn jaro(a: &[char], b: &[char]) -> f64 {
     if matches == 0.0 {
         return 0.0;
     }
-    (matches / short.len() as f64 + matches / long.len() as f64 + (matches - transpositions) / matches) / 3.0
+    (matches / short.len() as f64
+        + matches / long.len() as f64
+        + (matches - transpositions) / matches)
+        / 3.0
 }
 
 /// Jaro-Winkler similarity with Ruby's prefix bonus (at most 4 characters,
@@ -115,7 +125,9 @@ pub fn correct<'a>(dictionary: impl IntoIterator<Item = &'a str>, input: &str) -
     }
     words
         .iter()
-        .filter(|(_, _, normalized)| levenshtein(normalized, &wanted) < wanted.len().min(normalized.len()))
+        .filter(|(_, _, normalized)| {
+            levenshtein(normalized, &wanted) < wanted.len().min(normalized.len())
+        })
         .map(|(_, word, _)| *word)
         .take(1)
         .collect()

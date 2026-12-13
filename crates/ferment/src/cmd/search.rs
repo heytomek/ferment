@@ -24,11 +24,15 @@ pub enum Query {
 impl Query {
     pub fn parse(text: &str) -> Result<Query> {
         if text.len() >= 2
-            && let Some(inner) = text.strip_prefix('/').and_then(|rest| rest.strip_suffix('/'))
+            && let Some(inner) = text
+                .strip_prefix('/')
+                .and_then(|rest| rest.strip_suffix('/'))
         {
             return match Regex::new(inner) {
                 Ok(regex) => Ok(Query::Regex(regex)),
-                Err(error) => bail!("{text} is not a valid regex: {error}. Fix the pattern between the slashes"),
+                Err(error) => bail!(
+                    "{text} is not a valid regex: {error}. Fix the pattern between the slashes"
+                ),
             };
         }
         Ok(Query::Text(simplify(text)))
@@ -43,7 +47,10 @@ impl Query {
                     let mut len = 0;
                     for byte in candidate.bytes() {
                         let byte = byte.to_ascii_lowercase();
-                        if (byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'@' || byte == b'+')
+                        if (byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || byte == b'@'
+                            || byte == b'+')
                             && len < buffer.len()
                         {
                             buffer[len] = byte;
@@ -62,7 +69,10 @@ impl Query {
 }
 
 fn memchr_contains(haystack: &[u8], needle: &[u8]) -> bool {
-    needle.is_empty() || haystack.windows(needle.len()).any(|window| window == needle)
+    needle.is_empty()
+        || haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 /// brew's `simplify_string`: lower case, only `[a-z0-9@+]` kept.
@@ -94,7 +104,9 @@ fn inspect(text: &str) -> String {
 /// Whether the record of a formula declares `depends_on :linux` (on macOS)
 /// or `depends_on :macos` (on Linux), so it cannot be installed here.
 fn wrong_platform(index: &Index, id: u32, macos: bool) -> bool {
-    let Ok(bytes) = index.formula_json(id) else { return false };
+    let Ok(bytes) = index.formula_json(id) else {
+        return false;
+    };
     let marker: &[u8] = if macos { b"\":linux\"" } else { b"\":macos\"" };
     if !memchr_contains(&bytes, marker) {
         return false;
@@ -115,7 +127,11 @@ fn wrong_platform(index: &Index, id: u32, macos: bool) -> bool {
 }
 
 fn decorate(name: &str, installed: bool, deprecated: bool, disabled: bool) -> String {
-    let base = if installed { term::pretty_installed(name) } else { name.to_owned() };
+    let base = if installed {
+        term::pretty_installed(name)
+    } else {
+        name.to_owned()
+    };
     format!("{base}{}", term::lifecycle_suffix(deprecated, disabled))
 }
 
@@ -125,7 +141,11 @@ fn search_formulae(index: &Index, paths: &Paths, query: &Query, raw: &str) -> Ve
     // `user/repo/name`: exactly that formula.
     if matches!(query, Query::Text(_)) && raw.matches('/').count() == 2 {
         let wanted = raw.to_lowercase();
-        return tap_items.iter().filter(|item| item.full_name() == wanted).map(|item| item.full_name()).collect();
+        return tap_items
+            .iter()
+            .filter(|item| item.full_name() == wanted)
+            .map(|item| item.full_name())
+            .collect();
     }
     let mut results: Vec<String> = Vec::new();
     let mut aliases: HashSet<String> = HashSet::new();
@@ -135,7 +155,12 @@ fn search_formulae(index: &Index, paths: &Paths, query: &Query, raw: &str) -> Ve
             results.push(name.to_owned());
         }
     }
-    results.extend(tap_items.iter().map(|item| item.full_name()).filter(|full| query.matches(full)));
+    results.extend(
+        tap_items
+            .iter()
+            .map(|item| item.full_name())
+            .filter(|full| query.matches(full)),
+    );
     for (alias, _) in index.formula_alias_pairs() {
         aliases.insert(alias.to_owned());
         if query.matches(alias) {
@@ -145,26 +170,35 @@ fn search_formulae(index: &Index, paths: &Paths, query: &Query, raw: &str) -> Ve
     results.sort_by(|a, b| {
         let (a_base, a_version) = a.split_once('@').unwrap_or((a, "0"));
         let (b_base, b_version) = b.split_once('@').unwrap_or((b, "0"));
-        a_base.cmp(b_base).then_with(|| Version::new(a_version).compare(&Version::new(b_version)))
+        a_base
+            .cmp(b_base)
+            .then_with(|| Version::new(a_version).compare(&Version::new(b_version)))
     });
     if let Query::Text(_) = query {
-        let mut dictionary: Vec<&str> = (0..index.formula_count()).map(|id| index.formula_name(id)).collect();
+        let mut dictionary: Vec<&str> = (0..index.formula_count())
+            .map(|id| index.formula_name(id))
+            .collect();
         dictionary.extend(tap_items.iter().map(|item| item.name.as_str()));
         dictionary.sort_unstable();
         dictionary.dedup();
         let full_names: Vec<String> = tap_items.iter().map(|item| item.full_name()).collect();
-        let words = dictionary.into_iter().chain(full_names.iter().map(String::as_str));
+        let words = dictionary
+            .into_iter()
+            .chain(full_names.iter().map(String::as_str));
         for suggestion in spell::correct(words, raw) {
-            let full = index
-                .resolve_formula(suggestion)
-                .map_or_else(|| suggestion.to_owned(), |id| index.formula_name(id).to_owned());
+            let full = index.resolve_formula(suggestion).map_or_else(
+                || suggestion.to_owned(),
+                |id| index.formula_name(id).to_owned(),
+            );
             if !results.contains(&full) {
                 results.push(full);
             }
         }
     }
     let listed: HashSet<String> = results.iter().cloned().collect();
-    let installed: HashSet<String> = ferment_core::cellar::installed_formulae(paths).into_iter().collect();
+    let installed: HashSet<String> = ferment_core::cellar::installed_formulae(paths)
+        .into_iter()
+        .collect();
     // With many hits, find the few records that name the other platform in
     // one sequential pass instead of reading every record.
     let marker: &[u8] = if macos { b"\":linux\"" } else { b"\":macos\"" };
@@ -185,8 +219,11 @@ fn search_formulae(index: &Index, paths: &Paths, query: &Query, raw: &str) -> Ve
             }
             // A rack from another tap under the same name does not install
             // the core formula.
-            let installed = installed.contains(target) && installed::core_rack(paths, target).is_some();
-            let suspect = suspects.as_ref().is_none_or(|suspects| suspects.contains(&id));
+            let installed =
+                installed.contains(target) && installed::core_rack(paths, target).is_some();
+            let suspect = suspects
+                .as_ref()
+                .is_none_or(|suspects| suspects.contains(&id));
             if !installed && suspect && wrong_platform(index, id, macos) {
                 return None;
             }
@@ -205,18 +242,33 @@ fn search_casks(index: &Index, paths: &Paths, query: &Query, raw: &str) -> Vec<S
     let tap_items = names::tap_items(paths, true);
     if matches!(query, Query::Text(_)) && raw.matches('/').count() == 2 {
         let wanted = raw.to_lowercase();
-        return tap_items.iter().filter(|item| item.full_name() == wanted).map(|item| item.full_name()).collect();
+        return tap_items
+            .iter()
+            .filter(|item| item.full_name() == wanted)
+            .map(|item| item.full_name())
+            .collect();
     }
     // Casks of untrusted taps fail to load in brew and are left out.
     let (trusted_taps, trusted_casks) = names::trust_store("trustedcasks");
     let tap_tokens: Vec<String> = tap_items
         .iter()
         .map(|item| item.full_name())
-        .filter(|full| trusted_casks.contains(full) || trusted_taps.iter().any(|tap| full.starts_with(&format!("{tap}/"))))
+        .filter(|full| {
+            trusted_casks.contains(full)
+                || trusted_taps
+                    .iter()
+                    .any(|tap| full.starts_with(&format!("{tap}/")))
+        })
         .collect();
-    let mut tokens: Vec<&str> = (0..index.cask_count()).map(|id| index.cask_token(id)).collect();
+    let mut tokens: Vec<&str> = (0..index.cask_count())
+        .map(|id| index.cask_token(id))
+        .collect();
     tokens.extend(tap_tokens.iter().map(String::as_str));
-    let mut results: Vec<&str> = tokens.iter().copied().filter(|token| query.matches(token)).collect();
+    let mut results: Vec<&str> = tokens
+        .iter()
+        .copied()
+        .filter(|token| query.matches(token))
+        .collect();
     if let Query::Text(_) = query {
         for suggestion in spell::correct(tokens.iter().copied(), raw) {
             if !results.contains(&suggestion) {
@@ -226,7 +278,10 @@ fn search_casks(index: &Index, paths: &Paths, query: &Query, raw: &str) -> Vec<S
     }
     results.sort_unstable();
     results.dedup();
-    let installed_casks: HashSet<String> = installed::casks(paths).into_iter().map(|cask| cask.token).collect();
+    let installed_casks: HashSet<String> = installed::casks(paths)
+        .into_iter()
+        .map(|cask| cask.token)
+        .collect();
     results
         .into_iter()
         .map(|token| match index.cask_id(token) {
@@ -239,7 +294,12 @@ fn search_casks(index: &Index, paths: &Paths, query: &Query, raw: &str) -> Vec<S
                     flags & ferment_core::index::cask_flags::DISABLED != 0,
                 )
             }
-            None => decorate(token, installed_casks.contains(installed::short_name(token)), false, false),
+            None => decorate(
+                token,
+                installed_casks.contains(installed::short_name(token)),
+                false,
+                false,
+            ),
         })
         .collect()
 }
@@ -254,7 +314,13 @@ pub enum Field {
 
 /// brew's `Search.search_descriptions`: `==> Formulae` with `name: desc`
 /// lines, a blank line, then `==> Casks` with `token: (Names) desc` lines.
-pub fn search_descriptions(ctx: &mut Ctx, query: &Query, field: Field, only: Only, show_missing: bool) -> Result<()> {
+pub fn search_descriptions(
+    ctx: &mut Ctx,
+    query: &Query,
+    field: Field,
+    only: Only,
+    show_missing: bool,
+) -> Result<()> {
     let paths = ctx.config.paths.clone();
     let index = ctx.index()?;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -270,7 +336,11 @@ pub fn search_descriptions(ctx: &mut Ctx, query: &Query, field: Field, only: Onl
             let name = index.formula_name(id);
             let desc = index.formula_desc(id);
             if hit(name, desc) {
-                let shown = if tty && installed::rack_installed(&paths, name) { term::pretty_installed(name) } else { name.to_owned() };
+                let shown = if tty && installed::rack_installed(&paths, name) {
+                    term::pretty_installed(name)
+                } else {
+                    name.to_owned()
+                };
                 writeln!(out, "{shown}: {desc}")?;
             }
         }
@@ -291,17 +361,36 @@ pub fn search_descriptions(ctx: &mut Ctx, query: &Query, field: Field, only: Onl
             _ => hit(token, desc) || query.matches(index.cask_name(id)),
         };
         // Display names beyond the first are only in the record.
-        let record = if quick || field != Field::Description { index.cask_record(id).ok() } else { None };
-        let all_names = record.as_ref().map_or_else(|| index.cask_name(id).to_owned(), |record| record.names.join(", "));
-        let matched = quick || (field != Field::Description && record.as_ref().is_some_and(|r| r.names.iter().any(|n| query.matches(n))));
+        let record = if quick || field != Field::Description {
+            index.cask_record(id).ok()
+        } else {
+            None
+        };
+        let all_names = record.as_ref().map_or_else(
+            || index.cask_name(id).to_owned(),
+            |record| record.names.join(", "),
+        );
+        let matched = quick
+            || (field != Field::Description
+                && record
+                    .as_ref()
+                    .is_some_and(|r| r.names.iter().any(|n| query.matches(n))));
         if !matched {
             continue;
         }
         if desc.is_empty() && !show_missing {
             continue;
         }
-        let desc = if desc.is_empty() { "[no description]" } else { desc };
-        let shown = if tty && installed::InstalledCask::read(&paths, token).is_some() { term::pretty_installed(token) } else { token.to_owned() };
+        let desc = if desc.is_empty() {
+            "[no description]"
+        } else {
+            desc
+        };
+        let shown = if tty && installed::InstalledCask::read(&paths, token).is_some() {
+            term::pretty_installed(token)
+        } else {
+            token.to_owned()
+        };
         if all_names.is_empty() {
             writeln!(out, "{shown}: {desc}")?;
         } else {
@@ -314,19 +403,35 @@ pub fn search_descriptions(ctx: &mut Ctx, query: &Query, field: Field, only: Onl
 
 pub fn search(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let desc = args.flag(&["--desc"]);
-    let only = Only::from_flags(args.flag(&["--formula", "--formulae"]), args.flag(&["--cask", "--casks"]))
-        .map_err(anyhow::Error::msg)?;
+    let only = Only::from_flags(
+        args.flag(&["--formula", "--formulae"]),
+        args.flag(&["--cask", "--casks"]),
+    )
+    .map_err(anyhow::Error::msg)?;
     for remote in [
-        "--pull-request", "--open", "--closed", "--repology", "--macports", "--fink", "--opensuse", "--fedora",
-        "--archlinux", "--debian", "--ubuntu",
+        "--pull-request",
+        "--open",
+        "--closed",
+        "--repology",
+        "--macports",
+        "--fink",
+        "--opensuse",
+        "--fedora",
+        "--archlinux",
+        "--debian",
+        "--ubuntu",
     ] {
         if args.flag(&[remote]) {
-            bail!("`fm search {remote}` searches a website and is not supported. Run `brew search {remote}` instead");
+            bail!(
+                "`fm search {remote}` searches a website and is not supported. Run `brew search {remote}` instead"
+            );
         }
     }
     let named = args.named()?;
     if named.is_empty() {
-        bail!("Invalid usage: This command requires at least 1 text or regex argument. Run `fm search TEXT` or `fm search /REGEX/`");
+        bail!(
+            "Invalid usage: This command requires at least 1 text or regex argument. Run `fm search TEXT` or `fm search /REGEX/`"
+        );
     }
     let raw = named.join(" ");
     let query = Query::parse(&raw)?;
@@ -336,8 +441,16 @@ pub fn search(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
     let paths = ctx.config.paths.clone();
     let index = ctx.index()?;
-    let formulae = if only.formulae() { search_formulae(index, &paths, &query, &raw) } else { Vec::new() };
-    let casks = if only.casks() { search_casks(index, &paths, &query, &raw) } else { Vec::new() };
+    let formulae = if only.formulae() {
+        search_formulae(index, &paths, &query, &raw)
+    } else {
+        Vec::new()
+    };
+    let casks = if only.casks() {
+        search_casks(index, &paths, &query, &raw)
+    } else {
+        Vec::new()
+    };
     let tty = term::stdout_is_tty() && !ctx.quiet;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     for (title, items) in [("Formulae", &formulae), ("Casks", &casks)] {
@@ -357,15 +470,24 @@ pub fn search(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
     }
     if ctx.verbose {
-        writeln!(out, "Use `fm desc` to list packages with a short description.")?;
+        writeln!(
+            out,
+            "Use `fm desc` to list packages with a short description."
+        )?;
     }
     out.flush()?;
     drop(out);
     if term::stdout_is_tty()
         && !raw.starts_with('/')
-        && ['\\', '|', '(', ')', '[', ']', '{', '}', '^', '$', '*', '+', '?'].iter().any(|ch| raw.contains(*ch))
+        && [
+            '\\', '|', '(', ')', '[', ']', '{', '}', '^', '$', '*', '+', '?',
+        ]
+        .iter()
+        .any(|ch| raw.contains(*ch))
     {
-        ferment_core::ui::warn("Did you mean to perform a regular expression search?\nSurround your query with /slashes/ to search locally by regex.");
+        ferment_core::ui::warn(
+            "Did you mean to perform a regular expression search?\nSurround your query with /slashes/ to search locally by regex.",
+        );
     }
     if formulae.is_empty() && casks.is_empty() {
         bail!("No formulae or casks found for {}.", inspect(&raw));

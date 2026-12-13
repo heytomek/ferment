@@ -43,10 +43,20 @@ pub fn decode(value: &Value, placeholders: &Placeholders) -> Value {
             Some(symbol) => symbol.to_owned(),
             None => placeholders.expand(text),
         }),
-        Value::Array(items) => Value::Array(items.iter().map(|item| decode(item, placeholders)).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| decode(item, placeholders))
+                .collect(),
+        ),
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(key, value)| (key.strip_prefix(':').unwrap_or(key).to_owned(), decode(value, placeholders)))
+                .map(|(key, value)| {
+                    (
+                        key.strip_prefix(':').unwrap_or(key).to_owned(),
+                        decode(value, placeholders),
+                    )
+                })
                 .collect(),
         ),
         other => other.clone(),
@@ -104,12 +114,46 @@ pub fn moved_kind(key: &str) -> Option<(Option<&'static str>, &'static str)> {
 
 /// Every stanza key brew's loader accepts as an artifact.
 const KNOWN: &[&str] = &[
-    "app", "suite", "artifact", "app_image", "colorpicker", "prefpane", "qlplugin", "mdimporter", "dictionary", "font",
-    "service", "input_method", "internet_plugin", "keyboard_layout", "audio_unit_plugin", "vst_plugin", "vst3_plugin",
-    "screen_saver", "binary", "command_wrapper", "manpage", "bash_completion", "zsh_completion", "fish_completion",
-    "pwsh_completion", "generate_completions_from_executable", "pkg", "installer", "generated_script", "stage_only",
-    "uninstall", "zap", "preflight_steps", "postflight_steps", "uninstall_preflight_steps", "uninstall_postflight_steps",
-    "preflight", "postflight", "uninstall_preflight", "uninstall_postflight",
+    "app",
+    "suite",
+    "artifact",
+    "app_image",
+    "colorpicker",
+    "prefpane",
+    "qlplugin",
+    "mdimporter",
+    "dictionary",
+    "font",
+    "service",
+    "input_method",
+    "internet_plugin",
+    "keyboard_layout",
+    "audio_unit_plugin",
+    "vst_plugin",
+    "vst3_plugin",
+    "screen_saver",
+    "binary",
+    "command_wrapper",
+    "manpage",
+    "bash_completion",
+    "zsh_completion",
+    "fish_completion",
+    "pwsh_completion",
+    "generate_completions_from_executable",
+    "pkg",
+    "installer",
+    "generated_script",
+    "stage_only",
+    "uninstall",
+    "zap",
+    "preflight_steps",
+    "postflight_steps",
+    "uninstall_preflight_steps",
+    "uninstall_postflight_steps",
+    "preflight",
+    "postflight",
+    "uninstall_preflight",
+    "uninstall_postflight",
 ];
 
 /// One artifact stanza, decoded. `args` are the positional arguments and
@@ -158,7 +202,11 @@ impl Artifact {
             }
             _ => Map::new(),
         };
-        Some(Artifact { key: key.clone(), args, kwargs })
+        Some(Artifact {
+            key: key.clone(),
+            args,
+            kwargs,
+        })
     }
 
     /// The receipt form: `{"key": [args..., kwargs]}`. Generated completions
@@ -200,14 +248,23 @@ impl Artifact {
     /// Whether this artifact has an uninstall phase (and so belongs in the
     /// receipt's `uninstall_artifacts`).
     pub fn has_uninstall_phase(&self) -> bool {
-        !matches!(self.key.as_str(), "pkg" | "installer" | "generated_script" | "stage_only")
+        !matches!(
+            self.key.as_str(),
+            "pkg" | "installer" | "generated_script" | "stage_only"
+        )
     }
 
     /// Whether installing this artifact needs `sudo`.
     pub fn requires_sudo(&self) -> bool {
         match self.key.as_str() {
             "pkg" | "keyboard_layout" => true,
-            "installer" => self.kwargs.get("script").and_then(|script| script.get("sudo")).and_then(Value::as_bool) == Some(true),
+            "installer" => {
+                self.kwargs
+                    .get("script")
+                    .and_then(|script| script.get("sudo"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            }
             key if key.ends_with("_steps") => self.steps().iter().any(|step| {
                 step.get("type").and_then(Value::as_str) == Some("delete_keychain_certificate")
                     || step.get("sudo").and_then(Value::as_bool) == Some(true)
@@ -218,13 +275,21 @@ impl Artifact {
 
     /// The steps of a `*_steps` stanza.
     pub fn steps(&self) -> &[Value] {
-        self.kwargs.get("steps").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
+        self.kwargs
+            .get("steps")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 }
 
 /// Decode and stable-sort the artifacts of a record by rank.
 pub fn artifacts(record: &CaskRecord, placeholders: &Placeholders) -> Vec<Artifact> {
-    let mut list: Vec<Artifact> = record.raw_artifacts.iter().filter_map(|tuple| Artifact::from_api(tuple, placeholders)).collect();
+    let mut list: Vec<Artifact> = record
+        .raw_artifacts
+        .iter()
+        .filter_map(|tuple| Artifact::from_api(tuple, placeholders))
+        .collect();
     list.sort_by_key(Artifact::rank);
     list
 }
@@ -238,13 +303,19 @@ struct Locale<'a> {
 }
 
 fn parse_locale(text: &str) -> Option<Locale<'_>> {
-    let mut locale = Locale { language: None, script: None, region: None };
+    let mut locale = Locale {
+        language: None,
+        script: None,
+        region: None,
+    };
     for (index, part) in text.split(['-', '_']).enumerate() {
         let letters = part.chars().all(|ch| ch.is_ascii_alphabetic());
         match part.len() {
             2 | 3 if index == 0 && letters => locale.language = Some(part),
             4 if letters && locale.script.is_none() => locale.script = Some(part),
-            2 | 3 if index > 0 && (letters || part.chars().all(|ch| ch.is_ascii_digit())) => locale.region = Some(part),
+            2 | 3 if index > 0 && (letters || part.chars().all(|ch| ch.is_ascii_digit())) => {
+                locale.region = Some(part)
+            }
             _ => return None,
         }
     }
@@ -253,8 +324,12 @@ fn parse_locale(text: &str) -> Option<Locale<'_>> {
 
 /// brew's `Locale#include?`: every field the candidate names must match.
 fn locale_includes(locale: &Locale<'_>, candidate: &Locale<'_>) -> bool {
-    let same = |a: Option<&str>, b: Option<&str>| b.is_none() || a.zip(b).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
-    same(locale.language, candidate.language) && same(locale.script, candidate.script) && same(locale.region, candidate.region)
+    let same = |a: Option<&str>, b: Option<&str>| {
+        b.is_none() || a.zip(b).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    };
+    same(locale.language, candidate.language)
+        && same(locale.script, candidate.script)
+        && same(locale.region, candidate.region)
 }
 
 /// Pick the language variation for `languages` (in preference order), else
@@ -272,31 +347,54 @@ pub fn select_language(record: &CaskRecord, languages: &[String]) -> Option<usiz
         })
         .collect();
     for language in languages {
-        let Some(wanted) = parse_locale(language) else { continue };
-        let exact = groups.iter().position(|group| group.iter().any(|item| parse_locale(item).is_some_and(|l| l == wanted)));
+        let Some(wanted) = parse_locale(language) else {
+            continue;
+        };
+        let exact = groups.iter().position(|group| {
+            group
+                .iter()
+                .any(|item| parse_locale(item).is_some_and(|l| l == wanted))
+        });
         let found = exact.or_else(|| {
-            groups.iter().position(|group| group.iter().any(|item| parse_locale(item).is_some_and(|l| locale_includes(&wanted, &l))))
+            groups.iter().position(|group| {
+                group
+                    .iter()
+                    .any(|item| parse_locale(item).is_some_and(|l| locale_includes(&wanted, &l)))
+            })
         });
         if found.is_some() {
             return found;
         }
     }
-    record.language_variations.iter().position(|variation| variation.get(":default").and_then(Value::as_bool) == Some(true))
+    record
+        .language_variations
+        .iter()
+        .position(|variation| variation.get(":default").and_then(Value::as_bool) == Some(true))
 }
 
 /// Parse a cask record from its API JSON, applying the chosen language
 /// variation's overrides. Returns the record and the language value.
-pub fn load(json: &[u8], token: &str, languages: impl FnOnce() -> Vec<String>) -> Result<(CaskRecord, Option<String>)> {
-    let mut map: Map<String, Value> =
-        serde_json::from_slice(json).with_context(|| format!("parse the API record of cask {token}"))?;
-    let has_variations = map.get("language_variations").and_then(Value::as_array).is_some_and(|list| !list.is_empty());
+pub fn load(
+    json: &[u8],
+    token: &str,
+    languages: impl FnOnce() -> Vec<String>,
+) -> Result<(CaskRecord, Option<String>)> {
+    let mut map: Map<String, Value> = serde_json::from_slice(json)
+        .with_context(|| format!("parse the API record of cask {token}"))?;
+    let has_variations = map
+        .get("language_variations")
+        .and_then(Value::as_array)
+        .is_some_and(|list| !list.is_empty());
     let mut language = None;
     if has_variations {
         let probe: CaskRecord = serde_json::from_value(Value::Object(map.clone()))
             .with_context(|| format!("parse the API record of cask {token}"))?;
         if let Some(index) = select_language(&probe, &languages()) {
             let variation = &probe.language_variations[index];
-            language = variation.get(":value").and_then(Value::as_str).map(str::to_owned);
+            language = variation
+                .get(":value")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             if let Some(overrides) = variation.get(":overrides").and_then(Value::as_object) {
                 for (key, value) in overrides {
                     map.insert(key.clone(), value.clone());
@@ -304,30 +402,48 @@ pub fn load(json: &[u8], token: &str, languages: impl FnOnce() -> Vec<String>) -
             }
         }
     }
-    let record = serde_json::from_value(Value::Object(map)).with_context(|| format!("parse the API record of cask {token}"))?;
+    let record = serde_json::from_value(Value::Object(map))
+        .with_context(|| format!("parse the API record of cask {token}"))?;
     Ok((record, language))
 }
 
 /// The user's preferred languages from `defaults read -g AppleLanguages`.
 /// Only casks with language variations need this, so it runs on demand.
 pub fn system_languages() -> Vec<String> {
-    let Ok(output) = std::process::Command::new("/usr/bin/defaults").args(["read", "-g", "AppleLanguages"]).output() else {
+    let Ok(output) = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleLanguages"])
+        .output()
+    else {
         return Vec::new();
     };
     String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| line.trim().trim_end_matches(',').trim_matches('"').to_owned())
+        .map(|line| {
+            line.trim()
+                .trim_end_matches(',')
+                .trim_matches('"')
+                .to_owned()
+        })
         .filter(|line| !line.is_empty() && line != "(" && line != ")")
         .collect()
 }
 
 /// `depends_on` macOS rules. Returns an error text when the running macOS
 /// does not satisfy them.
-pub fn check_macos(token: &str, depends_on: Option<&Value>, macos_major: Option<u32>) -> Result<()> {
-    let Some(depends_on) = depends_on else { return Ok(()) };
+pub fn check_macos(
+    token: &str,
+    depends_on: Option<&Value>,
+    macos_major: Option<u32>,
+) -> Result<()> {
+    let Some(depends_on) = depends_on else {
+        return Ok(());
+    };
     let codename_version = |symbol: &str| -> Option<u32> {
         let name = symbol.trim_start_matches(':');
-        crate::config::MACOS_CODENAMES.iter().find(|(_, codename)| *codename == name).map(|(version, _)| *version)
+        crate::config::MACOS_CODENAMES
+            .iter()
+            .find(|(_, codename)| *codename == name)
+            .map(|(version, _)| *version)
     };
     let pretty = |symbol: &str| -> String {
         symbol
@@ -335,7 +451,10 @@ pub fn check_macos(token: &str, depends_on: Option<&Value>, macos_major: Option<
             .split('_')
             .map(|word| {
                 let mut chars = word.chars();
-                chars.next().map(|first| first.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
+                chars
+                    .next()
+                    .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
+                    .unwrap_or_default()
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -343,20 +462,31 @@ pub fn check_macos(token: &str, depends_on: Option<&Value>, macos_major: Option<
     if depends_on.get(":linux").is_some() && depends_on.get(":macos").is_none() {
         bail!("{token}: This cask requires Linux.");
     }
-    let Some(current) = macos_major else { return Ok(()) };
+    let Some(current) = macos_major else {
+        return Ok(());
+    };
     match depends_on.get(":macos") {
         Some(Value::String(symbol)) if symbol != ":any" => {
             if let Some(minimum) = codename_version(symbol)
                 && current < minimum
             {
-                bail!("{token}: This cask does not run on macOS versions older than {}.", pretty(symbol));
+                bail!(
+                    "{token}: This cask does not run on macOS versions older than {}.",
+                    pretty(symbol)
+                );
             }
         }
         Some(Value::Array(list)) => {
             let symbols: Vec<&str> = list.iter().filter_map(Value::as_str).collect();
-            if !symbols.iter().any(|symbol| codename_version(symbol) == Some(current)) {
+            if !symbols
+                .iter()
+                .any(|symbol| codename_version(symbol) == Some(current))
+            {
                 let names: Vec<String> = symbols.iter().map(|symbol| pretty(symbol)).collect();
-                bail!("{token}: This cask does not run on macOS versions other than {}.", sentence(&names));
+                bail!(
+                    "{token}: This cask does not run on macOS versions other than {}.",
+                    sentence(&names)
+                );
             }
         }
         _ => {}
@@ -365,14 +495,23 @@ pub fn check_macos(token: &str, depends_on: Option<&Value>, macos_major: Option<
         && let Some(maximum) = codename_version(symbol)
         && current > maximum
     {
-        bail!("{token}: This cask does not run on macOS versions newer than {}.", pretty(symbol));
+        bail!(
+            "{token}: This cask does not run on macOS versions newer than {}.",
+            pretty(symbol)
+        );
     }
     Ok(())
 }
 
 /// `depends_on arch:` check.
-pub fn check_arch(token: &str, depends_on: Option<&Value>, arch: crate::config::Arch) -> Result<()> {
-    let Some(wanted) = depends_on.and_then(|value| value.get(":arch")) else { return Ok(()) };
+pub fn check_arch(
+    token: &str,
+    depends_on: Option<&Value>,
+    arch: crate::config::Arch,
+) -> Result<()> {
+    let Some(wanted) = depends_on.and_then(|value| value.get(":arch")) else {
+        return Ok(());
+    };
     let wanted: Vec<&str> = match wanted {
         Value::String(one) => vec![one.as_str()],
         Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
@@ -382,9 +521,23 @@ pub fn check_arch(token: &str, depends_on: Option<&Value>, arch: crate::config::
         crate::config::Arch::Arm64 => ":arm",
         crate::config::Arch::X86_64 => ":intel",
     };
-    let normalised: Vec<&str> = wanted.iter().map(|item| if *item == ":arm64" { ":arm" } else if *item == ":x86_64" { ":intel" } else { item }).collect();
+    let normalised: Vec<&str> = wanted
+        .iter()
+        .map(|item| {
+            if *item == ":arm64" {
+                ":arm"
+            } else if *item == ":x86_64" {
+                ":intel"
+            } else {
+                item
+            }
+        })
+        .collect();
     if !normalised.contains(&current) {
-        let list: Vec<String> = normalised.iter().map(|item| format!("{{type: {item}, bits: 64}}")).collect();
+        let list: Vec<String> = normalised
+            .iter()
+            .map(|item| format!("{{type: {item}, bits: 64}}"))
+            .collect();
         bail!(
             "{token}: This cask depends on hardware architecture being one of [{}], but you are running {{type: {current}, bits: 64}}.",
             list.join(", ")
@@ -417,7 +570,12 @@ mod tests {
     use serde_json::json;
 
     fn placeholders() -> Placeholders {
-        Placeholders { appdir: "/A".into(), prefix: "/P".into(), cellar: "/P/Cellar".into(), home: "/H".into() }
+        Placeholders {
+            appdir: "/A".into(),
+            prefix: "/P".into(),
+            cellar: "/P/Cellar".into(),
+            home: "/H".into(),
+        }
     }
 
     #[test]
@@ -425,12 +583,42 @@ mod tests {
         let p = placeholders();
         let cases = [
             (json!([":zap"]), "zap", json!([]), json!({})),
-            (json!([":app", ["Firefox.app"]]), "app", json!(["Firefox.app"]), json!({})),
-            (json!([":uninstall", {":quit": "org.mozilla.firefox"}]), "uninstall", json!([]), json!({"quit": "org.mozilla.firefox"})),
-            (json!([":postflight", ":empty_block"]), "postflight", json!([]), json!({})),
-            (json!([":binary", ["op"], {":target": "/$HOME/bin/op"}]), "binary", json!(["op"]), json!({"target": "/H/bin/op"})),
-            (json!([":binary", ["$APPDIR/X.app/x"], ":empty_block"]), "binary", json!(["/A/X.app/x"]), json!({})),
-            (json!([":uninstall", {":delete": "$HOMEBREW_PREFIX/x"}, ":empty_block"]), "uninstall", json!([]), json!({"delete": "/P/x"})),
+            (
+                json!([":app", ["Firefox.app"]]),
+                "app",
+                json!(["Firefox.app"]),
+                json!({}),
+            ),
+            (
+                json!([":uninstall", {":quit": "org.mozilla.firefox"}]),
+                "uninstall",
+                json!([]),
+                json!({"quit": "org.mozilla.firefox"}),
+            ),
+            (
+                json!([":postflight", ":empty_block"]),
+                "postflight",
+                json!([]),
+                json!({}),
+            ),
+            (
+                json!([":binary", ["op"], {":target": "/$HOME/bin/op"}]),
+                "binary",
+                json!(["op"]),
+                json!({"target": "/H/bin/op"}),
+            ),
+            (
+                json!([":binary", ["$APPDIR/X.app/x"], ":empty_block"]),
+                "binary",
+                json!(["/A/X.app/x"]),
+                json!({}),
+            ),
+            (
+                json!([":uninstall", {":delete": "$HOMEBREW_PREFIX/x"}, ":empty_block"]),
+                "uninstall",
+                json!([]),
+                json!({"delete": "/P/x"}),
+            ),
             (
                 json!([":generate_completions_from_executable", ["op", "completion"], {":shells": [":bash"]}, ":empty_block"]),
                 "generate_completions_from_executable",
@@ -444,10 +632,14 @@ mod tests {
             assert_eq!(Value::Array(artifact.args.clone()), args);
             assert_eq!(Value::Object(artifact.kwargs.clone()), kwargs);
             // The receipt form round-trips.
-            assert_eq!(Artifact::from_receipt(&artifact.to_receipt()).unwrap().key, key);
+            assert_eq!(
+                Artifact::from_receipt(&artifact.to_receipt()).unwrap().key,
+                key
+            );
         }
         // An escaped string that starts with `:` keeps its colon.
-        let artifact = Artifact::from_api(&json!([":artifact", ["\\:odd"], {":target": "~/x"}]), &p).unwrap();
+        let artifact =
+            Artifact::from_api(&json!([":artifact", ["\\:odd"], {":target": "~/x"}]), &p).unwrap();
         assert_eq!(artifact.args, [json!(":odd")]);
         assert!(Artifact::from_api(&json!([":unknown_stanza", ["x"]]), &p).is_none());
     }
@@ -463,7 +655,10 @@ mod tests {
             json!({"generate_completions_from_executable": ["op", "completion", {"base_name": null, "shell_parameter_format": null, "shells": ["bash", "zsh", "fish"]}]})
         );
         let zap = Artifact::from_api(&json!([":zap", {":trash": "~/.config/op"}]), &p).unwrap();
-        assert_eq!(zap.to_receipt(), json!({"zap": [{"trash": "~/.config/op"}]}));
+        assert_eq!(
+            zap.to_receipt(),
+            json!({"zap": [{"trash": "~/.config/op"}]})
+        );
         let back = Artifact::from_receipt(&json!({"binary": ["op", {"target": "x"}]})).unwrap();
         assert_eq!(back.target(), Some("x"));
     }
@@ -487,11 +682,28 @@ mod tests {
         };
         let order: Vec<String> = artifacts(&record, &placeholders())
             .into_iter()
-            .map(|a| format!("{}{}", a.key, a.args.first().and_then(Value::as_str).unwrap_or("")))
+            .map(|a| {
+                format!(
+                    "{}{}",
+                    a.key,
+                    a.args.first().and_then(Value::as_str).unwrap_or("")
+                )
+            })
             .collect();
         assert_eq!(
             order,
-            ["preflight_steps", "uninstall", "pkgx.pkg", "appA.app", "fontf.ttf", "binaryb1", "binaryb2", "manpagex.1", "postflight_steps", "zap"]
+            [
+                "preflight_steps",
+                "uninstall",
+                "pkgx.pkg",
+                "appA.app",
+                "fontf.ttf",
+                "binaryb1",
+                "binaryb2",
+                "manpagex.1",
+                "postflight_steps",
+                "zap"
+            ]
         );
     }
 
@@ -500,7 +712,10 @@ mod tests {
         let p = placeholders();
         assert_eq!(p.expand("$APPDIR/Docker.app"), "/A/Docker.app");
         assert_eq!(p.expand("/$HOME/Library/x"), "/H/Library/x");
-        assert_eq!(p.expand("$HOMEBREW_PREFIX/Caskroom/x/1.0/y"), "/P/Caskroom/x/1.0/y");
+        assert_eq!(
+            p.expand("$HOMEBREW_PREFIX/Caskroom/x/1.0/y"),
+            "/P/Caskroom/x/1.0/y"
+        );
         assert_eq!(p.expand("~/kept"), "~/kept");
     }
 
@@ -516,7 +731,10 @@ mod tests {
         };
         assert_eq!(select_language(&record, &["en-GB".into()]), Some(0));
         assert_eq!(select_language(&record, &["en-CA".into()]), Some(1));
-        assert_eq!(select_language(&record, &["fr".into(), "de-AT".into()]), Some(2));
+        assert_eq!(
+            select_language(&record, &["fr".into(), "de-AT".into()]),
+            Some(2)
+        );
         assert_eq!(select_language(&record, &["fr".into()]), Some(1));
         let json = serde_json::to_vec(&json!({
             "version": "1", "sha256": "default", "url_args": ["u"],
@@ -530,12 +748,45 @@ mod tests {
 
     #[test]
     fn macos_and_arch_requirements() {
-        assert!(check_macos("x", Some(&json!({":macos": ":sonoma"})), Some(13)).unwrap_err().to_string().contains("older than Sonoma"));
+        assert!(
+            check_macos("x", Some(&json!({":macos": ":sonoma"})), Some(13))
+                .unwrap_err()
+                .to_string()
+                .contains("older than Sonoma")
+        );
         assert!(check_macos("x", Some(&json!({":macos": ":sonoma"})), Some(27)).is_ok());
-        assert!(check_macos("x", Some(&json!({":maximum_macos": ":ventura"})), Some(14)).unwrap_err().to_string().contains("newer than Ventura"));
-        let error = check_macos("x", Some(&json!({":macos": [":big_sur", ":monterey"]})), Some(27)).unwrap_err();
-        assert!(error.to_string().contains("other than Big Sur and Monterey"));
-        assert!(check_arch("x", Some(&json!({":arch": ":intel"})), crate::config::Arch::Arm64).is_err());
-        assert!(check_arch("x", Some(&json!({":arch": ":arm64"})), crate::config::Arch::Arm64).is_ok());
+        assert!(
+            check_macos("x", Some(&json!({":maximum_macos": ":ventura"})), Some(14))
+                .unwrap_err()
+                .to_string()
+                .contains("newer than Ventura")
+        );
+        let error = check_macos(
+            "x",
+            Some(&json!({":macos": [":big_sur", ":monterey"]})),
+            Some(27),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("other than Big Sur and Monterey")
+        );
+        assert!(
+            check_arch(
+                "x",
+                Some(&json!({":arch": ":intel"})),
+                crate::config::Arch::Arm64
+            )
+            .is_err()
+        );
+        assert!(
+            check_arch(
+                "x",
+                Some(&json!({":arch": ":arm64"})),
+                crate::config::Arch::Arm64
+            )
+            .is_ok()
+        );
     }
 }

@@ -44,9 +44,9 @@ fn formula_rack_name(ctx: &mut Ctx, name: &str) -> Result<String> {
             return Ok(index.formula_name(id).to_owned());
         }
     }
-    let tap_file = names::tap_items(&paths, false)
-        .into_iter()
-        .any(|item| item.name == short && (!name.contains('/') || item.full_name() == name.to_lowercase()));
+    let tap_file = names::tap_items(&paths, false).into_iter().any(|item| {
+        item.name == short && (!name.contains('/') || item.full_name() == name.to_lowercase())
+    });
     if tap_file || paths.cellar.join(&short).is_dir() {
         return Ok(short);
     }
@@ -64,7 +64,9 @@ pub fn prefix(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         );
     }
     if installed && named.is_empty() {
-        bail!("Invalid usage: `--installed` requires a formula argument. Run `fm --prefix --installed FORMULA`");
+        bail!(
+            "Invalid usage: `--installed` requires a formula argument. Run `fm --prefix --installed FORMULA`"
+        );
     }
     let mut out = std::io::stdout().lock();
     if named.is_empty() {
@@ -82,7 +84,10 @@ pub fn prefix(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         writeln!(out, "{}", opt.display())?;
     }
     if !missing.is_empty() {
-        bail!("The following formulae are not installed:\n{}", missing.join(" "));
+        bail!(
+            "The following formulae are not installed:\n{}",
+            missing.join(" ")
+        );
     }
     Ok(0)
 }
@@ -101,14 +106,19 @@ pub fn cellar(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 }
 
 pub fn cache(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
-    let only = Only::from_flags(args.flag(&["--formula", "--formulae"]), args.flag(&["--cask", "--casks"]))
-        .map_err(anyhow::Error::msg)?;
+    let only = Only::from_flags(
+        args.flag(&["--formula", "--formulae"]),
+        args.flag(&["--cask", "--casks"]),
+    )
+    .map_err(anyhow::Error::msg)?;
     let source = args.flag(&["--build-from-source", "-s"]);
     let force_bottle = args.flag(&["--force-bottle"]);
     let bottle_tag = args.value("--bottle-tag");
     for unsupported in ["--os", "--arch"] {
         if args.value(unsupported).is_some() {
-            bail!("`fm --cache {unsupported}` is not supported yet. Run `fm --cache NAME` for this platform, or `brew --cache {unsupported}=VALUE NAME`");
+            bail!(
+                "`fm --cache {unsupported}` is not supported yet. Run `fm --cache NAME` for this platform, or `brew --cache {unsupported}=VALUE NAME`"
+            );
         }
     }
     let named = args.named()?;
@@ -126,18 +136,25 @@ pub fn cache(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             Package::Formula(id) => {
                 let record = index.formula_record(id)?;
                 let bottle = (!source || force_bottle)
-                    .then(|| cache::bottle_path(&paths, index.formula_name(id), &record, &platform_tag))
+                    .then(|| {
+                        cache::bottle_path(&paths, index.formula_name(id), &record, &platform_tag)
+                    })
                     .flatten();
                 bottle.or_else(|| cache::source_path(&paths, &record))
             }
-            Package::Cask(id) => cache::cask_path(&paths, &ferment_core::query::json::localized_cask(index, id)?),
+            Package::Cask(id) => cache::cask_path(
+                &paths,
+                &ferment_core::query::json::localized_cask(index, id)?,
+            ),
             Package::Installed { full_name, .. } => bail!(
                 "{full_name} is a third-party tap formula and ferment cannot read tap formula files yet. Run `brew --cache {full_name}` instead"
             ),
         };
         match path {
             Some(path) => writeln!(out, "{}", path.display())?,
-            None => bail!("{name} has no download URL for this platform. Run `fm info {name}` to see what it supports"),
+            None => bail!(
+                "{name} has no download URL for this platform. Run `fm info {name}` to see what it supports"
+            ),
         }
     }
     Ok(0)
@@ -164,12 +181,26 @@ pub fn repository(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
     for tap in &named {
         let lower = tap.to_lowercase();
-        let Some((user, repo)) = lower.split_once('/').filter(|(user, repo)| !user.is_empty() && !repo.is_empty() && !repo.contains('/'))
+        let Some((user, repo)) = lower
+            .split_once('/')
+            .filter(|(user, repo)| !user.is_empty() && !repo.is_empty() && !repo.contains('/'))
         else {
             bail!("Invalid tap name: {tap}. A tap name is USER/REPO, for example `homebrew/core`");
         };
-        let repo = repo.strip_prefix("homebrew-").or_else(|| repo.strip_prefix("linuxbrew-")).unwrap_or(repo);
-        writeln!(out, "{}", ctx.config.paths.taps().join(user).join(format!("homebrew-{repo}")).display())?;
+        let repo = repo
+            .strip_prefix("homebrew-")
+            .or_else(|| repo.strip_prefix("linuxbrew-"))
+            .unwrap_or(repo);
+        writeln!(
+            out,
+            "{}",
+            ctx.config
+                .paths
+                .taps()
+                .join(user)
+                .join(format!("homebrew-{repo}"))
+                .display()
+        )?;
     }
     Ok(0)
 }
@@ -212,11 +243,27 @@ pub fn env(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         _ if plain => None,
         None if tty => None,
         None => Some("bash".to_owned()),
-        Some("auto") => Some(std::env::var("SHELL").unwrap_or_default().rsplit('/').next().unwrap_or("bash").to_owned()),
-        Some(path) => Some(path.rsplit('/').next().unwrap_or(path).trim_start_matches('-').to_owned()),
+        Some("auto") => Some(
+            std::env::var("SHELL")
+                .unwrap_or_default()
+                .rsplit('/')
+                .next()
+                .unwrap_or("bash")
+                .to_owned(),
+        ),
+        Some(path) => Some(
+            path.rsplit('/')
+                .next()
+                .unwrap_or(path)
+                .trim_start_matches('-')
+                .to_owned(),
+        ),
     };
     let quote = |value: &str| {
-        if value.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_./:=+@,%".contains(ch)) {
+        if value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "-_./:=+@,%".contains(ch))
+        {
             value.to_owned()
         } else {
             format!("'{}'", value.replace('\'', "'\\''"))
@@ -232,7 +279,9 @@ pub fn env(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             }
             Some("fish") => writeln!(out, "set -gx {key} {}", quote(value))?,
             Some("csh" | "tcsh") => writeln!(out, "setenv {key} {};", quote(value))?,
-            Some("pwsh" | "pwsh-preview") => writeln!(out, "$env:{key} = '{}'", value.replace('\'', "''"))?,
+            Some("pwsh" | "pwsh-preview") => {
+                writeln!(out, "$env:{key} = '{}'", value.replace('\'', "''"))?
+            }
             Some(_) => writeln!(out, "export {key}={}", quote(value))?,
         }
     }
@@ -242,7 +291,10 @@ pub fn env(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 pub fn version(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let _ = ctx;
     args.named()?;
-    println!("Homebrew {HOMEBREW_COMPAT_VERSION}\nferment {}", env!("CARGO_PKG_VERSION"));
+    println!(
+        "Homebrew {HOMEBREW_COMPAT_VERSION}\nferment {}",
+        env!("CARGO_PKG_VERSION")
+    );
     Ok(0)
 }
 
@@ -258,17 +310,27 @@ pub fn config(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         .and_then(|seconds| ferment_core::query::term::utc_time(seconds, "%d %b %H:%M UTC"))
         .unwrap_or_else(|| "N/A".to_owned());
     let mut out = std::io::stdout().lock();
-    writeln!(out, "HOMEBREW_VERSION: {HOMEBREW_COMPAT_VERSION} (ferment {})", env!("CARGO_PKG_VERSION"))?;
+    writeln!(
+        out,
+        "HOMEBREW_VERSION: {HOMEBREW_COMPAT_VERSION} (ferment {})",
+        env!("CARGO_PKG_VERSION")
+    )?;
     writeln!(out, "ORIGIN: https://github.com/racetozero/ferment")?;
     writeln!(out, "Core tap JSON: {generated}")?;
     writeln!(out, "Core cask tap JSON: {generated}")?;
     writeln!(out, "HOMEBREW_PREFIX: {}", paths.prefix.display())?;
     let mut env_vars: Vec<(String, String)> = std::env::vars()
-        .filter(|(key, value)| key.starts_with("HOMEBREW_") && !value.is_empty() && key != "HOMEBREW_PREFIX")
+        .filter(|(key, value)| {
+            key.starts_with("HOMEBREW_") && !value.is_empty() && key != "HOMEBREW_PREFIX"
+        })
         .collect();
     env_vars.sort();
     for (key, value) in env_vars {
-        let shown = if key.starts_with("HOMEBREW_NO_") || key == "HOMEBREW_DEVELOPER" { "set".to_owned() } else { value };
+        let shown = if key.starts_with("HOMEBREW_NO_") || key == "HOMEBREW_DEVELOPER" {
+            "set".to_owned()
+        } else {
+            value
+        };
         writeln!(out, "{key}: {shown}")?;
     }
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
@@ -294,14 +356,25 @@ pub fn shellenv(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         Some(shell) => shell.clone(),
         None => {
             let parent = std::process::Command::new("/bin/ps")
-                .args(["-p", &std::os::unix::process::parent_id().to_string(), "-c", "-o", "comm="])
+                .args([
+                    "-p",
+                    &std::os::unix::process::parent_id().to_string(),
+                    "-c",
+                    "-o",
+                    "comm=",
+                ])
                 .stderr(std::process::Stdio::null())
                 .output()
                 .ok()
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
                 .unwrap_or_default();
             if parent.is_empty() {
-                std::env::var("SHELL").unwrap_or_default().rsplit('/').next().unwrap_or("").to_owned()
+                std::env::var("SHELL")
+                    .unwrap_or_default()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("")
+                    .to_owned()
             } else {
                 parent
             }
@@ -356,8 +429,21 @@ pub fn shellenv(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 
 /// brew's built-in aliases; `commands` hides them unless `--include-aliases`.
 const ALIASES: &[&str] = &[
-    "--config", "--repo", "-S", "-v", "abv", "environment", "homepage", "instal", "ln", "ls", "post_install",
-    "remove", "rm", "uninstal", "up",
+    "--config",
+    "--repo",
+    "-S",
+    "-v",
+    "abv",
+    "environment",
+    "homepage",
+    "instal",
+    "ln",
+    "ls",
+    "post_install",
+    "remove",
+    "rm",
+    "uninstal",
+    "up",
 ];
 
 pub fn commands(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
@@ -376,7 +462,11 @@ pub fn commands(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         return Ok(0);
     }
     let items: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
-    writeln!(out, "{}", ferment_core::query::term::ohai_title("Built-in commands"))?;
+    writeln!(
+        out,
+        "{}",
+        ferment_core::query::term::ohai_title("Built-in commands")
+    )?;
     write!(out, "{}", ferment_core::query::term::columns(&items))?;
     Ok(0)
 }
@@ -398,7 +488,9 @@ fn trusted_tap_items(paths: &ferment_core::config::Paths, casks: bool, key: &str
     untrusted_taps.sort();
     if std::env::var_os("HOMEBREW_COMPLETION").is_none() {
         for tap in untrusted_taps {
-            ferment_core::ui::warn(&format!("Skipping {tap} because it is not trusted. Run `fm trust {tap}` to trust it."));
+            ferment_core::ui::warn(&format!(
+                "Skipping {tap} because it is not trusted. Run `fm trust {tap}` to trust it."
+            ));
         }
     }
     trusted_names
@@ -409,7 +501,11 @@ fn print_names(core: Vec<&str>, tap_items: Vec<String>) -> Result<u8> {
     // like `sort -uf`: upper-cased bytes, case-insensitive duplicates dropped.
     let mut all: Vec<&str> = core;
     all.extend(tap_items.iter().map(String::as_str));
-    all.extend(tap_items.iter().map(|full| full.rsplit('/').next().unwrap_or(full)));
+    all.extend(
+        tap_items
+            .iter()
+            .map(|full| full.rsplit('/').next().unwrap_or(full)),
+    );
     all.sort_by_key(|name| name.to_ascii_uppercase());
     all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -425,7 +521,12 @@ pub fn formulae(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let paths = ctx.config.paths.clone();
     let tap_items = trusted_tap_items(&paths, false, "trustedformulae");
     let index = ctx.index()?;
-    print_names((0..index.formula_count()).map(|id| index.formula_name(id)).collect(), tap_items)
+    print_names(
+        (0..index.formula_count())
+            .map(|id| index.formula_name(id))
+            .collect(),
+        tap_items,
+    )
 }
 
 pub fn casks(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
@@ -433,5 +534,10 @@ pub fn casks(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let paths = ctx.config.paths.clone();
     let tap_items = trusted_tap_items(&paths, true, "trustedcasks");
     let index = ctx.index()?;
-    print_names((0..index.cask_count()).map(|id| index.cask_token(id)).collect(), tap_items)
+    print_names(
+        (0..index.cask_count())
+            .map(|id| index.cask_token(id))
+            .collect(),
+        tap_items,
+    )
 }

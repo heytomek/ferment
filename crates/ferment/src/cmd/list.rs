@@ -21,7 +21,9 @@ fn tap_and_name(a: &String, b: &String) -> std::cmp::Ordering {
 /// Names of directories (and other entries, as `ls` shows them) in `dir`,
 /// without hidden ones, sorted bytewise.
 fn entries(dir: &Path) -> Vec<String> {
-    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut names: Vec<String> = read
         .flatten()
         .filter_map(|entry| entry.file_name().into_string().ok())
@@ -37,11 +39,15 @@ fn link_target_name(path: &Path) -> Option<String> {
         return None;
     }
     let real = std::fs::canonicalize(path).ok()?;
-    real.file_name().map(|name| name.to_string_lossy().into_owned())
+    real.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
 }
 
 fn json_string_or_null(value: Option<&str>) -> String {
-    value.map_or_else(|| "null".to_owned(), |text| serde_json::Value::from(text).to_string())
+    value.map_or_else(
+        || "null".to_owned(),
+        |text| serde_json::Value::from(text).to_string(),
+    )
 }
 
 /// `list --versions --json`, the single-line JSON of brew's Bash fast path.
@@ -53,8 +59,10 @@ fn versions_json(paths: &Paths, formulae: bool, casks: bool) -> String {
             if !rack.is_dir() || rack.is_symlink() {
                 continue;
             }
-            let mut versions: Vec<String> =
-                entries(&rack).into_iter().filter(|version| rack.join(version).is_dir()).collect();
+            let mut versions: Vec<String> = entries(&rack)
+                .into_iter()
+                .filter(|version| rack.join(version).is_dir())
+                .collect();
             if versions.is_empty() {
                 continue;
             }
@@ -81,7 +89,11 @@ fn versions_json(paths: &Paths, formulae: bool, casks: bool) -> String {
             if !path.is_dir() {
                 continue;
             }
-            let token = if path.is_symlink() { link_target_name(&path).unwrap_or(entry) } else { entry };
+            let token = if path.is_symlink() {
+                link_target_name(&path).unwrap_or(entry)
+            } else {
+                entry
+            };
             let metadata = paths.caskroom.join(&token).join(".metadata");
             let mut versions = Vec::new();
             for version in entries(&metadata) {
@@ -114,7 +126,8 @@ fn versions_json(paths: &Paths, formulae: bool, casks: bool) -> String {
         for (token, mut versions) in tokens {
             versions.sort();
             versions.dedup();
-            let pinned = link_target_name(&paths.prefix.join("var/homebrew/pinned_casks").join(&token));
+            let pinned =
+                link_target_name(&paths.prefix.join("var/homebrew/pinned_casks").join(&token));
             cask_items.push((
                 token.clone(),
                 format!(
@@ -127,7 +140,11 @@ fn versions_json(paths: &Paths, formulae: bool, casks: bool) -> String {
         }
     }
     let casks: Vec<String> = cask_items.into_iter().map(|(_, item)| item).collect();
-    format!("{{\"formulae\":[{}],\"casks\":[{}]}}", formula_items.join(","), casks.join(","))
+    format!(
+        "{{\"formulae\":[{}],\"casks\":[{}]}}",
+        formula_items.join(","),
+        casks.join(",")
+    )
 }
 
 /// Run `ls` like brew does for the no-name forms with `-l`, `-r`, `-t` or a
@@ -138,10 +155,16 @@ fn run_ls(dir: &Path, ls_args: &[&str], out: &mut impl std::io::Write) -> Result
         command.arg("-Cq").env("COLUMNS", term::width().to_string());
     }
     command.args(ls_args).arg(dir).env_remove("CLICOLOR");
-    let output = command.output().with_context(|| format!("run `ls` on {}", dir.display()))?;
+    let output = command
+        .output()
+        .with_context(|| format!("run `ls` on {}", dir.display()))?;
     out.write_all(&output.stdout)?;
     if !output.status.success() {
-        bail!("`ls {}` failed: {}", dir.display(), String::from_utf8_lossy(&output.stderr).trim());
+        bail!(
+            "`ls {}` failed: {}",
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
     }
     Ok(())
 }
@@ -174,19 +197,48 @@ fn is_metafile(file: &str) -> bool {
         return false;
     }
     let extensions = [
-        ".adoc", ".asc", ".asciidoc", ".creole", ".html", ".markdown", ".md", ".mdown", ".mediawiki", ".mkdn", ".org",
-        ".pod", ".rdoc", ".rst", ".rtf", ".textile", ".txt", ".wiki",
+        ".adoc",
+        ".asc",
+        ".asciidoc",
+        ".creole",
+        ".html",
+        ".markdown",
+        ".md",
+        ".mdown",
+        ".mediawiki",
+        ".mkdn",
+        ".org",
+        ".pod",
+        ".rdoc",
+        ".rst",
+        ".rtf",
+        ".textile",
+        ".txt",
+        ".wiki",
     ];
     let stem = match lower.rfind('.') {
         Some(dot) if dot > 0 && extensions.contains(&&lower[dot..]) => &lower[..dot],
         _ => lower.as_str(),
     };
-    !["about", "authors", "changelog", "changes", "history", "news", "notes", "notice", "readme", "todo"].contains(&stem)
+    ![
+        "about",
+        "authors",
+        "changelog",
+        "changes",
+        "history",
+        "news",
+        "notes",
+        "notice",
+        "readme",
+        "todo",
+    ]
+    .contains(&stem)
 }
 
 fn sorted_children(dir: &Path) -> Vec<PathBuf> {
-    let mut children: Vec<PathBuf> =
-        std::fs::read_dir(dir).map(|read| read.flatten().map(|entry| entry.path()).collect()).unwrap_or_default();
+    let mut children: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|read| read.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
     children.sort();
     children
 }
@@ -201,7 +253,12 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn print_remaining(files: &[PathBuf], root: &Path, other: &str, out: &mut impl std::io::Write) -> Result<()> {
+fn print_remaining(
+    files: &[PathBuf],
+    root: &Path,
+    other: &str,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
     match files {
         [] => {}
         [only] => writeln!(out, "{}", only.display())?,
@@ -215,8 +272,14 @@ fn print_dir(root: &Path, lib: bool, out: &mut impl std::io::Write) -> Result<()
     let mut remaining = Vec::new();
     let mut other = "";
     for child in sorted_children(root) {
-        let name = child.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let ext = child.extension().map(|ext| ext.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = child
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let ext = child
+            .extension()
+            .map(|ext| ext.to_string_lossy().into_owned())
+            .unwrap_or_default();
         if child.is_dir() {
             dirs.push(child);
         } else if lib && ["cps", "dylib", "pc"].contains(&ext.as_str()) && !child.is_symlink() {
@@ -239,7 +302,10 @@ fn pretty_listing(keg: &Path, out: &mut impl std::io::Write) -> Result<()> {
     let mut children = sorted_children(keg);
     children.sort_by_key(|path| path.to_string_lossy().to_lowercase());
     for child in children {
-        let name = child.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = child
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
         match name.as_str() {
             "bin" | "sbin" => {
                 let mut files = Vec::new();
@@ -303,10 +369,14 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             bail!("`fm list --json` requires `--versions`. Run `fm list --versions --json`");
         }
         if !named.is_empty() {
-            bail!("`fm list --versions --json` does not take names; it always lists every installed package. Remove the names");
+            bail!(
+                "`fm list --versions --json` does not take names; it always lists every installed package. Remove the names"
+            );
         }
         if one || long || reverse || by_time {
-            bail!("`fm list --versions --json` cannot be combined with `-1`, `-l`, `-r` or `-t`. Remove those flags");
+            bail!(
+                "`fm list --versions --json` cannot be combined with `-1`, `-l`, `-r` or `-t`. Remove those flags"
+            );
         }
         writeln!(out, "{}", versions_json(&paths, !cask_flag, !formula_flag))?;
         return Ok(0);
@@ -328,13 +398,19 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         let mut formula_names: Vec<String> = if cask_flag {
             Vec::new()
         } else if named.is_empty() {
-            installed::racks(&paths).iter().map(Rack::full_name).collect()
+            installed::racks(&paths)
+                .iter()
+                .map(Rack::full_name)
+                .collect()
         } else {
             let mut names = Vec::new();
             for name in &named {
                 match Rack::read(&paths, installed::short_name(name)) {
                     Some(rack) => names.push(rack.full_name()),
-                    None => bail!("No such keg: {}", paths.cellar.join(installed::short_name(name)).display()),
+                    None => bail!(
+                        "No such keg: {}",
+                        paths.cellar.join(installed::short_name(name)).display()
+                    ),
                 }
             }
             names
@@ -358,9 +434,12 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             let mut cask_names: Vec<String> = installed::casks(&paths)
                 .iter()
                 .map(|cask| {
-                    let tap = cask
-                        .receipt(&paths)
-                        .and_then(|receipt| receipt.pointer("/source/tap").and_then(|tap| tap.as_str()).map(str::to_owned));
+                    let tap = cask.receipt(&paths).and_then(|receipt| {
+                        receipt
+                            .pointer("/source/tap")
+                            .and_then(|tap| tap.as_str())
+                            .map(str::to_owned)
+                    });
                     match tap {
                         Some(tap) if tap != "homebrew/cask" => format!("{tap}/{}", cask.token),
                         _ => cask.token.clone(),
@@ -380,7 +459,13 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             let link = paths.pinned().join(name);
             let target = std::fs::read_link(&link).ok()?;
             Some(if versions {
-                format!("{name} {}", target.file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_default())
+                format!(
+                    "{name} {}",
+                    target
+                        .file_name()
+                        .map(|v| v.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                )
             } else {
                 name.to_owned()
             })
@@ -390,16 +475,28 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             if !link.is_symlink() || !link.exists() {
                 return None;
             }
-            Some(if versions { format!("{token} {}", link_target_name(&link).unwrap_or_default()) } else { token.to_owned() })
+            Some(if versions {
+                format!("{token} {}", link_target_name(&link).unwrap_or_default())
+            } else {
+                token.to_owned()
+            })
         };
         let mut entries_found: Vec<String> = Vec::new();
         let mut failed = false;
         if named.is_empty() {
             if !cask_flag {
-                entries_found.extend(installed::racks(&paths).iter().filter_map(|rack| formula_entry(&rack.name)));
+                entries_found.extend(
+                    installed::racks(&paths)
+                        .iter()
+                        .filter_map(|rack| formula_entry(&rack.name)),
+                );
             }
             if !formula_flag {
-                entries_found.extend(entries(&paths.caskroom).iter().filter_map(|token| cask_entry(token)));
+                entries_found.extend(
+                    entries(&paths.caskroom)
+                        .iter()
+                        .filter_map(|token| cask_entry(token)),
+                );
             }
         } else {
             for name in &named {
@@ -486,12 +583,17 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 
     if !filters.is_empty() {
         if !named.is_empty() {
-            bail!("Invalid usage: Cannot use {} with formula arguments. Remove the names", filters.join(", "));
+            bail!(
+                "Invalid usage: Cannot use {} with formula arguments. Remove the names",
+                filters.join(", ")
+            );
         }
         let mut racks = installed::racks(&paths);
         if by_time {
             let mtime = |rack: &Rack| {
-                std::fs::metadata(paths.cellar.join(&rack.name)).and_then(|meta| meta.modified()).ok()
+                std::fs::metadata(paths.cellar.join(&rack.name))
+                    .and_then(|meta| meta.modified())
+                    .ok()
             };
             racks.sort_by_key(|rack| std::cmp::Reverse(mtime(rack)));
         } else if full_name {
@@ -503,7 +605,9 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         for rack in &racks {
             let receipt = rack.receipt();
             let on_request_tab = rack.on_request();
-            let poured = receipt.and_then(|receipt| receipt.poured_from_bottle).unwrap_or(false);
+            let poured = receipt
+                .and_then(|receipt| receipt.poured_from_bottle)
+                .unwrap_or(false);
             let mut statuses = Vec::new();
             if on_request && on_request_tab {
                 statuses.push("installed on request");
@@ -520,7 +624,11 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             if statuses.is_empty() {
                 continue;
             }
-            let name = if full_name { rack.full_name() } else { rack.name.clone() };
+            let name = if full_name {
+                rack.full_name()
+            } else {
+                rack.name.clone()
+            };
             if filters.len() > 1 {
                 writeln!(out, "{name}: {}", statuses.join(", "))?;
             } else {
@@ -611,8 +719,12 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         let keg = if cask_flag { None } else { keg_for(ctx, name)? };
         match keg {
             Some(keg) => kegs.push(keg),
-            None if !formula_flag && paths.caskroom.join(short).exists() => casks.push(short.to_owned()),
-            None if cask_flag => bail!("Cask '{short}' is not installed. Run `fm list --cask` to see the installed casks"),
+            None if !formula_flag && paths.caskroom.join(short).exists() => {
+                casks.push(short.to_owned())
+            }
+            None if cask_flag => bail!(
+                "Cask '{short}' is not installed. Run `fm list --cask` to see the installed casks"
+            ),
             None => bail!("No such keg: {}", paths.cellar.join(short).display()),
         }
     }
@@ -623,11 +735,16 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
         for token in &casks {
             if InstalledCask::read(&paths, token).is_none() {
-                bail!("Cask '{token}' is not installed. Run `fm list --cask` to see the installed casks");
+                bail!(
+                    "Cask '{token}' is not installed. Run `fm list --cask` to see the installed casks"
+                );
             }
         }
         if !casks.is_empty() {
-            let roots: Vec<PathBuf> = casks.iter().map(|token| paths.caskroom.join(token)).collect();
+            let roots: Vec<PathBuf> = casks
+                .iter()
+                .map(|token| paths.caskroom.join(token))
+                .collect();
             find_files(&roots, &mut out)?;
         }
     } else {
@@ -636,7 +753,9 @@ pub fn list(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
         for token in &casks {
             let Some(cask) = InstalledCask::read(&paths, token) else {
-                bail!("Cask '{token}' is not installed. Run `fm list --cask` to see the installed casks");
+                bail!(
+                    "Cask '{token}' is not installed. Run `fm list --cask` to see the installed casks"
+                );
             };
             out.flush()?;
             find_files(&[cask.staged_path(&paths)], &mut out)?;

@@ -18,6 +18,7 @@ pub fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
         .build()
         .context("start the async runtime")
 }
+pub mod advisories;
 pub mod cask;
 pub mod cellar;
 pub mod download;
@@ -28,7 +29,6 @@ pub mod post_install;
 pub mod query;
 pub mod receipt;
 pub mod relocate;
-pub mod unpack;
-pub mod tap;
 pub mod services;
-pub mod advisories;
+pub mod tap;
+pub mod unpack;

@@ -56,7 +56,11 @@ pub fn direct(index: &Index, id: FormulaId, includes: Includes) -> Vec<Dep> {
         }
         let target = target(index, edge.name, edge.id);
         let name = target.map_or(edge.name, |found| index.formula_name(found));
-        deps.push(Dep { name: name.to_owned(), id: target, tags: edge.tags });
+        deps.push(Dep {
+            name: name.to_owned(),
+            id: target,
+            tags: edge.tags,
+        });
     }
     deps
 }
@@ -71,7 +75,10 @@ fn merge_tags(all: &[DepTags]) -> DepTags {
     if all.iter().any(|tags| tags.has(DepTags::TEST)) {
         bits |= DepTags::TEST;
     }
-    if !all.iter().any(|tags| !tags.has(DepTags::RECOMMENDED) && !tags.has(DepTags::OPTIONAL)) {
+    if !all
+        .iter()
+        .any(|tags| !tags.has(DepTags::RECOMMENDED) && !tags.has(DepTags::OPTIONAL))
+    {
         bits |= if all.iter().any(|tags| tags.has(DepTags::RECOMMENDED)) {
             DepTags::RECOMMENDED
         } else {
@@ -96,7 +103,11 @@ fn merge_repeats(all: Vec<Dep>) -> Vec<Dep> {
         .into_iter()
         .map(|name| {
             let (id, tags) = groups.remove(&name).expect("every name has a group");
-            Dep { name, id, tags: merge_tags(&tags) }
+            Dep {
+                name,
+                id,
+                tags: merge_tags(&tags),
+            }
         })
         .collect()
 }
@@ -125,14 +136,22 @@ impl Expander<'_> {
             }
             let Some(target) = target(self.index, edge.name, edge.id) else {
                 // Not a core formula: kept, but not expanded further.
-                expanded.push(Dep { name: edge.name.to_owned(), id: None, tags: edge.tags });
+                expanded.push(Dep {
+                    name: edge.name.to_owned(),
+                    id: None,
+                    tags: edge.tags,
+                });
                 continue;
             };
             if self.stack.contains(&target) {
                 continue;
             }
             expanded.extend(self.expand(target));
-            expanded.push(Dep { name: self.index.formula_name(target).to_owned(), id: Some(target), tags: edge.tags });
+            expanded.push(Dep {
+                name: self.index.formula_name(target).to_owned(),
+                id: Some(target),
+                tags: edge.tags,
+            });
         }
         self.stack.pop();
         let merged = merge_repeats(expanded);
@@ -146,7 +165,14 @@ impl Expander<'_> {
 /// Recursive dependencies of `root` in brew's order: each dependency after
 /// its own dependencies, first occurrence kept (`deps -n` prints this order).
 pub fn recursive(index: &Index, root: FormulaId, includes: Includes) -> Vec<Dep> {
-    Expander { index, includes, root, stack: Vec::new(), memo: HashMap::new() }.expand(root)
+    Expander {
+        index,
+        includes,
+        root,
+        stack: Vec::new(),
+        memo: HashMap::new(),
+    }
+    .expand(root)
 }
 
 /// Recursive expansion that shares its memo across many roots (for
@@ -158,7 +184,15 @@ pub struct Recursive<'a> {
 
 impl<'a> Recursive<'a> {
     pub fn new(index: &'a Index, includes: Includes) -> Recursive<'a> {
-        Recursive { expander: Expander { index, includes, root: u32::MAX, stack: Vec::new(), memo: HashMap::new() } }
+        Recursive {
+            expander: Expander {
+                index,
+                includes,
+                root: u32::MAX,
+                stack: Vec::new(),
+                memo: HashMap::new(),
+            },
+        }
     }
 
     pub fn of(&mut self, root: FormulaId) -> Vec<Dep> {
@@ -169,14 +203,24 @@ impl<'a> Recursive<'a> {
 
 /// `depends_on formula:` and `depends_on cask:` of a cask record.
 pub fn cask_depends_on(index: &Index, id: crate::index::CaskId) -> (Vec<String>, Vec<String>) {
-    let Ok(bytes) = index.cask_json(id) else { return (Vec::new(), Vec::new()) };
-    if memchr::memmem::find(&bytes, b"\":formula\"").is_none() && memchr::memmem::find(&bytes, b"\":cask\"").is_none() {
+    let Ok(bytes) = index.cask_json(id) else {
+        return (Vec::new(), Vec::new());
+    };
+    if memchr::memmem::find(&bytes, b"\":formula\"").is_none()
+        && memchr::memmem::find(&bytes, b"\":cask\"").is_none()
+    {
         return (Vec::new(), Vec::new());
     }
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return (Vec::new(), Vec::new()) };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return (Vec::new(), Vec::new());
+    };
     let list = |key: &str| -> Vec<String> {
         match value.pointer(&format!("/depends_on_args/{key}")) {
-            Some(serde_json::Value::Array(items)) => items.iter().filter_map(|v| v.as_str()).map(str::to_owned).collect(),
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(str::to_owned)
+                .collect(),
             Some(serde_json::Value::String(one)) => vec![one.clone()],
             _ => Vec::new(),
         }
@@ -192,7 +236,10 @@ mod tests {
     fn merged_tags_keep_build_only_when_all_are_build() {
         let merged = merge_tags(&[DepTags(DepTags::BUILD), DepTags(0)]);
         assert!(!merged.has(DepTags::BUILD));
-        let merged = merge_tags(&[DepTags(DepTags::BUILD), DepTags(DepTags::BUILD | DepTags::TEST)]);
+        let merged = merge_tags(&[
+            DepTags(DepTags::BUILD),
+            DepTags(DepTags::BUILD | DepTags::TEST),
+        ]);
         assert!(merged.has(DepTags::BUILD) && merged.has(DepTags::TEST));
     }
 
@@ -201,7 +248,10 @@ mod tests {
         let default = Includes::default();
         assert!(default.keeps(DepTags(0), true));
         assert!(!default.keeps(DepTags(DepTags::BUILD), true));
-        let with_test = Includes { test: true, ..Includes::default() };
+        let with_test = Includes {
+            test: true,
+            ..Includes::default()
+        };
         assert!(with_test.keeps(DepTags(DepTags::TEST), true));
         assert!(!with_test.keeps(DepTags(DepTags::TEST), false));
     }

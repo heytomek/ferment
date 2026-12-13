@@ -49,12 +49,17 @@ pub struct Prepared {
 }
 
 fn reason_text(args: Option<&Value>) -> String {
-    let because = args.and_then(|args| args.get(":because")).and_then(Value::as_str).unwrap_or("");
+    let because = args
+        .and_then(|args| args.get(":because"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
     match because.trim_start_matches(':') {
         "discontinued" => "is discontinued upstream".to_owned(),
         "moved_to_mas" => "is now exclusively distributed on the Mac App Store".to_owned(),
         "no_longer_available" => "is no longer available upstream".to_owned(),
-        "no_longer_meets_criteria" => "no longer meets the criteria for acceptable casks".to_owned(),
+        "no_longer_meets_criteria" => {
+            "no longer meets the criteria for acceptable casks".to_owned()
+        }
         "unmaintained" => "is not maintained upstream".to_owned(),
         "unsigned" => "is unsigned or does not meet signature requirements".to_owned(),
         "fails_gatekeeper_check" => "does not pass the macOS Gatekeeper check".to_owned(),
@@ -68,7 +73,12 @@ fn reason_text(args: Option<&Value>) -> String {
 impl Prepared {
     /// Parse the record, pick the language, and build the effective config
     /// (saved settings of an installed version, `HOMEBREW_CASK_OPTS`, flags).
-    pub fn new(config: &Config, token: &str, json: &[u8], options: &CaskOptions) -> Result<Prepared> {
+    pub fn new(
+        config: &Config,
+        token: &str,
+        json: &[u8],
+        options: &CaskOptions,
+    ) -> Result<Prepared> {
         let home = super::home();
         let saved = state::read_config(&config.paths, token);
         let mut cask_config = CaskConfig::for_install(&home, saved.as_ref(), options);
@@ -82,7 +92,9 @@ impl Prepared {
             languages
         })?;
         if let Some(languages) = detected {
-            cask_config.default.insert("languages".into(), json!(languages));
+            cask_config
+                .default
+                .insert("languages".into(), json!(languages));
         }
         let placeholders = Placeholders {
             appdir: cask_config.dir("appdir").to_string_lossy().into_owned(),
@@ -91,13 +103,23 @@ impl Prepared {
             home: home.to_string_lossy().into_owned(),
         };
         let artifacts = record::artifacts(&record, &placeholders);
-        let object = |value: Option<&Value>| match value.map(|value| record::decode(value, &placeholders)) {
-            Some(Value::Object(map)) => Some(map),
-            _ => None,
-        };
+        let object =
+            |value: Option<&Value>| match value.map(|value| record::decode(value, &placeholders)) {
+                Some(Value::Object(map)) => Some(map),
+                _ => None,
+            };
         let url_kwargs = object(record.url_kwargs.as_ref()).unwrap_or_default();
         let container = object(record.container_args.as_ref());
-        Ok(Prepared { token: token.to_owned(), record, language, config: cask_config, placeholders, artifacts, url_kwargs, container })
+        Ok(Prepared {
+            token: token.to_owned(),
+            record,
+            language,
+            config: cask_config,
+            placeholders,
+            artifacts,
+            url_kwargs,
+            container,
+        })
     }
 
     pub fn version(&self) -> &str {
@@ -109,15 +131,32 @@ impl Prepared {
     pub fn check(&self, config: &Config) -> Result<()> {
         let token = &self.token;
         if self.record.is_disabled() {
-            bail!("{token} has been disabled because it {}! Look for a replacement with `fm search {token}`", reason_text(self.record.disable_args.as_ref()));
+            bail!(
+                "{token} has been disabled because it {}! Look for a replacement with `fm search {token}`",
+                reason_text(self.record.disable_args.as_ref())
+            );
         }
         if self.record.is_deprecated() {
-            ui::warn(&format!("{token} has been deprecated because it {}!", reason_text(self.record.deprecate_args.as_ref())));
+            ui::warn(&format!(
+                "{token} has been deprecated because it {}!",
+                reason_text(self.record.deprecate_args.as_ref())
+            ));
         }
-        record::check_macos(token, self.record.depends_on_args.as_ref(), config.platform.macos_version.map(|(major, _)| major))?;
-        record::check_arch(token, self.record.depends_on_args.as_ref(), config.platform.arch)?;
+        record::check_macos(
+            token,
+            self.record.depends_on_args.as_ref(),
+            config.platform.macos_version.map(|(major, _)| major),
+        )?;
+        record::check_arch(
+            token,
+            self.record.depends_on_args.as_ref(),
+            config.platform.arch,
+        )?;
         if !system::sudo_allowed()
-            && let Some(artifact) = self.artifacts.iter().find(|artifact| artifact.requires_sudo())
+            && let Some(artifact) = self
+                .artifacts
+                .iter()
+                .find(|artifact| artifact.requires_sudo())
         {
             bail!(
                 "{token}: The {} artifact requires sudo, but sudo is unavailable or HOMEBREW_NO_SUDO is set.\nUnset HOMEBREW_NO_SUDO to install it",
@@ -134,7 +173,11 @@ impl Prepared {
             .as_ref()
             .and_then(|args| args.get(":cask"))
             .map(|value| match value {
-                Value::Array(list) => list.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+                Value::Array(list) => list
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
                 Value::String(one) => vec![one.clone()],
                 _ => Vec::new(),
             })
@@ -143,9 +186,17 @@ impl Prepared {
 
     /// `depends_on cask:` and `depends_on formula:` names.
     pub fn dependencies(&self, key: &str) -> Vec<String> {
-        let decoded = self.record.depends_on_args.as_ref().map(|value| record::decode(value, &self.placeholders));
+        let decoded = self
+            .record
+            .depends_on_args
+            .as_ref()
+            .map(|value| record::decode(value, &self.placeholders));
         match decoded.as_ref().and_then(|args| args.get(key)) {
-            Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+            Some(Value::Array(list)) => list
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
             Some(Value::String(one)) => vec![one.clone()],
             _ => Vec::new(),
         }
@@ -178,9 +229,21 @@ impl Prepared {
 
     /// The caveats text, if any.
     pub fn caveats(&self) -> Option<String> {
-        let mut text = self.record.raw_caveats.as_deref().map(|caveats| self.placeholders.expand(caveats)).unwrap_or_default();
-        let rosetta_missing = cfg!(target_arch = "aarch64") && !Path::new("/Library/Apple/usr/libexec/oah/libRosettaRuntime").exists();
-        if self.record.caveats_rosetta.as_ref().is_some_and(|value| value.as_bool() != Some(false)) && rosetta_missing {
+        let mut text = self
+            .record
+            .raw_caveats
+            .as_deref()
+            .map(|caveats| self.placeholders.expand(caveats))
+            .unwrap_or_default();
+        let rosetta_missing = cfg!(target_arch = "aarch64")
+            && !Path::new("/Library/Apple/usr/libexec/oah/libRosettaRuntime").exists();
+        if self
+            .record
+            .caveats_rosetta
+            .as_ref()
+            .is_some_and(|value| value.as_bool() != Some(false))
+            && rosetta_missing
+        {
             text.push_str(&format!(
                 "{} is built for Intel macOS and so requires Rosetta 2 to be installed.\nYou can install Rosetta 2 with:\n  softwareupdate --install-rosetta --agree-to-license\nNote that it is very difficult to remove Rosetta 2 once it is installed.\n",
                 self.token
@@ -209,8 +272,13 @@ fn backup_path(path: &Path) -> PathBuf {
 
 fn work_dir(config: &Config) -> Result<PathBuf> {
     let work = config.paths.prefix.join("var/homebrew/tmp/.caskroom");
-    std::fs::create_dir_all(&work)
-        .with_context(|| format!("create {}. Check that you own {}", work.display(), config.paths.prefix.display()))?;
+    std::fs::create_dir_all(&work).with_context(|| {
+        format!(
+            "create {}. Check that you own {}",
+            work.display(),
+            config.paths.prefix.display()
+        )
+    })?;
     Ok(work)
 }
 
@@ -219,14 +287,23 @@ fn work_dir(config: &Config) -> Result<PathBuf> {
 /// other artifacts in install order, then deferred directives. Returns the
 /// bundle ids of apps that were quit.
 pub fn uninstall_phases(env: &Env<'_>, list: &[Artifact], zap: bool) -> Result<Vec<String>> {
-    let stanzas: Vec<&Artifact> = list.iter().filter(|artifact| artifact.key == "uninstall" || (zap && artifact.key == "zap")).collect();
+    let stanzas: Vec<&Artifact> = list
+        .iter()
+        .filter(|artifact| artifact.key == "uninstall" || (zap && artifact.key == "zap"))
+        .collect();
     let uninstall_rank = record::rank("uninstall");
     let mut quit = Vec::new();
-    for artifact in list.iter().filter(|artifact| artifact.rank() < uninstall_rank) {
+    for artifact in list
+        .iter()
+        .filter(|artifact| artifact.rank() < uninstall_rank)
+    {
         artifacts::uninstall(env, artifact)?;
     }
     directives::dispatch(env, &stanzas, false, &mut quit)?;
-    for artifact in list.iter().filter(|artifact| artifact.rank() > uninstall_rank && artifact.key != "zap") {
+    for artifact in list
+        .iter()
+        .filter(|artifact| artifact.rank() > uninstall_rank && artifact.key != "zap")
+    {
         artifacts::uninstall(env, artifact)?;
     }
     directives::dispatch(env, &stanzas, true, &mut quit)?;
@@ -234,11 +311,21 @@ pub fn uninstall_phases(env: &Env<'_>, list: &[Artifact], zap: bool) -> Result<V
 }
 
 /// Remove the old version's artifacts and move its files aside.
-fn set_aside(config: &Config, prepared: &Prepared, version: &str, options: &CaskOptions, zap: bool, temp: &Path) -> Result<Previous> {
+fn set_aside(
+    config: &Config,
+    prepared: &Prepared,
+    version: &str,
+    options: &CaskOptions,
+    zap: bool,
+    temp: &Path,
+) -> Result<Previous> {
     let paths = &config.paths;
     let token = prepared.token.as_str();
     let receipt = state::read_receipt(paths, token);
-    let artifacts = receipt.as_ref().and_then(state::receipt_artifacts).unwrap_or_else(|| prepared.artifacts.clone());
+    let artifacts = receipt
+        .as_ref()
+        .and_then(state::receipt_artifacts)
+        .unwrap_or_else(|| prepared.artifacts.clone());
     let saved = state::read_config(paths, token).unwrap_or_else(|| prepared.config.clone());
     let staged = paths.caskroom.join(token).join(version);
     let env = Env {
@@ -266,18 +353,38 @@ fn set_aside(config: &Config, prepared: &Prepared, version: &str, options: &Cask
             std::fs::rename(from, to).with_context(|| format!("move {} aside", from.display()))?;
         }
     }
-    let on_request = receipt.as_ref().and_then(|receipt| receipt.get("installed_on_request")).and_then(Value::as_bool);
-    Ok(Previous { version: version.to_owned(), artifacts, config: saved, staged_backup, metadata_backup, quit, on_request })
+    let on_request = receipt
+        .as_ref()
+        .and_then(|receipt| receipt.get("installed_on_request"))
+        .and_then(Value::as_bool);
+    Ok(Previous {
+        version: version.to_owned(),
+        artifacts,
+        config: saved,
+        staged_backup,
+        metadata_backup,
+        quit,
+        on_request,
+    })
 }
 
 /// Put the old version back after a failed upgrade.
-fn restore(config: &Config, prepared: &Prepared, previous: &Previous, options: &CaskOptions, temp: &Path) {
+fn restore(
+    config: &Config,
+    prepared: &Prepared,
+    previous: &Previous,
+    options: &CaskOptions,
+    temp: &Path,
+) {
     let paths = &config.paths;
     let token = prepared.token.as_str();
     ui::warn(&format!("Reverting upgrade for Cask {token}"));
     let staged = paths.caskroom.join(token).join(&previous.version);
     let metadata = state::metadata_dir(paths, token).join(&previous.version);
-    for (backup, original) in [(&previous.staged_backup, &staged), (&previous.metadata_backup, &metadata)] {
+    for (backup, original) in [
+        (&previous.staged_backup, &staged),
+        (&previous.metadata_backup, &metadata),
+    ] {
         if original.symlink_metadata().is_ok() {
             let _ = crate::install::make_writable_and_remove(original);
         }
@@ -298,7 +405,10 @@ fn restore(config: &Config, prepared: &Prepared, previous: &Previous, options: &
     };
     for artifact in &previous.artifacts {
         if let Err(error) = artifacts::install(&env, artifact) {
-            ui::warn(&format!("could not restore the {} artifact of {token}: {error:#}", artifact.key));
+            ui::warn(&format!(
+                "could not restore the {} artifact of {token}: {error:#}",
+                artifact.key
+            ));
         }
     }
 }
@@ -306,38 +416,79 @@ fn restore(config: &Config, prepared: &Prepared, previous: &Previous, options: &
 /// Apply `rename` stanzas inside the staged directory.
 fn apply_renames(stage: &Path, renames: &[Value]) -> Result<()> {
     for pair in renames {
-        let (Some(from), Some(to)) = (pair.get(0).and_then(Value::as_str), pair.get(1).and_then(Value::as_str)) else { continue };
+        let (Some(from), Some(to)) = (
+            pair.get(0).and_then(Value::as_str),
+            pair.get(1).and_then(Value::as_str),
+        ) else {
+            continue;
+        };
         let pattern = super::inside(stage, from)?;
-        let Some(found) = super::glob(&pattern.to_string_lossy()).into_iter().next() else { continue };
+        let Some(found) = super::glob(&pattern.to_string_lossy()).into_iter().next() else {
+            continue;
+        };
         let target = super::inside(stage, to)?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::rename(&found, &target).with_context(|| format!("rename {} to {}", found.display(), target.display()))?;
+        std::fs::rename(&found, &target)
+            .with_context(|| format!("rename {} to {}", found.display(), target.display()))?;
     }
     Ok(())
 }
 
 /// Install (or reinstall, or upgrade) one prepared cask from a verified
 /// download.
-pub fn install(config: &Config, prepared: &Prepared, fetched: &Fetched, action: Action, options: &CaskOptions, meta: &Meta, on_request: bool) -> Result<()> {
+pub fn install(
+    config: &Config,
+    prepared: &Prepared,
+    fetched: &Fetched,
+    action: Action,
+    options: &CaskOptions,
+    meta: &Meta,
+    on_request: bool,
+) -> Result<()> {
     let paths = &config.paths;
     let token = prepared.token.as_str();
     let version = prepared.version();
     let work = work_dir(config)?;
-    let temp = tempfile::Builder::new().prefix(&format!("cask-{token}-")).tempdir_in(&work).context("create a temporary directory")?;
+    let temp = tempfile::Builder::new()
+        .prefix(&format!("cask-{token}-"))
+        .tempdir_in(&work)
+        .context("create a temporary directory")?;
     let previous = match state::installed_version(paths, token) {
-        Some(old) => Some(set_aside(config, prepared, &old, options, options.zap && action == Action::Reinstall, temp.path())?),
+        Some(old) => Some(set_aside(
+            config,
+            prepared,
+            &old,
+            options,
+            options.zap && action == Action::Reinstall,
+            temp.path(),
+        )?),
         None => None,
     };
     ui::ohai(&format!("Installing Cask {token}"));
     let staged = paths.caskroom.join(token).join(version);
-    let result = stage_and_install(config, prepared, fetched, options, meta, &staged, temp.path(), previous.as_ref().and_then(|p| p.on_request).unwrap_or(on_request));
+    let result = stage_and_install(
+        config,
+        prepared,
+        fetched,
+        options,
+        meta,
+        &staged,
+        temp.path(),
+        previous
+            .as_ref()
+            .and_then(|p| p.on_request)
+            .unwrap_or(on_request),
+    );
     match (result, previous) {
         (Ok(()), previous) => {
             if let Some(previous) = previous {
                 if previous.version != version {
-                    ui::ohai(&format!("Purging files for version {} of Cask {token}", previous.version));
+                    ui::ohai(&format!(
+                        "Purging files for version {} of Cask {token}",
+                        previous.version
+                    ));
                 }
                 for backup in [&previous.staged_backup, &previous.metadata_backup] {
                     if backup.symlink_metadata().is_ok() {
@@ -351,7 +502,14 @@ pub fn install(config: &Config, prepared: &Prepared, fetched: &Fetched, action: 
                 Action::Reinstall => "reinstalled",
                 Action::Upgrade => "upgraded",
             };
-            let badge = if ui::emoji() { format!("{}  ", std::env::var("HOMEBREW_INSTALL_BADGE").unwrap_or_else(|_| "🍺".to_owned())) } else { String::new() };
+            let badge = if ui::emoji() {
+                format!(
+                    "{}  ",
+                    std::env::var("HOMEBREW_INSTALL_BADGE").unwrap_or_else(|_| "🍺".to_owned())
+                )
+            } else {
+                String::new()
+            };
             println!("{badge}{token} was successfully {verb}!");
             Ok(())
         }
@@ -362,7 +520,9 @@ pub fn install(config: &Config, prepared: &Prepared, fetched: &Fetched, action: 
             match previous {
                 Some(previous) => {
                     if previous.version != version {
-                        let _ = std::fs::remove_dir_all(state::metadata_dir(paths, token).join(version));
+                        let _ = std::fs::remove_dir_all(
+                            state::metadata_dir(paths, token).join(version),
+                        );
                     }
                     restore(config, prepared, &previous, options, temp.path());
                 }
@@ -392,7 +552,10 @@ fn stage_and_install(
     let stage = temp.join("stage");
     container::stage(&fetched.path, &stage, prepared.container.as_ref(), temp)?;
     let quarantine = if options.quarantine {
-        xattr::get(&fetched.path, super::fetch::QUARANTINE).ok().flatten().map(|value| String::from_utf8_lossy(&value).into_owned())
+        xattr::get(&fetched.path, super::fetch::QUARANTINE)
+            .ok()
+            .flatten()
+            .map(|value| String::from_utf8_lossy(&value).into_owned())
     } else {
         None
     };
@@ -403,9 +566,16 @@ fn stage_and_install(
         crate::install::make_writable_and_remove(staged)?;
     }
     if let Some(parent) = staged.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}. Check that you own {}", parent.display(), paths.caskroom.display()))?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "create {}. Check that you own {}",
+                parent.display(),
+                paths.caskroom.display()
+            )
+        })?;
     }
-    std::fs::rename(&stage, staged).with_context(|| format!("move the staged files into {}", staged.display()))?;
+    std::fs::rename(&stage, staged)
+        .with_context(|| format!("move the staged files into {}", staged.display()))?;
     state::write_caskfile(paths, token, version, &json!({}))?;
 
     let env = Env {
@@ -426,10 +596,16 @@ fn stage_and_install(
         match artifacts::install(&env, artifact) {
             Ok(adopted) => done.push((artifact, adopted)),
             Err(error) => {
-                let revert = Env { skip_missing: true, ..env };
+                let revert = Env {
+                    skip_missing: true,
+                    ..env
+                };
                 for (artifact, adopted) in done.iter().rev() {
                     if !adopted && let Err(undo) = artifacts::uninstall(&revert, artifact) {
-                        ui::warn(&format!("could not undo the {} artifact of {token}: {undo:#}", artifact.key));
+                        ui::warn(&format!(
+                            "could not undo the {} artifact of {token}: {undo:#}",
+                            artifact.key
+                        ));
                     }
                 }
                 return Err(error);
@@ -453,13 +629,19 @@ fn stage_and_install(
         .dependencies("formula")
         .into_iter()
         .map(|dep| {
-            let version = crate::cellar::current_keg(paths, &dep).map(|keg| keg.version).unwrap_or_default();
+            let version = crate::cellar::current_keg(paths, &dep)
+                .map(|keg| keg.version)
+                .unwrap_or_default();
             (dep, version)
         })
         .collect();
     let receipt = state::build_receipt(&state::ReceiptInput {
         homebrew_version: &meta.homebrew_version,
-        tap: prepared.record.tap_string.as_deref().unwrap_or("homebrew/cask"),
+        tap: prepared
+            .record
+            .tap_string
+            .as_deref()
+            .unwrap_or("homebrew/cask"),
         tap_git_head: meta.tap_git_head.as_deref(),
         version,
         source_path: &meta.source_path,
@@ -478,18 +660,35 @@ fn reopen(ids: &[String], options: &CaskOptions) {
     if ids.is_empty() {
         return;
     }
-    let noun = if ids.len() == 1 { "application" } else { "applications" };
-    ui::ohai(&format!("Reopening {} {noun} closed during upgrade:", ids.len()));
+    let noun = if ids.len() == 1 {
+        "application"
+    } else {
+        "applications"
+    };
+    ui::ohai(&format!(
+        "Reopening {} {noun} closed during upgrade:",
+        ids.len()
+    ));
     for id in ids {
         println!("{id}");
-        let _ = system::run(&system::SysCommand::new("/usr/bin/open", &["-b", id]), options.dry_run, false);
+        let _ = system::run(
+            &system::SysCommand::new("/usr/bin/open", &["-b", id]),
+            options.dry_run,
+            false,
+        );
     }
 }
 
 /// Uninstall (or zap) an installed cask from its receipt and saved config.
 /// `fallback` artifacts (from the current API) are used when the receipt
 /// has none.
-pub fn uninstall(config: &Config, token: &str, options: &CaskOptions, zap: bool, fallback: Option<Vec<Artifact>>) -> Result<()> {
+pub fn uninstall(
+    config: &Config,
+    token: &str,
+    options: &CaskOptions,
+    zap: bool,
+    fallback: Option<Vec<Artifact>>,
+) -> Result<()> {
     let paths = &config.paths;
     let installed = state::installed_version(paths, token);
     if installed.is_none() && !options.force {
@@ -500,7 +699,11 @@ pub fn uninstall(config: &Config, token: &str, options: &CaskOptions, zap: bool,
     }
     let version = installed.unwrap_or_default();
     let receipt = state::read_receipt(paths, token);
-    let list = match receipt.as_ref().and_then(state::receipt_artifacts).or(fallback) {
+    let list = match receipt
+        .as_ref()
+        .and_then(state::receipt_artifacts)
+        .or(fallback)
+    {
         Some(list) => list,
         None => {
             ui::warn(&format!(
@@ -512,7 +715,10 @@ pub fn uninstall(config: &Config, token: &str, options: &CaskOptions, zap: bool,
     let home = super::home();
     let saved = state::read_config(paths, token).unwrap_or_else(|| CaskConfig::defaults(&home));
     let work = work_dir(config)?;
-    let temp = tempfile::Builder::new().prefix(&format!("cask-{token}-")).tempdir_in(&work).context("create a temporary directory")?;
+    let temp = tempfile::Builder::new()
+        .prefix(&format!("cask-{token}-"))
+        .tempdir_in(&work)
+        .context("create a temporary directory")?;
     let env = Env {
         paths,
         token,
@@ -527,13 +733,23 @@ pub fn uninstall(config: &Config, token: &str, options: &CaskOptions, zap: bool,
         upgrading: false,
     };
     if options.dry_run {
-        println!("Would {} Cask {token} ({version}) with the settings in {}:", if zap { "zap" } else { "uninstall" }, state::metadata_dir(paths, token).join("config.json").display());
+        println!(
+            "Would {} Cask {token} ({version}) with the settings in {}:",
+            if zap { "zap" } else { "uninstall" },
+            state::metadata_dir(paths, token)
+                .join("config.json")
+                .display()
+        );
     } else if zap {
         ui::ohai(&format!("Zapping Cask {token}"));
     } else {
         ui::ohai(&format!("Uninstalling Cask {token}"));
     }
-    if zap && !list.iter().any(|artifact| artifact.key == "zap" && !artifact.kwargs.is_empty()) {
+    if zap
+        && !list
+            .iter()
+            .any(|artifact| artifact.key == "zap" && !artifact.kwargs.is_empty())
+    {
         ui::warn(&format!("No zap stanza present for Cask '{token}'"));
     }
     uninstall_phases(&env, &list, zap)?;
@@ -545,7 +761,9 @@ pub fn uninstall(config: &Config, token: &str, options: &CaskOptions, zap: bool,
         state::purge_all(paths, token)
     } else {
         if !version.is_empty() {
-            ui::ohai(&format!("Purging files for version {version} of Cask {token}"));
+            ui::ohai(&format!(
+                "Purging files for version {version} of Cask {token}"
+            ));
             state::purge_version(paths, token, &version)?;
         }
         if options.force {
@@ -574,11 +792,17 @@ pub struct OutdatedCask {
 fn bundle_version(config: &Config, token: &str) -> Option<String> {
     let receipt = state::read_receipt(&config.paths, token)?;
     let list = state::receipt_artifacts(&receipt)?;
-    let apps: Vec<&Artifact> = list.iter().filter(|artifact| artifact.key == "app").collect();
+    let apps: Vec<&Artifact> = list
+        .iter()
+        .filter(|artifact| artifact.key == "app")
+        .collect();
     let [app] = apps.as_slice() else { return None };
-    let saved = state::read_config(&config.paths, token).unwrap_or_else(|| CaskConfig::defaults(&super::home()));
+    let saved = state::read_config(&config.paths, token)
+        .unwrap_or_else(|| CaskConfig::defaults(&super::home()));
     let source = app.source().ok()?;
-    let name = app.target().unwrap_or_else(|| source.rsplit('/').next().unwrap_or(source));
+    let name = app
+        .target()
+        .unwrap_or_else(|| source.rsplit('/').next().unwrap_or(source));
     let bundle = saved.dir("appdir").join(name);
     let (short, _) = artifacts::bundle_versions(&bundle)?;
     (!short.is_empty()).then_some(short)
@@ -590,16 +814,30 @@ fn bundle_version(config: &Config, token: &str) -> Option<String> {
 /// their single app bundle is older than the API version; others when the
 /// installed version differs from the API version. `tokens` limits the
 /// check (named casks are greedy, as in brew).
-pub fn outdated(config: &Config, index: &Index, tokens: Option<&[String]>, greedy: Greedy) -> Vec<OutdatedCask> {
+pub fn outdated(
+    config: &Config,
+    index: &Index,
+    tokens: Option<&[String]>,
+    greedy: Greedy,
+) -> Vec<OutdatedCask> {
     let env_greedy = std::env::var_os("HOMEBREW_UPGRADE_GREEDY").is_some();
-    let greedy_casks: Vec<String> = std::env::var("HOMEBREW_UPGRADE_GREEDY_CASKS").unwrap_or_default().split_whitespace().map(str::to_owned).collect();
+    let greedy_casks: Vec<String> = std::env::var("HOMEBREW_UPGRADE_GREEDY_CASKS")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
     let mut out = Vec::new();
     for (token, installed) in state::installed_casks(&config.paths) {
         let named = tokens.is_some_and(|tokens| tokens.contains(&token));
         if tokens.is_some() && !named {
             continue;
         }
-        let Some(id) = index.cask_id(&token).or_else(|| index.cask_rename(&token).and_then(|new| index.cask_id(new))) else { continue };
+        let Some(id) = index
+            .cask_id(&token)
+            .or_else(|| index.cask_rename(&token).and_then(|new| index.cask_id(new)))
+        else {
+            continue;
+        };
         let flags = index.cask_flags(id);
         if flags & cask_flags::DISABLED != 0 {
             continue;
@@ -616,13 +854,19 @@ pub fn outdated(config: &Config, index: &Index, tokens: Option<&[String]>, greed
                 || (std::env::var_os("HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS").is_none()
                     && bundle_version(config, &token).is_some_and(|bundle| {
                         let wanted = current.split(',').next().unwrap_or(&current);
-                        crate::version::Version::new(&bundle).compare(&crate::version::Version::new(wanted)) == std::cmp::Ordering::Less
+                        crate::version::Version::new(&bundle)
+                            .compare(&crate::version::Version::new(wanted))
+                            == std::cmp::Ordering::Less
                     }))
         } else {
             true
         };
         if is_outdated {
-            out.push(OutdatedCask { token, installed, current });
+            out.push(OutdatedCask {
+                token,
+                installed,
+                current,
+            });
         }
     }
     out
@@ -651,7 +895,15 @@ mod tests {
             std::fs::write(path, data).unwrap();
         }
         let archive = dir.join(format!("{}--tool.zip", "c".repeat(64)));
-        assert!(std::process::Command::new("/usr/bin/ditto").args(["-c", "-k"]).arg(&source).arg(&archive).status().unwrap().success());
+        assert!(
+            std::process::Command::new("/usr/bin/ditto")
+                .args(["-c", "-k"])
+                .arg(&source)
+                .arg(&archive)
+                .status()
+                .unwrap()
+                .success()
+        );
         archive
     }
 
@@ -663,9 +915,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let config = config(&root);
-        let archive = zip(&root, &[("Tool.app/Contents/Info.plist", b"<plist/>"), ("tool", b"#!/bin/sh\necho hi\n")]);
+        let archive = zip(
+            &root,
+            &[
+                ("Tool.app/Contents/Info.plist", b"<plist/>"),
+                ("tool", b"#!/bin/sh\necho hi\n"),
+            ],
+        );
         let mut options = CaskOptions::default();
-        options.explicit.insert("appdir".into(), root.join("Applications").to_string_lossy().into_owned().into());
+        options.explicit.insert(
+            "appdir".into(),
+            root.join("Applications")
+                .to_string_lossy()
+                .into_owned()
+                .into(),
+        );
         options.quarantine = false;
         let record = |version: &str| {
             serde_json::to_vec(&json!({
@@ -675,34 +939,99 @@ mod tests {
             }))
             .unwrap()
         };
-        let meta = Meta { homebrew_version: "7.0.21".into(), tap_git_head: None, source_path: root.join("api.json") };
-        let fetched = Fetched { path: archive.clone(), sha256: "x".into(), from_cache: true };
+        let meta = Meta {
+            homebrew_version: "7.0.21".into(),
+            tap_git_head: None,
+            source_path: root.join("api.json"),
+        };
+        let fetched = Fetched {
+            path: archive.clone(),
+            sha256: "x".into(),
+            from_cache: true,
+        };
         let prepared = Prepared::new(&config, "tool", &record("1.0"), &options).unwrap();
-        install(&config, &prepared, &fetched, Action::Install, &options, &meta, true).unwrap();
+        install(
+            &config,
+            &prepared,
+            &fetched,
+            Action::Install,
+            &options,
+            &meta,
+            true,
+        )
+        .unwrap();
         let paths = &config.paths;
         let app = root.join("Applications/Tool.app");
         assert!(app.join("Contents/Info.plist").is_file());
-        assert_eq!(std::fs::read_link(paths.caskroom.join("tool/1.0/Tool.app")).unwrap(), app);
-        assert_eq!(std::fs::read_link(paths.prefix.join("bin/tool")).unwrap(), paths.caskroom.join("tool/1.0/tool"));
-        assert_eq!(state::installed_version(paths, "tool").as_deref(), Some("1.0"));
+        assert_eq!(
+            std::fs::read_link(paths.caskroom.join("tool/1.0/Tool.app")).unwrap(),
+            app
+        );
+        assert_eq!(
+            std::fs::read_link(paths.prefix.join("bin/tool")).unwrap(),
+            paths.caskroom.join("tool/1.0/tool")
+        );
+        assert_eq!(
+            state::installed_version(paths, "tool").as_deref(),
+            Some("1.0")
+        );
         let receipt = state::read_receipt(paths, "tool").unwrap();
-        assert_eq!(receipt["uninstall_artifacts"], json!([{"app": ["Tool.app"]}, {"binary": ["tool"]}, {"zap": [{"trash": "~/.tool"}]}]));
+        assert_eq!(
+            receipt["uninstall_artifacts"],
+            json!([{"app": ["Tool.app"]}, {"binary": ["tool"]}, {"zap": [{"trash": "~/.tool"}]}])
+        );
         let saved = state::read_config(paths, "tool").unwrap();
         assert_eq!(saved.dir("appdir"), root.join("Applications"));
 
         // Reinstall without flags: the saved config keeps the scratch appdir.
-        let reinstalled = Prepared::new(&config, "tool", &record("1.0"), &CaskOptions { quarantine: false, ..CaskOptions::default() }).unwrap();
+        let reinstalled = Prepared::new(
+            &config,
+            "tool",
+            &record("1.0"),
+            &CaskOptions {
+                quarantine: false,
+                ..CaskOptions::default()
+            },
+        )
+        .unwrap();
         assert_eq!(reinstalled.config.dir("appdir"), root.join("Applications"));
-        install(&config, &reinstalled, &fetched, Action::Reinstall, &options, &meta, true).unwrap();
+        install(
+            &config,
+            &reinstalled,
+            &fetched,
+            Action::Reinstall,
+            &options,
+            &meta,
+            true,
+        )
+        .unwrap();
         assert!(app.is_dir());
-        assert_eq!(state::installed_version(paths, "tool").as_deref(), Some("1.0"));
+        assert_eq!(
+            state::installed_version(paths, "tool").as_deref(),
+            Some("1.0")
+        );
         assert!(!paths.caskroom.join("tool/1.0.upgrading").exists());
 
         let upgraded = Prepared::new(&config, "tool", &record("2.0"), &options).unwrap();
-        install(&config, &upgraded, &fetched, Action::Upgrade, &options, &meta, true).unwrap();
-        assert_eq!(state::installed_version(paths, "tool").as_deref(), Some("2.0"));
+        install(
+            &config,
+            &upgraded,
+            &fetched,
+            Action::Upgrade,
+            &options,
+            &meta,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            state::installed_version(paths, "tool").as_deref(),
+            Some("2.0")
+        );
         assert!(!paths.caskroom.join("tool/1.0").exists());
-        assert_eq!(std::fs::read_link(paths.prefix.join("bin/tool")).unwrap(), paths.caskroom.join("tool/2.0/tool"));
+        assert_eq!(
+            std::fs::read_link(paths.prefix.join("bin/tool")).unwrap(),
+            paths.caskroom.join("tool/2.0/tool")
+        );
 
         // A failing upgrade (missing app in the archive) restores 2.0.
         let broken = serde_json::to_vec(&json!({
@@ -711,20 +1040,43 @@ mod tests {
         }))
         .unwrap();
         let broken = Prepared::new(&config, "tool", &broken, &options).unwrap();
-        let error = install(&config, &broken, &fetched, Action::Upgrade, &options, &meta, true).unwrap_err();
+        let error = install(
+            &config,
+            &broken,
+            &fetched,
+            Action::Upgrade,
+            &options,
+            &meta,
+            true,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("Missing.app"), "{error}");
-        assert_eq!(state::installed_version(paths, "tool").as_deref(), Some("2.0"));
+        assert_eq!(
+            state::installed_version(paths, "tool").as_deref(),
+            Some("2.0")
+        );
         assert!(app.is_dir());
-        assert_eq!(std::fs::read_link(paths.prefix.join("bin/tool")).unwrap(), paths.caskroom.join("tool/2.0/tool"));
+        assert_eq!(
+            std::fs::read_link(paths.prefix.join("bin/tool")).unwrap(),
+            paths.caskroom.join("tool/2.0/tool")
+        );
         assert!(!paths.caskroom.join("tool/3.0").exists());
 
         // Uninstall finds the app through the saved config, not the flags.
-        let plain = CaskOptions { quarantine: false, ..CaskOptions::default() };
+        let plain = CaskOptions {
+            quarantine: false,
+            ..CaskOptions::default()
+        };
         uninstall(&config, "tool", &plain, false, None).unwrap();
         assert!(!app.exists());
         assert!(paths.prefix.join("bin/tool").symlink_metadata().is_err());
         assert!(!paths.caskroom.join("tool").exists());
-        assert!(uninstall(&config, "tool", &plain, false, None).unwrap_err().to_string().contains("is not installed"));
+        assert!(
+            uninstall(&config, "tool", &plain, false, None)
+                .unwrap_err()
+                .to_string()
+                .contains("is not installed")
+        );
     }
 
     #[test]
@@ -732,7 +1084,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let config = config(&root);
-        for (token, version) in [("plain", "1.0"), ("auto", "1.0"), ("latest", "latest"), ("same", "2.0")] {
+        for (token, version) in [
+            ("plain", "1.0"),
+            ("auto", "1.0"),
+            ("latest", "latest"),
+            ("same", "2.0"),
+        ] {
             state::write_caskfile(&config.paths, token, version, &json!({})).unwrap();
         }
         let payload = json!({
@@ -749,12 +1106,47 @@ mod tests {
         let file = root.join("index.bin");
         std::fs::write(&file, built).unwrap();
         let index = Index::open(&file).unwrap();
-        let tokens = |greedy: Greedy| -> Vec<String> { outdated(&config, &index, None, greedy).into_iter().map(|cask| cask.token).collect() };
+        let tokens = |greedy: Greedy| -> Vec<String> {
+            outdated(&config, &index, None, greedy)
+                .into_iter()
+                .map(|cask| cask.token)
+                .collect()
+        };
         assert_eq!(tokens(Greedy::default()), ["plain"]);
-        assert_eq!(tokens(Greedy { auto_updates: true, ..Greedy::default() }), ["auto", "plain"]);
-        assert_eq!(tokens(Greedy { latest: true, ..Greedy::default() }), ["latest", "plain"]);
-        assert_eq!(tokens(Greedy { all: true, ..Greedy::default() }), ["auto", "latest", "plain"]);
-        let named = outdated(&config, &index, Some(&["auto".to_owned()]), Greedy::default());
-        assert_eq!(named, [OutdatedCask { token: "auto".into(), installed: "1.0".into(), current: "1.1".into() }]);
+        assert_eq!(
+            tokens(Greedy {
+                auto_updates: true,
+                ..Greedy::default()
+            }),
+            ["auto", "plain"]
+        );
+        assert_eq!(
+            tokens(Greedy {
+                latest: true,
+                ..Greedy::default()
+            }),
+            ["latest", "plain"]
+        );
+        assert_eq!(
+            tokens(Greedy {
+                all: true,
+                ..Greedy::default()
+            }),
+            ["auto", "latest", "plain"]
+        );
+        let named = outdated(
+            &config,
+            &index,
+            Some(&["auto".to_owned()]),
+            Greedy::default(),
+        );
+        assert_eq!(
+            named,
+            [OutdatedCask {
+                token: "auto".into(),
+                installed: "1.0".into(),
+                current: "1.1".into()
+            }]
+        );
     }
 }

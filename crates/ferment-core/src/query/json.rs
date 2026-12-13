@@ -10,7 +10,9 @@ use serde_json::{Map, Value, json};
 /// Decode an API string: `":sym"` is a symbol (returned without the colon),
 /// `"\\x"` is the literal `x`.
 fn unsymbol(text: &str) -> &str {
-    text.strip_prefix(':').or_else(|| text.strip_prefix('\\')).unwrap_or(text)
+    text.strip_prefix(':')
+        .or_else(|| text.strip_prefix('\\'))
+        .unwrap_or(text)
 }
 
 /// Decode every string and key of an API value (symbols lose their colon).
@@ -18,7 +20,11 @@ fn decode(value: &Value) -> Value {
     match value {
         Value::String(text) => Value::String(unsymbol(text).to_owned()),
         Value::Array(items) => Value::Array(items.iter().map(decode).collect()),
-        Value::Object(map) => Value::Object(map.iter().map(|(key, value)| (unsymbol(key).to_owned(), decode(value))).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (unsymbol(key).to_owned(), decode(value)))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -29,7 +35,11 @@ fn expand(value: &Value, paths: &Paths) -> Value {
     match value {
         Value::String(text) => Value::String(crate::api::expand_placeholders(text, paths)),
         Value::Array(items) => Value::Array(items.iter().map(|item| expand(item, paths)).collect()),
-        Value::Object(map) => Value::Object(map.iter().map(|(key, value)| (key.clone(), expand(value, paths))).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (key.clone(), expand(value, paths)))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -46,7 +56,12 @@ pub fn license_string(value: &Value, bracket: bool) -> String {
             let (expressions, operator) = if key.starts_with(':') {
                 let parts: Vec<String> = inner
                     .as_array()
-                    .map(|items| items.iter().map(|item| license_string(item, true)).collect())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .map(|item| license_string(item, true))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 (parts, if key == ":any_of" { " OR " } else { " AND " })
             } else {
@@ -54,12 +69,17 @@ pub fn license_string(value: &Value, bracket: bool) -> String {
                 (vec![format!("{key} WITH {exception}")], " AND ")
             };
             let joined = expressions.join(operator);
-            if bracket { format!("({joined})") } else { joined }
+            if bracket {
+                format!("({joined})")
+            } else {
+                joined
+            }
         }
         Value::Object(map) => map
             .iter()
             .map(|(key, inner)| {
-                let single: Map<String, Value> = [(key.clone(), inner.clone())].into_iter().collect();
+                let single: Map<String, Value> =
+                    [(key.clone(), inner.clone())].into_iter().collect();
                 license_string(&Value::Object(single), true)
             })
             .collect::<Vec<_>>()
@@ -87,9 +107,17 @@ pub struct Lifecycle {
 
 impl Lifecycle {
     pub fn from_record(record: &Value) -> Lifecycle {
-        let mut state = Lifecycle { deprecate_args: Value::Null, disable_args: Value::Null, ..Lifecycle::default() };
+        let mut state = Lifecycle {
+            deprecate_args: Value::Null,
+            disable_args: Value::Null,
+            ..Lifecycle::default()
+        };
         let today = super::term::local_date();
-        let field = |args: &Value, key: &str| args.get(key).and_then(Value::as_str).map(|text| unsymbol(text).to_owned());
+        let field = |args: &Value, key: &str| {
+            args.get(key)
+                .and_then(Value::as_str)
+                .map(|text| unsymbol(text).to_owned())
+        };
         let stanza = |args: &Value| {
             json!({
                 "date": field(args, ":date"),
@@ -101,7 +129,11 @@ impl Lifecycle {
         if let Some(args) = record.get("deprecate_args").filter(|args| args.is_object()) {
             state.deprecate_args = stanza(args);
             state.deprecation_date = field(args, ":date");
-            if state.deprecation_date.as_deref().is_none_or(|date| date <= today.as_str()) {
+            if state
+                .deprecation_date
+                .as_deref()
+                .is_none_or(|date| date <= today.as_str())
+            {
                 state.deprecated = true;
                 state.deprecation_reason = field(args, ":because");
                 state.deprecation_replacement_formula = field(args, ":replacement_formula");
@@ -111,7 +143,11 @@ impl Lifecycle {
         if let Some(args) = record.get("disable_args").filter(|args| args.is_object()) {
             state.disable_args = stanza(args);
             state.disable_date = field(args, ":date");
-            if state.disable_date.as_deref().is_some_and(|date| date > today.as_str()) {
+            if state
+                .disable_date
+                .as_deref()
+                .is_some_and(|date| date > today.as_str())
+            {
                 if state.deprecation_date.is_none() {
                     state.deprecated = true;
                     state.deprecation_reason = field(args, ":because");
@@ -130,16 +166,34 @@ impl Lifecycle {
 
     fn insert(&self, object: &mut Map<String, Value>) {
         object.insert("deprecated".into(), self.deprecated.into());
-        object.insert("deprecation_date".into(), self.deprecation_date.clone().into());
-        object.insert("deprecation_reason".into(), self.deprecation_reason.clone().into());
-        object.insert("deprecation_replacement_formula".into(), self.deprecation_replacement_formula.clone().into());
-        object.insert("deprecation_replacement_cask".into(), self.deprecation_replacement_cask.clone().into());
+        object.insert(
+            "deprecation_date".into(),
+            self.deprecation_date.clone().into(),
+        );
+        object.insert(
+            "deprecation_reason".into(),
+            self.deprecation_reason.clone().into(),
+        );
+        object.insert(
+            "deprecation_replacement_formula".into(),
+            self.deprecation_replacement_formula.clone().into(),
+        );
+        object.insert(
+            "deprecation_replacement_cask".into(),
+            self.deprecation_replacement_cask.clone().into(),
+        );
         object.insert("deprecate_args".into(), self.deprecate_args.clone());
         object.insert("disabled".into(), self.disabled.into());
         object.insert("disable_date".into(), self.disable_date.clone().into());
         object.insert("disable_reason".into(), self.disable_reason.clone().into());
-        object.insert("disable_replacement_formula".into(), self.disable_replacement_formula.clone().into());
-        object.insert("disable_replacement_cask".into(), self.disable_replacement_cask.clone().into());
+        object.insert(
+            "disable_replacement_formula".into(),
+            self.disable_replacement_formula.clone().into(),
+        );
+        object.insert(
+            "disable_replacement_cask".into(),
+            self.disable_replacement_cask.clone().into(),
+        );
         object.insert("disable_args".into(), self.disable_args.clone());
     }
 }
@@ -154,7 +208,9 @@ struct DeclaredDep {
 
 impl PartialEq for DeclaredDep {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.tags == other.tags && self.uses_from_macos == other.uses_from_macos
+        self.name == other.name
+            && self.tags == other.tags
+            && self.uses_from_macos == other.uses_from_macos
     }
 }
 
@@ -170,24 +226,47 @@ fn macos_version_number(codename: &str) -> Option<String> {
     crate::config::MACOS_CODENAMES
         .iter()
         .find(|(_, name)| *name == codename)
-        .map(|(version, _)| if *version >= 11 { version.to_string() } else { format!("10.{}", version + 5) })
+        .map(|(version, _)| {
+            if *version >= 11 {
+                version.to_string()
+            } else {
+                format!("10.{}", version + 5)
+            }
+        })
 }
 
 /// Split `stable_dependencies`-style entries into dependencies and requirements.
-fn declared(deps: Option<&Value>, uses_from_macos: Option<&Value>) -> (Vec<DeclaredDep>, Vec<Requirement>) {
+fn declared(
+    deps: Option<&Value>,
+    uses_from_macos: Option<&Value>,
+) -> (Vec<DeclaredDep>, Vec<Requirement>) {
     let mut out = Vec::new();
     let mut requirements = Vec::new();
     for entry in deps.and_then(Value::as_array).into_iter().flatten() {
         match entry {
             Value::String(name) if name.starts_with(':') => {
-                requirements.push(Requirement { name: unsymbol(name).to_owned(), version: None, contexts: Vec::new() });
+                requirements.push(Requirement {
+                    name: unsymbol(name).to_owned(),
+                    version: None,
+                    contexts: Vec::new(),
+                });
             }
-            Value::String(name) => out.push(DeclaredDep { name: name.clone(), tags: Vec::new(), uses_from_macos: None }),
+            Value::String(name) => out.push(DeclaredDep {
+                name: name.clone(),
+                tags: Vec::new(),
+                uses_from_macos: None,
+            }),
             Value::Object(map) => {
-                let Some((name, tags)) = map.iter().next() else { continue };
+                let Some((name, tags)) = map.iter().next() else {
+                    continue;
+                };
                 let mut list: Vec<String> = match tags {
                     Value::String(tag) => vec![tag.clone()],
-                    Value::Array(items) => items.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+                    Value::Array(items) => items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
                     _ => Vec::new(),
                 };
                 if let Some(requirement) = name.strip_prefix(':') {
@@ -197,7 +276,8 @@ fn declared(deps: Option<&Value>, uses_from_macos: Option<&Value>) -> (Vec<Decla
                         if let Some(symbol) = item.strip_prefix(':') {
                             match requirement {
                                 "macos" | "maximum_macos" if version.is_none() => {
-                                    version = macos_version_number(symbol).or_else(|| Some(symbol.to_owned()));
+                                    version = macos_version_number(symbol)
+                                        .or_else(|| Some(symbol.to_owned()));
                                 }
                                 "arch" if version.is_none() => version = Some(symbol.to_owned()),
                                 _ => contexts.push(symbol.to_owned()),
@@ -206,17 +286,31 @@ fn declared(deps: Option<&Value>, uses_from_macos: Option<&Value>) -> (Vec<Decla
                             version = Some(item);
                         }
                     }
-                    requirements.push(Requirement { name: requirement.to_owned(), version, contexts });
+                    requirements.push(Requirement {
+                        name: requirement.to_owned(),
+                        version,
+                        contexts,
+                    });
                 } else {
                     let tags = list.iter().map(|tag| unsymbol(tag).to_owned()).collect();
-                    out.push(DeclaredDep { name: name.clone(), tags, uses_from_macos: None });
+                    out.push(DeclaredDep {
+                        name: name.clone(),
+                        tags,
+                        uses_from_macos: None,
+                    });
                 }
             }
             _ => {}
         }
     }
-    for entry in uses_from_macos.and_then(Value::as_array).into_iter().flatten() {
-        let Some(items) = entry.as_array() else { continue };
+    for entry in uses_from_macos
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(items) = entry.as_array() else {
+            continue;
+        };
         let mut name = None;
         let mut tags = Vec::new();
         let mut bounds = Map::new();
@@ -232,7 +326,11 @@ fn declared(deps: Option<&Value>, uses_from_macos: Option<&Value>) -> (Vec<Decla
                             match value {
                                 Value::String(tag) => tags.push(unsymbol(tag).to_owned()),
                                 Value::Array(list) => {
-                                    tags.extend(list.iter().filter_map(Value::as_str).map(|tag| unsymbol(tag).to_owned()));
+                                    tags.extend(
+                                        list.iter()
+                                            .filter_map(Value::as_str)
+                                            .map(|tag| unsymbol(tag).to_owned()),
+                                    );
                                 }
                                 _ => {}
                             }
@@ -243,7 +341,11 @@ fn declared(deps: Option<&Value>, uses_from_macos: Option<&Value>) -> (Vec<Decla
             }
         }
         if let Some(name) = name {
-            out.push(DeclaredDep { name, tags, uses_from_macos: Some(Value::Object(bounds)) });
+            out.push(DeclaredDep {
+                name,
+                tags,
+                uses_from_macos: Some(Value::Object(bounds)),
+            });
         }
     }
     (out, requirements)
@@ -252,7 +354,11 @@ fn declared(deps: Option<&Value>, uses_from_macos: Option<&Value>) -> (Vec<Decla
 fn dependency_keys(deps: &[DeclaredDep], object: &mut Map<String, Value>) {
     let names = |filter: &dyn Fn(&DeclaredDep) -> bool| -> Value {
         let mut list: Vec<String> = Vec::new();
-        for dep in deps.iter().filter(|dep| dep.uses_from_macos.is_none()).filter(|dep| filter(dep)) {
+        for dep in deps
+            .iter()
+            .filter(|dep| dep.uses_from_macos.is_none())
+            .filter(|dep| filter(dep))
+        {
             if !list.contains(&dep.name) {
                 list.push(dep.name.clone());
             }
@@ -263,12 +369,26 @@ fn dependency_keys(deps: &[DeclaredDep], object: &mut Map<String, Value>) {
     object.insert("build_dependencies".into(), names(&|dep| has(dep, "build")));
     object.insert(
         "dependencies".into(),
-        names(&|dep| !has(dep, "optional") && !has(dep, "recommended") && !has(dep, "build") && !has(dep, "test")),
+        names(&|dep| {
+            !has(dep, "optional")
+                && !has(dep, "recommended")
+                && !has(dep, "build")
+                && !has(dep, "test")
+        }),
     );
     object.insert("test_dependencies".into(), names(&|dep| has(dep, "test")));
-    object.insert("recommended_dependencies".into(), names(&|dep| has(dep, "recommended")));
-    object.insert("optional_dependencies".into(), names(&|dep| has(dep, "optional")));
-    object.insert("no_linkage_dependencies".into(), names(&|dep| has(dep, "no_linkage")));
+    object.insert(
+        "recommended_dependencies".into(),
+        names(&|dep| has(dep, "recommended")),
+    );
+    object.insert(
+        "optional_dependencies".into(),
+        names(&|dep| has(dep, "optional")),
+    );
+    object.insert(
+        "no_linkage_dependencies".into(),
+        names(&|dep| has(dep, "no_linkage")),
+    );
     let mut seen: Vec<&DeclaredDep> = Vec::new();
     for dep in deps.iter().filter(|dep| dep.uses_from_macos.is_some()) {
         if !seen.contains(&dep) {
@@ -284,14 +404,21 @@ fn dependency_keys(deps: &[DeclaredDep], object: &mut Map<String, Value>) {
         })
         .collect();
     object.insert("uses_from_macos".into(), uses.into());
-    let bounds: Vec<Value> = seen.iter().map(|dep| dep.uses_from_macos.clone().unwrap_or_default()).collect();
+    let bounds: Vec<Value> = seen
+        .iter()
+        .map(|dep| dep.uses_from_macos.clone().unwrap_or_default())
+        .collect();
     object.insert("uses_from_macos_bounds".into(), bounds.into());
 }
 
 /// `Formula/<shard>/<name>.rb`: `lib` for names starting with `lib`, else
 /// the first character.
 fn ruby_source_path(name: &str) -> String {
-    let shard = if name.starts_with("lib") { "lib".to_owned() } else { name.chars().next().map(String::from).unwrap_or_default() };
+    let shard = if name.starts_with("lib") {
+        "lib".to_owned()
+    } else {
+        name.chars().next().map(String::from).unwrap_or_default()
+    };
     format!("Formula/{shard}/{name}.rb")
 }
 
@@ -304,15 +431,29 @@ fn service(record: &Value, paths: &Paths) -> Value {
             many => Value::Array(many.to_vec()),
         },
         // `run macos: [...], linux: [...]` stays a hash, as brew prints it.
-        _ => record.get("service_run_kwargs").filter(|kwargs| kwargs.is_object()).cloned().unwrap_or(Value::Null),
+        _ => record
+            .get("service_run_kwargs")
+            .filter(|kwargs| kwargs.is_object())
+            .cloned()
+            .unwrap_or(Value::Null),
     };
     let mut values: Map<String, Value> = Map::new();
-    for pair in record.get("service_args").and_then(Value::as_array).into_iter().flatten() {
-        let Some([key, value]) = pair.as_array().map(Vec::as_slice) else { continue };
+    for pair in record
+        .get("service_args")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some([key, value]) = pair.as_array().map(Vec::as_slice) else {
+            continue;
+        };
         let Some(key) = key.as_str() else { continue };
         values.insert(unsymbol(key).to_owned(), value.clone());
     }
-    let name = record.get("service_name_args").filter(|names| names.is_object()).map(decode);
+    let name = record
+        .get("service_name_args")
+        .filter(|names| names.is_object())
+        .map(decode);
     if run.is_null() {
         return match name {
             Some(name) => json!({ "name": name }),
@@ -324,14 +465,33 @@ fn service(record: &Value, paths: &Paths) -> Value {
         out.insert("name".into(), name);
     }
     out.insert("run".into(), expand(&decode(&run), paths));
-    let run_type = values.get("run_type").map_or_else(|| Value::String("immediate".into()), decode);
+    let run_type = values
+        .get("run_type")
+        .map_or_else(|| Value::String("immediate".into()), decode);
     out.insert("run_type".into(), run_type);
     for key in [
-        "interval", "cron", "keep_alive", "launch_only_once", "require_root", "environment_variables", "working_dir",
-        "root_dir", "input_path", "log_path", "error_log_path", "restart_delay", "throttle_interval", "stop_timeout",
-        "nice", "process_type", "macos_legacy_timers", "sockets",
+        "interval",
+        "cron",
+        "keep_alive",
+        "launch_only_once",
+        "require_root",
+        "environment_variables",
+        "working_dir",
+        "root_dir",
+        "input_path",
+        "log_path",
+        "error_log_path",
+        "restart_delay",
+        "throttle_interval",
+        "stop_timeout",
+        "nice",
+        "process_type",
+        "macos_legacy_timers",
+        "sockets",
     ] {
-        let Some(value) = values.get(key) else { continue };
+        let Some(value) = values.get(key) else {
+            continue;
+        };
         let value = match (key, value) {
             ("keep_alive", Value::Bool(always)) => json!({ "always": always }),
             ("sockets", Value::String(text)) => Value::String(text.clone()),
@@ -384,23 +544,41 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
     let name = index.formula_name(id);
     let get = |key: &str| record.get(key);
     let strings = |key: &str| -> Value {
-        get(key).and_then(Value::as_array).map_or_else(|| json!([]), |items| Value::Array(items.iter().map(decode).collect()))
+        get(key).and_then(Value::as_array).map_or_else(
+            || json!([]),
+            |items| Value::Array(items.iter().map(decode).collect()),
+        )
     };
     let mut object = Map::new();
     object.insert("name".into(), name.into());
     object.insert("full_name".into(), name.into());
     object.insert("tap".into(), "homebrew/core".into());
     object.insert("oldnames".into(), strings("oldnames"));
-    let mut aliases: Vec<String> =
-        get("aliases").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let mut aliases: Vec<String> = get("aliases")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     aliases.sort();
     object.insert("aliases".into(), aliases.into());
     object.insert("versioned_formulae".into(), strings("versioned_formulae"));
     object.insert("desc".into(), get("desc").cloned().unwrap_or(Value::Null));
-    object.insert("license".into(), get("license").map_or(Value::Null, |license| license_string(license, false).into()));
-    object.insert("homepage".into(), get("homepage").cloned().unwrap_or(Value::Null));
-    let head_args = get("head_url_args").and_then(Value::as_array).filter(|args| !args.is_empty());
-    let stable_args = get("stable_url_args").and_then(Value::as_array).filter(|args| !args.is_empty());
+    object.insert(
+        "license".into(),
+        get("license").map_or(Value::Null, |license| license_string(license, false).into()),
+    );
+    object.insert(
+        "homepage".into(),
+        get("homepage").cloned().unwrap_or(Value::Null),
+    );
+    let head_args = get("head_url_args")
+        .and_then(Value::as_array)
+        .filter(|args| !args.is_empty());
+    let stable_args = get("stable_url_args")
+        .and_then(Value::as_array)
+        .filter(|args| !args.is_empty());
     let has_bottle = get("bottle_checksum").is_some();
     object.insert(
         "versions".into(),
@@ -410,7 +588,12 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
             "bottle": has_bottle,
         }),
     );
-    let spec = |args: &[Value], key: &str| args.get(1).and_then(|specs| specs.get(key)).cloned().unwrap_or(Value::Null);
+    let spec = |args: &[Value], key: &str| {
+        args.get(1)
+            .and_then(|specs| specs.get(key))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
     let using = |args: &[Value]| {
         args.get(1)
             .and_then(|specs| specs.get(":using"))
@@ -443,10 +626,16 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
         .filter(|patch| patch.get("data").is_none())
         .map(|patch| {
             let mut out = Map::new();
-            out.insert("strip".into(), patch.get("strip").cloned().unwrap_or_else(|| "p1".into()));
+            out.insert(
+                "strip".into(),
+                patch.get("strip").cloned().unwrap_or_else(|| "p1".into()),
+            );
             if let Some(url) = patch.get("url") {
                 out.insert("url".into(), url.clone());
-                out.insert("sha256".into(), patch.get("sha256").cloned().unwrap_or(Value::Null));
+                out.insert(
+                    "sha256".into(),
+                    patch.get("sha256").cloned().unwrap_or(Value::Null),
+                );
                 for key in ["apply", "directory"] {
                     if let Some(value) = patch.get(key) {
                         out.insert(key.into(), value.clone());
@@ -464,23 +653,47 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
         })
         .collect();
     object.insert("patches".into(), patches.into());
-    object.insert("local_patch_checksums".into(), get("local_patch_checksums").cloned().unwrap_or_else(|| json!({})));
-    object.insert("revision".into(), get("revision").cloned().unwrap_or_else(|| 0.into()));
-    object.insert("version_scheme".into(), get("version_scheme").cloned().unwrap_or_else(|| 0.into()));
-    object.insert("compatibility_version".into(), get("compatibility_version").cloned().unwrap_or(Value::Null));
+    object.insert(
+        "local_patch_checksums".into(),
+        get("local_patch_checksums")
+            .cloned()
+            .unwrap_or_else(|| json!({})),
+    );
+    object.insert(
+        "revision".into(),
+        get("revision").cloned().unwrap_or_else(|| 0.into()),
+    );
+    object.insert(
+        "version_scheme".into(),
+        get("version_scheme").cloned().unwrap_or_else(|| 0.into()),
+    );
+    object.insert(
+        "compatibility_version".into(),
+        get("compatibility_version").cloned().unwrap_or(Value::Null),
+    );
     let no_autobump = get("no_autobump_args").filter(|args| args.is_object());
     object.insert("autobump".into(), no_autobump.is_none().into());
     object.insert(
         "no_autobump_message".into(),
-        no_autobump.and_then(|args| args.get(":because")).and_then(Value::as_str).map(|text| unsymbol(text).to_owned()).into(),
+        no_autobump
+            .and_then(|args| args.get(":because"))
+            .and_then(Value::as_str)
+            .map(|text| unsymbol(text).to_owned())
+            .into(),
     );
     object.insert("skip_livecheck".into(), false.into());
     let mut bottle = Map::new();
-    if let (Some(checksum), Some(_)) = (get("bottle_checksum").and_then(Value::as_str), stable_args) {
+    if let (Some(checksum), Some(_)) = (get("bottle_checksum").and_then(Value::as_str), stable_args)
+    {
         let platform_tag = config.platform.bottle_tag();
-        let tag = get("bottle_tag").and_then(Value::as_str).map_or(platform_tag, |tag| unsymbol(tag).to_owned());
-        let cellar = get("bottle_cellar").and_then(Value::as_str).unwrap_or(":any_skip_relocation");
-        let cellar = crate::api::expand_placeholders(cellar.strip_prefix('\\').unwrap_or(cellar), paths);
+        let tag = get("bottle_tag")
+            .and_then(Value::as_str)
+            .map_or(platform_tag, |tag| unsymbol(tag).to_owned());
+        let cellar = get("bottle_cellar")
+            .and_then(Value::as_str)
+            .unwrap_or(":any_skip_relocation");
+        let cellar =
+            crate::api::expand_placeholders(cellar.strip_prefix('\\').unwrap_or(cellar), paths);
         let mut files = Map::new();
         files.insert(
             tag,
@@ -498,12 +711,21 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
     object.insert("bottle".into(), Value::Object(bottle));
     object.insert(
         "pour_bottle_only_if".into(),
-        get("pour_bottle_args").and_then(|args| args.get(":only_if")).and_then(Value::as_str).map(|text| unsymbol(text).to_owned()).into(),
+        get("pour_bottle_args")
+            .and_then(|args| args.get(":only_if"))
+            .and_then(Value::as_str)
+            .map(|text| unsymbol(text).to_owned())
+            .into(),
     );
-    let keg_only_args = get("keg_only_args").and_then(Value::as_array).filter(|args| !args.is_empty());
+    let keg_only_args = get("keg_only_args")
+        .and_then(Value::as_array)
+        .filter(|args| !args.is_empty());
     let keg_only = keg_only_args.is_some_and(|args| {
         config.platform.is_macos()
-            || !matches!(args.first().and_then(Value::as_str), Some(":provided_by_macos" | ":shadowed_by_macos"))
+            || !matches!(
+                args.first().and_then(Value::as_str),
+                Some(":provided_by_macos" | ":shadowed_by_macos")
+            )
     });
     object.insert("keg_only".into(), keg_only.into());
     object.insert(
@@ -515,7 +737,8 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
         }),
     );
     object.insert("options".into(), json!([]));
-    let (stable_deps, stable_reqs) = declared(get("stable_dependencies"), get("stable_uses_from_macos"));
+    let (stable_deps, stable_reqs) =
+        declared(get("stable_dependencies"), get("stable_uses_from_macos"));
     dependency_keys(&stable_deps, &mut object);
     let (head_deps, head_reqs) = if head_args.is_some() {
         declared(get("head_dependencies"), get("head_uses_from_macos"))
@@ -525,7 +748,10 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
     let mut requirements: Vec<(Requirement, Vec<&str>)> = Vec::new();
     for (list, spec_name) in [(stable_reqs, "stable"), (head_reqs, "head")] {
         for requirement in list {
-            match requirements.iter_mut().find(|(known, _)| *known == requirement) {
+            match requirements
+                .iter_mut()
+                .find(|(known, _)| *known == requirement)
+            {
                 Some((_, specs)) => specs.push(spec_name),
                 None => requirements.push((requirement, vec![spec_name])),
             }
@@ -545,20 +771,38 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
         })
         .collect();
     object.insert("requirements".into(), requirements.into());
-    let conflicts = get("conflicts").and_then(Value::as_array).cloned().unwrap_or_default();
+    let conflicts = get("conflicts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     object.insert(
         "conflicts_with".into(),
-        conflicts.iter().filter_map(|conflict| conflict.get(0).cloned()).collect::<Vec<_>>().into(),
+        conflicts
+            .iter()
+            .filter_map(|conflict| conflict.get(0).cloned())
+            .collect::<Vec<_>>()
+            .into(),
     );
     object.insert(
         "conflicts_with_reasons".into(),
         conflicts
             .iter()
-            .map(|conflict| conflict.get(1).and_then(|options| options.get(":because")).cloned().unwrap_or(Value::Null))
+            .map(|conflict| {
+                conflict
+                    .get(1)
+                    .and_then(|options| options.get(":because"))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            })
             .collect::<Vec<_>>()
             .into(),
     );
-    object.insert("link_overwrite".into(), get("link_overwrite_paths").cloned().unwrap_or_else(|| json!([])));
+    object.insert(
+        "link_overwrite".into(),
+        get("link_overwrite_paths")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    );
     let caveats = get("caveats").and_then(Value::as_str).map(|text| {
         let prefix = paths.prefix.to_string_lossy();
         let cellar = paths.cellar.to_string_lossy();
@@ -570,17 +814,35 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
     let rack = super::installed::core_rack(paths, name);
     let installed = rack.as_ref().map(installed_kegs).unwrap_or_default();
     object.insert("installed".into(), installed.into());
-    object.insert("linked_keg".into(), rack.as_ref().and_then(|rack| rack.linked.clone()).into());
-    object.insert("pinned".into(), rack.as_ref().is_some_and(|rack| rack.pinned.is_some()).into());
+    object.insert(
+        "linked_keg".into(),
+        rack.as_ref().and_then(|rack| rack.linked.clone()).into(),
+    );
+    object.insert(
+        "pinned".into(),
+        rack.as_ref()
+            .is_some_and(|rack| rack.pinned.is_some())
+            .into(),
+    );
     object.insert(
         "outdated".into(),
-        rack.as_ref().is_some_and(|rack| !crate::outdated::outdated_kegs(index, rack, id).is_empty()).into(),
+        rack.as_ref()
+            .is_some_and(|rack| !crate::outdated::outdated_kegs(index, rack, id).is_empty())
+            .into(),
     );
     Lifecycle::from_record(&record).insert(&mut object);
-    object.insert("post_install_steps".into(), get("post_install_steps").cloned().unwrap_or_else(|| json!([])));
+    object.insert(
+        "post_install_steps".into(),
+        get("post_install_steps")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    );
     object.insert("post_install_defined".into(), false.into());
     object.insert("service".into(), service(&record, paths));
-    object.insert("tap_git_head".into(), index.meta.formula_tap_git_head.clone().into());
+    object.insert(
+        "tap_git_head".into(),
+        index.meta.formula_tap_git_head.clone().into(),
+    );
     object.insert("ruby_source_path".into(), ruby_source_path(name).into());
     object.insert(
         "ruby_source_checksum".into(),
@@ -632,7 +894,12 @@ fn cask_languages() -> &'static [String] {
             .map(|output| {
                 String::from_utf8_lossy(&output.stdout)
                     .split(['\n', ','])
-                    .map(|item| item.trim().trim_matches(|ch| ch == '"' || ch == '(' || ch == ')').trim().to_owned())
+                    .map(|item| {
+                        item.trim()
+                            .trim_matches(|ch| ch == '"' || ch == '(' || ch == ')')
+                            .trim()
+                            .to_owned()
+                    })
                     .filter(|item| !item.is_empty())
                     .collect()
             })
@@ -646,9 +913,17 @@ fn parse_locale(text: &str) -> (Option<String>, Option<String>, Option<String>) 
     let mut script = None;
     let mut region = None;
     for part in text.split(['-', '_']) {
-        if language.is_none() && (2..=3).contains(&part.len()) && part.chars().all(|ch| ch.is_ascii_lowercase()) {
+        if language.is_none()
+            && (2..=3).contains(&part.len())
+            && part.chars().all(|ch| ch.is_ascii_lowercase())
+        {
             language = Some(part.to_owned());
-        } else if part.len() == 4 && part.chars().next().is_some_and(|ch| ch.is_ascii_uppercase()) {
+        } else if part.len() == 4
+            && part
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_uppercase())
+        {
             script = Some(part.to_owned());
         } else if (part.len() == 2 && part.chars().all(|ch| ch.is_ascii_uppercase()))
             || (part.len() == 3 && part.chars().all(|ch| ch.is_ascii_digit()))
@@ -661,14 +936,25 @@ fn parse_locale(text: &str) -> (Option<String>, Option<String>, Option<String>) 
 
 /// Merge the language variation brew would pick into a cask record.
 fn localize(record: &mut Value) {
-    let Some(variations) = record.get("language_variations").and_then(Value::as_array).cloned() else { return };
+    let Some(variations) = record
+        .get("language_variations")
+        .and_then(Value::as_array)
+        .cloned()
+    else {
+        return;
+    };
     let groups: Vec<(Vec<String>, &Value)> = variations
         .iter()
         .map(|variation| {
             let languages = variation
                 .get(":languages")
                 .and_then(Value::as_array)
-                .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
                 .unwrap_or_default();
             (languages, variation)
         })
@@ -676,7 +962,11 @@ fn localize(record: &mut Value) {
     let mut chosen = None;
     for wanted in cask_languages() {
         let user = parse_locale(wanted);
-        let exact = groups.iter().find(|(languages, _)| languages.iter().any(|candidate| parse_locale(candidate) == user));
+        let exact = groups.iter().find(|(languages, _)| {
+            languages
+                .iter()
+                .any(|candidate| parse_locale(candidate) == user)
+        });
         let partial = || {
             groups.iter().find(|(languages, _)| {
                 languages.iter().any(|candidate| {
@@ -692,8 +982,16 @@ fn localize(record: &mut Value) {
             break;
         }
     }
-    let chosen = chosen.or_else(|| variations.iter().find(|variation| variation.get(":default") == Some(&Value::Bool(true))));
-    let Some(overrides) = chosen.and_then(|variation| variation.get(":overrides")).and_then(Value::as_object).cloned() else {
+    let chosen = chosen.or_else(|| {
+        variations
+            .iter()
+            .find(|variation| variation.get(":default") == Some(&Value::Bool(true)))
+    });
+    let Some(overrides) = chosen
+        .and_then(|variation| variation.get(":overrides"))
+        .and_then(Value::as_object)
+        .cloned()
+    else {
         return;
     };
     if let Some(object) = record.as_object_mut() {
@@ -704,7 +1002,10 @@ fn localize(record: &mut Value) {
 }
 
 /// A cask record with the user's language variation applied, as brew loads it.
-pub fn localized_cask(index: &Index, id: crate::index::CaskId) -> anyhow::Result<crate::api::CaskRecord> {
+pub fn localized_cask(
+    index: &Index,
+    id: crate::index::CaskId,
+) -> anyhow::Result<crate::api::CaskRecord> {
     let mut record: Value = serde_json::from_slice(&index.cask_json(id)?)?;
     localize(&mut record);
     Ok(serde_json::from_value(record)?)
@@ -769,9 +1070,20 @@ fn file_stem(name: &str) -> &str {
 }
 
 /// The `target` brew reports for a relocated artifact.
-fn artifact_target(key: &str, source: &str, target: Option<&str>, appdir: &str, home: &str, prefix: &str) -> Option<String> {
+fn artifact_target(
+    key: &str,
+    source: &str,
+    target: Option<&str>,
+    appdir: &str,
+    home: &str,
+    prefix: &str,
+) -> Option<String> {
     let dir = artifact_dir(key, appdir, home, prefix)?;
-    let basename = source.trim_end_matches('/').rsplit('/').next().unwrap_or(source);
+    let basename = source
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(source);
     let name = target.unwrap_or(basename);
     let name = match key {
         "bash_completion" => file_stem(name).to_owned(),
@@ -804,11 +1116,21 @@ fn artifact_target(key: &str, source: &str, target: Option<&str>, appdir: &str, 
 /// Replace placeholders (`$APPDIR`, `$HOMEBREW_PREFIX`, ...) in every string.
 fn expand_cask(value: &Value, paths: &Paths, appdir: &str) -> Value {
     match value {
-        Value::String(text) => Value::String(crate::api::expand_placeholders(&text.replace("$APPDIR", appdir), paths)),
-        Value::Array(items) => Value::Array(items.iter().map(|item| expand_cask(item, paths, appdir)).collect()),
-        Value::Object(map) => {
-            Value::Object(map.iter().map(|(key, value)| (key.clone(), expand_cask(value, paths, appdir))).collect())
-        }
+        Value::String(text) => Value::String(crate::api::expand_placeholders(
+            &text.replace("$APPDIR", appdir),
+            paths,
+        )),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| expand_cask(item, paths, appdir))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (key.clone(), expand_cask(value, paths, appdir)))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -818,21 +1140,39 @@ fn cask_artifacts(record: &Value, paths: &Paths, appdir: &str) -> Vec<Value> {
     let home = std::env::var("HOME").unwrap_or_default();
     let prefix = paths.prefix.to_string_lossy().into_owned();
     let mut entries: Vec<(u8, Value)> = Vec::new();
-    for raw in record.get("raw_artifacts").and_then(Value::as_array).into_iter().flatten() {
-        let Some(items) = raw.as_array() else { continue };
-        let Some(key) = items.first().and_then(Value::as_str) else { continue };
+    for raw in record
+        .get("raw_artifacts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(items) = raw.as_array() else {
+            continue;
+        };
+        let Some(key) = items.first().and_then(Value::as_str) else {
+            continue;
+        };
         let key = unsymbol(key);
         let mut args: Vec<Value> = Vec::new();
         let mut block = false;
         for item in &items[1..] {
             match item {
                 Value::String(text) if text == ":empty_block" => block = true,
-                Value::Array(list) => args.extend(list.iter().map(|value| expand_cask(&decode(value), paths, appdir))),
+                Value::Array(list) => args.extend(
+                    list.iter()
+                        .map(|value| expand_cask(&decode(value), paths, appdir)),
+                ),
                 other => args.push(expand_cask(&decode(other), paths, appdir)),
             }
         }
         let rank = artifact_rank(key);
-        if block && args.is_empty() && matches!(key, "preflight" | "postflight" | "uninstall_preflight" | "uninstall_postflight") {
+        if block
+            && args.is_empty()
+            && matches!(
+                key,
+                "preflight" | "postflight" | "uninstall_preflight" | "uninstall_postflight"
+            )
+        {
             entries.push((rank, json!({ key: null })));
             continue;
         }
@@ -842,25 +1182,47 @@ fn cask_artifacts(record: &Value, paths: &Paths, appdir: &str) -> Vec<Value> {
                 Some(Value::Object(options)) => {
                     let mut filled = Map::new();
                     for option in ["base_name", "shell_parameter_format", "shells"] {
-                        filled.insert(option.into(), options.get(option).cloned().unwrap_or(Value::Null));
+                        filled.insert(
+                            option.into(),
+                            options.get(option).cloned().unwrap_or(Value::Null),
+                        );
                     }
                     for (option, value) in options.iter() {
-                        filled.entry(option.clone()).or_insert_with(|| value.clone());
+                        filled
+                            .entry(option.clone())
+                            .or_insert_with(|| value.clone());
                     }
                     *options = filled;
                 }
-                _ => args.push(json!({ "base_name": null, "shell_parameter_format": null, "shells": null })),
+                _ => args.push(
+                    json!({ "base_name": null, "shell_parameter_format": null, "shells": null }),
+                ),
             }
             entries.push((rank, json!({ key: args })));
             continue;
         }
         // `to_args` drops blank values.
-        args.retain(|value| !matches!(value, Value::Null) && value != &json!({}) && value != &json!([]) && value != &json!(""));
+        args.retain(|value| {
+            !matches!(value, Value::Null)
+                && value != &json!({})
+                && value != &json!([])
+                && value != &json!("")
+        });
         let mut entry = Map::new();
-        let source = args.first().and_then(Value::as_str).unwrap_or("").to_owned();
-        let target = args.iter().find_map(|value| value.get("target")).and_then(Value::as_str).map(str::to_owned);
+        let source = args
+            .first()
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let target = args
+            .iter()
+            .find_map(|value| value.get("target"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         entry.insert(key.to_owned(), Value::Array(args));
-        if let Some(target) = artifact_target(key, &source, target.as_deref(), appdir, &home, &prefix) {
+        if let Some(target) =
+            artifact_target(key, &source, target.as_deref(), appdir, &home, &prefix)
+        {
             entry.insert("target".into(), target.into());
         }
         entries.push((rank, Value::Object(entry)));
@@ -871,13 +1233,18 @@ fn cask_artifacts(record: &Value, paths: &Paths, appdir: &str) -> Vec<Value> {
 
 /// brew's `depends_on` hash: `macos` as `{">=": ["14"]}` style requirements.
 fn cask_depends_on(record: &Value) -> Value {
-    let Some(args) = record.get("depends_on_args").and_then(Value::as_object) else { return json!({}) };
+    let Some(args) = record.get("depends_on_args").and_then(Value::as_object) else {
+        return json!({});
+    };
     let mut out = Map::new();
     for (key, value) in args {
         let key = unsymbol(key);
         let converted = match key {
             "macos" | "maximum_macos" => {
-                let number = |symbol: &str| macos_version_number(unsymbol(symbol)).unwrap_or_else(|| unsymbol(symbol).to_owned());
+                let number = |symbol: &str| {
+                    macos_version_number(unsymbol(symbol))
+                        .unwrap_or_else(|| unsymbol(symbol).to_owned())
+                };
                 match value {
                     Value::String(symbol) if symbol == ":any" => json!({}),
                     Value::String(symbol) if key == "macos" => json!({ ">=": [number(symbol)] }),
@@ -890,7 +1257,11 @@ fn cask_depends_on(record: &Value) -> Value {
             }
             "arch" => {
                 let arches: Vec<Value> = match value {
-                    Value::Array(list) => list.iter().filter_map(Value::as_str).map(|arch| unsymbol(arch).to_owned()).collect(),
+                    Value::Array(list) => list
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|arch| unsymbol(arch).to_owned())
+                        .collect(),
                     Value::String(arch) => vec![unsymbol(arch).to_owned()],
                     _ => Vec::new(),
                 }
@@ -918,7 +1289,10 @@ pub fn cask(config: &Config, index: &Index, id: crate::index::CaskId) -> anyhow:
     localize(&mut record);
     let appdir = std::env::var("HOMEBREW_CASK_OPTS")
         .ok()
-        .and_then(|opts| opts.split_whitespace().find_map(|opt| opt.strip_prefix("--appdir=").map(str::to_owned)))
+        .and_then(|opts| {
+            opts.split_whitespace()
+                .find_map(|opt| opt.strip_prefix("--appdir=").map(str::to_owned))
+        })
         .unwrap_or_else(|| "/Applications".to_owned());
     let get = |key: &str| record.get(key);
     let mut object = Map::new();
@@ -926,65 +1300,139 @@ pub fn cask(config: &Config, index: &Index, id: crate::index::CaskId) -> anyhow:
     object.insert("full_token".into(), token.into());
     // Old tokens: cask renames, and formulae that migrated to this cask.
     let migrated = format!("homebrew/cask/{token}");
-    let mut old_tokens: Vec<&str> = index.cask_rename_pairs().filter(|(_, new)| *new == token).map(|(old, _)| old).collect();
-    old_tokens.extend(index.formula_migration_pairs().filter(|(_, tap)| *tap == migrated).map(|(old, _)| old));
+    let mut old_tokens: Vec<&str> = index
+        .cask_rename_pairs()
+        .filter(|(_, new)| *new == token)
+        .map(|(old, _)| old)
+        .collect();
+    old_tokens.extend(
+        index
+            .formula_migration_pairs()
+            .filter(|(_, tap)| *tap == migrated)
+            .map(|(old, _)| old),
+    );
     object.insert("old_tokens".into(), old_tokens.into());
     object.insert("tap".into(), "homebrew/cask".into());
-    object.insert("name".into(), get("names").cloned().unwrap_or_else(|| json!([])));
+    object.insert(
+        "name".into(),
+        get("names").cloned().unwrap_or_else(|| json!([])),
+    );
     object.insert("desc".into(), get("desc").cloned().unwrap_or(Value::Null));
-    object.insert("homepage".into(), get("homepage").cloned().unwrap_or(Value::Null));
-    object.insert("url".into(), get("url_args").and_then(|args| args.get(0)).cloned().unwrap_or(Value::Null));
+    object.insert(
+        "homepage".into(),
+        get("homepage").cloned().unwrap_or(Value::Null),
+    );
+    object.insert(
+        "url".into(),
+        get("url_args")
+            .and_then(|args| args.get(0))
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
     // Keys lose their colon; symbol values such as `:fake` are kept as written.
     fn decode_keys(value: &Value) -> Value {
         match value {
-            Value::Object(map) => {
-                Value::Object(
-                    map.iter()
-                        .map(|(key, value)| match (unsymbol(key), value) {
-                            ("using", Value::String(using)) => ("using".to_owned(), Value::String(unsymbol(using).to_owned())),
-                            (key, value) => (key.to_owned(), decode_keys(value)),
-                        })
-                        .collect(),
-                )
-            }
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, value)| match (unsymbol(key), value) {
+                        ("using", Value::String(using)) => (
+                            "using".to_owned(),
+                            Value::String(unsymbol(using).to_owned()),
+                        ),
+                        (key, value) => (key.to_owned(), decode_keys(value)),
+                    })
+                    .collect(),
+            ),
             Value::Array(items) => Value::Array(items.iter().map(decode_keys).collect()),
             other => other.clone(),
         }
     }
-    let url_specs = get("url_kwargs").filter(|specs| specs.is_object()).map_or_else(|| json!({}), decode_keys);
+    let url_specs = get("url_kwargs")
+        .filter(|specs| specs.is_object())
+        .map_or_else(|| json!({}), decode_keys);
     object.insert("url_specs".into(), url_specs);
-    object.insert("version".into(), get("version").and_then(Value::as_str).unwrap_or("latest").into());
+    object.insert(
+        "version".into(),
+        get("version")
+            .and_then(Value::as_str)
+            .unwrap_or("latest")
+            .into(),
+    );
     let no_autobump = get("no_autobump_message").and_then(Value::as_str);
     object.insert("autobump".into(), no_autobump.is_none().into());
-    object.insert("no_autobump_message".into(), no_autobump.map(|text| unsymbol(text).to_owned()).into());
+    object.insert(
+        "no_autobump_message".into(),
+        no_autobump.map(|text| unsymbol(text).to_owned()).into(),
+    );
     object.insert("skip_livecheck".into(), false.into());
     let installed = InstalledCask::read(paths, token);
-    object.insert("installed".into(), installed.as_ref().map(|cask| cask.version.clone()).into());
-    object.insert("installed_time".into(), installed.as_ref().and_then(InstalledCask::install_time).into());
+    object.insert(
+        "installed".into(),
+        installed.as_ref().map(|cask| cask.version.clone()).into(),
+    );
+    object.insert(
+        "installed_time".into(),
+        installed
+            .as_ref()
+            .and_then(InstalledCask::install_time)
+            .into(),
+    );
     let artifacts = cask_artifacts(&record, paths, &appdir);
-    let app_target = artifacts.iter().find(|entry| entry.get("app").is_some()).and_then(|entry| entry.get("target")).and_then(Value::as_str);
+    let app_target = artifacts
+        .iter()
+        .find(|entry| entry.get("app").is_some())
+        .and_then(|entry| entry.get("target"))
+        .and_then(Value::as_str);
     let (bundle_version, bundle_short_version) = app_target
         .and_then(|app| bundle_versions(std::path::Path::new(app)))
         .unwrap_or((None, None));
     object.insert("bundle_version".into(), bundle_version.into());
     object.insert("bundle_short_version".into(), bundle_short_version.into());
-    object.insert("pinned".into(), installed.as_ref().is_some_and(|cask| cask.pinned.is_some()).into());
-    object.insert("pinned_version".into(), installed.as_ref().and_then(|cask| cask.pinned.clone()).into());
-    let outdated = installed
-        .as_ref()
-        .is_some_and(|cask| crate::outdated::cask(index, cask, id, crate::outdated::Greedy::default()).is_some());
+    object.insert(
+        "pinned".into(),
+        installed
+            .as_ref()
+            .is_some_and(|cask| cask.pinned.is_some())
+            .into(),
+    );
+    object.insert(
+        "pinned_version".into(),
+        installed
+            .as_ref()
+            .and_then(|cask| cask.pinned.clone())
+            .into(),
+    );
+    let outdated = installed.as_ref().is_some_and(|cask| {
+        crate::outdated::cask(index, cask, id, crate::outdated::Greedy::default()).is_some()
+    });
     object.insert("outdated".into(), outdated.into());
-    let sha256 = get("sha256").and_then(Value::as_str).map(|sha| unsymbol(sha).to_owned());
+    let sha256 = get("sha256")
+        .and_then(Value::as_str)
+        .map(|sha| unsymbol(sha).to_owned());
     object.insert("sha256".into(), sha256.into());
     object.insert("artifacts".into(), artifacts.into());
-    let caveats = get("raw_caveats").and_then(Value::as_str).map(|text| {
-        crate::api::expand_placeholders(&text.replace("$APPDIR", &appdir), paths)
-    });
+    let caveats = get("raw_caveats")
+        .and_then(Value::as_str)
+        .map(|text| crate::api::expand_placeholders(&text.replace("$APPDIR", &appdir), paths));
     object.insert("caveats".into(), caveats.into());
-    object.insert("caveats_rosetta".into(), get("caveats_rosetta").filter(|value| value.as_bool() == Some(true)).cloned().into());
+    object.insert(
+        "caveats_rosetta".into(),
+        get("caveats_rosetta")
+            .filter(|value| value.as_bool() == Some(true))
+            .cloned()
+            .into(),
+    );
     object.insert("depends_on".into(), cask_depends_on(&record));
-    object.insert("conflicts_with".into(), get("conflicts_with_args").map(decode).unwrap_or(Value::Null));
-    object.insert("container".into(), get("container_args").map(decode).unwrap_or(Value::Null));
+    object.insert(
+        "conflicts_with".into(),
+        get("conflicts_with_args")
+            .map(decode)
+            .unwrap_or(Value::Null),
+    );
+    object.insert(
+        "container".into(),
+        get("container_args").map(decode).unwrap_or(Value::Null),
+    );
     let rename: Vec<Value> = get("renames")
         .and_then(Value::as_array)
         .into_iter()
@@ -992,14 +1440,31 @@ pub fn cask(config: &Config, index: &Index, id: crate::index::CaskId) -> anyhow:
         .map(|pair| json!({ "from": pair.get(0), "to": pair.get(1) }))
         .collect();
     object.insert("rename".into(), rename.into());
-    object.insert("auto_updates".into(), get("auto_updates").filter(|value| value.as_bool() == Some(true)).cloned().into());
+    object.insert(
+        "auto_updates".into(),
+        get("auto_updates")
+            .filter(|value| value.as_bool() == Some(true))
+            .cloned()
+            .into(),
+    );
     Lifecycle::from_record(&record).insert(&mut object);
-    object.insert("tap_git_head".into(), index.meta.cask_tap_git_head.clone().into());
-    object.insert("languages".into(), get("languages").cloned().unwrap_or_else(|| json!([])));
-    object.insert("ruby_source_path".into(), get("ruby_source_path").cloned().unwrap_or(Value::Null));
+    object.insert(
+        "tap_git_head".into(),
+        index.meta.cask_tap_git_head.clone().into(),
+    );
+    object.insert(
+        "languages".into(),
+        get("languages").cloned().unwrap_or_else(|| json!([])),
+    );
+    object.insert(
+        "ruby_source_path".into(),
+        get("ruby_source_path").cloned().unwrap_or(Value::Null),
+    );
     object.insert(
         "ruby_source_checksum".into(),
-        get("ruby_source_checksum").map(decode).unwrap_or_else(|| json!({})),
+        get("ruby_source_checksum")
+            .map(decode)
+            .unwrap_or_else(|| json!({})),
     );
     Ok(Value::Object(object))
 }
@@ -1019,7 +1484,10 @@ fn bundle_versions(app: &std::path::Path) -> Option<(Option<String>, Option<Stri
         .ok()?;
     let info: Value = serde_json::from_slice(&output.stdout).ok()?;
     let field = |key: &str| info.get(key).and_then(Value::as_str).map(str::to_owned);
-    Some((field("CFBundleVersion"), field("CFBundleShortVersionString")))
+    Some((
+        field("CFBundleVersion"),
+        field("CFBundleShortVersionString"),
+    ))
 }
 
 #[cfg(test)]
@@ -1028,16 +1496,29 @@ mod tests {
 
     #[test]
     fn licenses_render_like_spdx() {
-        let all = json!({":all_of": ["BSD-3-Clause", {"GPL-2.0-or-later": {":with": "x-exception"}}]});
-        assert_eq!(license_string(&all, false), "BSD-3-Clause AND (GPL-2.0-or-later WITH x-exception)");
+        let all =
+            json!({":all_of": ["BSD-3-Clause", {"GPL-2.0-or-later": {":with": "x-exception"}}]});
+        assert_eq!(
+            license_string(&all, false),
+            "BSD-3-Clause AND (GPL-2.0-or-later WITH x-exception)"
+        );
         let with = json!({"GPL-3.0-or-later": {":with": "GCC-exception-3.1"}});
-        assert_eq!(license_string(&with, false), "GPL-3.0-or-later WITH GCC-exception-3.1");
-        assert_eq!(license_string(&json!(":public_domain"), false), "LicenseRef-Homebrew-public-domain");
+        assert_eq!(
+            license_string(&with, false),
+            "GPL-3.0-or-later WITH GCC-exception-3.1"
+        );
+        assert_eq!(
+            license_string(&json!(":public_domain"), false),
+            "LicenseRef-Homebrew-public-domain"
+        );
     }
 
     #[test]
     fn symbols_lose_their_colon() {
-        assert_eq!(decode(&json!({":because": ":unmaintained"})), json!({"because": "unmaintained"}));
+        assert_eq!(
+            decode(&json!({":because": ":unmaintained"})),
+            json!({"because": "unmaintained"})
+        );
         assert_eq!(unsymbol("\\:literal"), ":literal");
     }
 }

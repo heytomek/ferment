@@ -45,8 +45,12 @@ impl<'a> World<'a> {
 
     fn installed(&self, dependent: &Dependent) -> bool {
         match dependent {
-            Dependent::Formula(id) => installed::core_rack(self.paths, self.index.formula_name(*id)).is_some(),
-            Dependent::Cask(id) => installed::InstalledCask::read(self.paths, self.index.cask_token(*id)).is_some(),
+            Dependent::Formula(id) => {
+                installed::core_rack(self.paths, self.index.formula_name(*id)).is_some()
+            }
+            Dependent::Cask(id) => {
+                installed::InstalledCask::read(self.paths, self.index.cask_token(*id)).is_some()
+            }
             Dependent::Installed(..) => true,
         }
     }
@@ -60,7 +64,11 @@ impl<'a> World<'a> {
                 formulae
                     .into_iter()
                     .chain(casks)
-                    .map(|name| Dep { id: self.index.resolve_formula(&name), name, tags: DepTags::default() })
+                    .map(|name| Dep {
+                        id: self.index.resolve_formula(&name),
+                        name,
+                        tags: DepTags::default(),
+                    })
                     .collect()
             }
             Dependent::Installed(name, _) => Rack::read(self.paths, name)
@@ -82,11 +90,20 @@ impl<'a> World<'a> {
     }
 
     /// Recursive dependencies (brew's `recursive_dep_includes`).
-    fn recursive(&self, dependent: &Dependent, includes: Includes, memo: &mut Recursive<'_>) -> Vec<Dep> {
+    fn recursive(
+        &self,
+        dependent: &Dependent,
+        includes: Includes,
+        memo: &mut Recursive<'_>,
+    ) -> Vec<Dep> {
         match dependent {
             Dependent::Formula(id) => {
                 let mut fresh = Recursive::new(self.index, includes);
-                if includes.test { fresh.of(*id) } else { memo.of(*id) }
+                if includes.test {
+                    fresh.of(*id)
+                } else {
+                    memo.of(*id)
+                }
             }
             _ => {
                 let mut all = Vec::new();
@@ -118,7 +135,11 @@ impl<'a> World<'a> {
         {
             return names
                 .into_iter()
-                .map(|name| Dep { id: self.index.formula_id(name), name: name.to_owned(), tags: DepTags::default() })
+                .map(|name| Dep {
+                    id: self.index.formula_id(name),
+                    name: name.to_owned(),
+                    tags: DepTags::default(),
+                })
                 .collect();
         }
         self.recursive(dependent, Includes::default(), memo)
@@ -130,10 +151,12 @@ fn resolve_dependents(ctx: &mut Ctx, named: &[String], only: Only) -> Result<Vec
     let index = ctx.index()?;
     named
         .iter()
-        .map(|name| match names::resolve(index, &paths, name, only).map_err(anyhow::Error::msg)? {
-            Package::Formula(id) => Ok(Dependent::Formula(id)),
-            Package::Cask(id) => Ok(Dependent::Cask(id)),
-            Package::Installed { name, full_name } => Ok(Dependent::Installed(name, full_name)),
+        .map(|name| {
+            match names::resolve(index, &paths, name, only).map_err(anyhow::Error::msg)? {
+                Package::Formula(id) => Ok(Dependent::Formula(id)),
+                Package::Cask(id) => Ok(Dependent::Cask(id)),
+                Package::Installed { name, full_name } => Ok(Dependent::Installed(name, full_name)),
+            }
         })
         .collect()
 }
@@ -154,9 +177,13 @@ fn installed_dependents(index: &Index, paths: &Paths, only: Only) -> Vec<Depende
                 all.push(Dependent::Cask(id));
             } else {
                 let tap = cask.receipt(paths).and_then(|receipt| {
-                    receipt.pointer("/source/tap").and_then(|tap| tap.as_str()).map(str::to_owned)
+                    receipt
+                        .pointer("/source/tap")
+                        .and_then(|tap| tap.as_str())
+                        .map(str::to_owned)
                 });
-                let full_name = tap.map_or_else(|| cask.token.clone(), |tap| format!("{tap}/{}", cask.token));
+                let full_name =
+                    tap.map_or_else(|| cask.token.clone(), |tap| format!("{tap}/{}", cask.token));
                 all.push(Dependent::Installed(cask.token.clone(), full_name));
             }
         }
@@ -166,7 +193,8 @@ fn installed_dependents(index: &Index, paths: &Paths, only: Only) -> Vec<Depende
 
 fn display_name(dep: &Dep, full_name: bool, annotate: bool, tree: bool, index: &Index) -> String {
     let mut text = if full_name {
-        dep.id.map_or_else(|| dep.name.clone(), |id| index.formula_name(id).to_owned())
+        dep.id
+            .map_or_else(|| dep.name.clone(), |id| index.formula_name(id).to_owned())
     } else {
         dep.name.clone()
     };
@@ -208,21 +236,31 @@ pub fn deps(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let missing = args.flag(&["--missing"]);
     let for_each = args.flag(&["--for-each"]);
     let prune = args.flag(&["--prune"]);
-    let only = Only::from_flags(args.flag(&["--formula", "--formulae"]), args.flag(&["--cask", "--casks"]))
-        .map_err(anyhow::Error::msg)?;
+    let only = Only::from_flags(
+        args.flag(&["--formula", "--formulae"]),
+        args.flag(&["--cask", "--casks"]),
+    )
+    .map_err(anyhow::Error::msg)?;
     for unsupported in ["--graph", "--dot", "--HEAD"] {
         if args.flag(&[unsupported]) {
-            bail!("`fm deps {unsupported}` is not supported yet. Run `brew deps {unsupported}` for that view");
+            bail!(
+                "`fm deps {unsupported}` is not supported yet. Run `brew deps {unsupported}` for that view"
+            );
         }
     }
     if args.value("--os").is_some() || args.value("--arch").is_some() {
-        bail!("`fm deps --os/--arch` is not supported yet; ferment answers for this platform only. Remove the flag");
+        bail!(
+            "`fm deps --os/--arch` is not supported yet; ferment answers for this platform only. Remove the flag"
+        );
     }
     let named = args.named()?;
     let paths = ctx.config.paths.clone();
     let inputs = resolve_dependents(ctx, &named, only)?;
     let index = ctx.index()?;
-    let world = World { index, paths: &paths };
+    let world = World {
+        index,
+        paths: &paths,
+    };
     let mut memo = Recursive::new(index, includes);
 
     let all_installed = installed_flag || inputs.iter().all(|input| world.installed(input));
@@ -285,7 +323,9 @@ pub fn deps(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         } else if installed_flag {
             installed_dependents(index, &paths, only)
         } else {
-            bail!("This command requires a formula argument. Run `fm deps --tree FORMULA` or `fm deps --tree --installed`");
+            bail!(
+                "This command requires a formula argument. Run `fm deps --tree FORMULA` or `fm deps --tree --installed`"
+            );
         };
         sort_by_name(&mut dependents);
         let mut failed = false;
@@ -293,18 +333,42 @@ pub fn deps(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             writeln!(out, "{}", world.full_name(dependent))?;
             let mut seen: Vec<String> = Vec::new();
             let mut pruned: HashSet<String> = HashSet::new();
-            print_tree(&world, dependent, &mut TreeState { seen: &mut seen, pruned: &mut pruned, failed: &mut failed }, "", recursive, &TreeOptions { includes, full_name, annotate, prune, missing }, &mut out)?;
+            print_tree(
+                &world,
+                dependent,
+                &mut TreeState {
+                    seen: &mut seen,
+                    pruned: &mut pruned,
+                    failed: &mut failed,
+                },
+                "",
+                recursive,
+                &TreeOptions {
+                    includes,
+                    full_name,
+                    annotate,
+                    prune,
+                    missing,
+                },
+                &mut out,
+            )?;
             writeln!(out)?;
         }
         out.flush()?;
         return Ok(u8::from(failed));
     }
 
-    let puts_deps = |dependents: Vec<Dependent>, memo: &mut Recursive<'_>, out: &mut dyn std::io::Write| -> Result<()> {
+    let puts_deps = |dependents: Vec<Dependent>,
+                     memo: &mut Recursive<'_>,
+                     out: &mut dyn std::io::Write|
+     -> Result<()> {
         for dependent in &dependents {
             let mut found = deps_of(dependent, memo);
             found.sort_by(|a, b| a.name.cmp(&b.name));
-            let shown: Vec<String> = found.iter().map(|dep| display_name(dep, full_name, annotate, false, index)).collect();
+            let shown: Vec<String> = found
+                .iter()
+                .map(|dep| display_name(dep, full_name, annotate, false, index))
+                .collect();
             writeln!(out, "{}: {}", world.full_name(dependent), shown.join(" "))?;
         }
         Ok(())
@@ -344,15 +408,23 @@ pub fn deps(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             Some(previous) if union => {
                 let mut merged = previous;
                 for dep in found {
-                    if !merged.iter().any(|known| known.name == dep.name && known.tags == dep.tags) {
+                    if !merged
+                        .iter()
+                        .any(|known| known.name == dep.name && known.tags == dep.tags)
+                    {
                         merged.push(dep);
                     }
                 }
                 merged
             }
-            Some(previous) => {
-                previous.into_iter().filter(|dep| found.iter().any(|other| other.name == dep.name && other.tags == dep.tags)).collect()
-            }
+            Some(previous) => previous
+                .into_iter()
+                .filter(|dep| {
+                    found
+                        .iter()
+                        .any(|other| other.name == dep.name && other.tags == dep.tags)
+                })
+                .collect(),
         });
     }
     let mut shown: Vec<String> = Vec::new();
@@ -406,8 +478,15 @@ fn print_tree(
     state.pruned.insert(name.clone());
     let last = deps.len().saturating_sub(1);
     for (position, dep) in deps.iter().enumerate() {
-        let branch = if position == last { "└──" } else { "├──" };
-        let mut line = format!("{branch} {}", display_name(dep, options.full_name, options.annotate, true, world.index));
+        let branch = if position == last {
+            "└──"
+        } else {
+            "├──"
+        };
+        let mut line = format!(
+            "{branch} {}",
+            display_name(dep, options.full_name, options.annotate, true, world.index)
+        );
         let circular = state.seen.contains(&dep.name);
         let pruned = options.prune && state.pruned.contains(&dep.name);
         if circular {
@@ -422,7 +501,15 @@ fn print_tree(
         }
         let addition = if position == last { "    " } else { "│   " };
         if let Some(id) = dep.id {
-            print_tree(world, &Dependent::Formula(id), state, &format!("{prefix}{addition}"), true, options, out)?;
+            print_tree(
+                world,
+                &Dependent::Formula(id),
+                state,
+                &format!("{prefix}{addition}"),
+                true,
+                options,
+                out,
+            )?;
         }
     }
     state.seen.retain(|seen| *seen != name);
@@ -441,22 +528,33 @@ pub fn uses(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     };
     let include_implicit = args.flag(&["--include-implicit"]);
     args.flag(&["--eval-all"]);
-    let only = Only::from_flags(args.flag(&["--formula", "--formulae"]), args.flag(&["--cask", "--casks"]))
-        .map_err(anyhow::Error::msg)?;
+    let only = Only::from_flags(
+        args.flag(&["--formula", "--formulae"]),
+        args.flag(&["--cask", "--casks"]),
+    )
+    .map_err(anyhow::Error::msg)?;
     let named = args.named()?;
     if named.is_empty() {
-        bail!("Invalid usage: This command requires at least 1 formula argument. Run `fm uses FORMULA`");
+        bail!(
+            "Invalid usage: This command requires at least 1 formula argument. Run `fm uses FORMULA`"
+        );
     }
     let paths = ctx.config.paths.clone();
     let index = ctx.index()?;
-    let world = World { index, paths: &paths };
+    let world = World {
+        index,
+        paths: &paths,
+    };
 
     // The used formulae: (name, possible names). Unknown names warn, like brew.
     let mut used: Vec<(String, Vec<String>)> = Vec::new();
     let mut used_missing = false;
     for name in &named {
         match names::resolve(index, &paths, name, Only::Formula) {
-            Ok(Package::Formula(id)) => used.push((index.formula_name(id).to_owned(), names::possible_names(index, id))),
+            Ok(Package::Formula(id)) => used.push((
+                index.formula_name(id).to_owned(),
+                names::possible_names(index, id),
+            )),
             Ok(Package::Installed { name, .. }) => used.push((name.clone(), vec![name])),
             Ok(Package::Cask(_)) => unreachable!("formula-only resolution returned a cask"),
             Err(message) => {
@@ -466,7 +564,10 @@ pub fn uses(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
     }
     if used_missing {
-        used = named.iter().map(|name| (name.clone(), vec![name.clone()])).collect();
+        used = named
+            .iter()
+            .map(|name| (name.clone(), vec![name.clone()]))
+            .collect();
     }
     let use_runtime = installed_flag
         && !used_missing
@@ -480,16 +581,26 @@ pub fn uses(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let mut found: BTreeSet<String> = BTreeSet::new();
     let uses_all = |deps: &[Dep]| {
         used.iter().all(|(_, possible)| {
-            deps.iter().any(|dep| possible.iter().any(|name| installed::short_name(&dep.name) == name))
+            deps.iter().any(|dep| {
+                possible
+                    .iter()
+                    .any(|name| installed::short_name(&dep.name) == name)
+            })
         })
     };
 
     if use_runtime {
         if only.formulae() {
             for rack in installed::racks(&paths) {
-                let Some(dep_names) = rack.runtime_dependency_names() else { continue };
+                let Some(dep_names) = rack.runtime_dependency_names() else {
+                    continue;
+                };
                 let uses = used.iter().all(|(_, possible)| {
-                    dep_names.iter().any(|dep| possible.iter().any(|name| installed::short_name(dep) == name))
+                    dep_names.iter().any(|dep| {
+                        possible
+                            .iter()
+                            .any(|name| installed::short_name(dep) == name)
+                    })
                 });
                 if uses {
                     found.insert(rack.full_name());
@@ -555,13 +666,20 @@ pub fn leaves(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     args.named()?;
     let paths = ctx.config.paths.clone();
     let index = ctx.index()?;
-    let world = World { index, paths: &paths };
+    let world = World {
+        index,
+        paths: &paths,
+    };
     let racks = installed::racks(&paths);
     let mut memo = Recursive::new(index, Includes::default());
     let mut dep_names: HashSet<String> = HashSet::new();
     for rack in &racks {
         match rack.runtime_dependency_names() {
-            Some(names) => dep_names.extend(names.iter().map(|name| installed::short_name(name).to_owned())),
+            Some(names) => dep_names.extend(
+                names
+                    .iter()
+                    .map(|name| installed::short_name(name).to_owned()),
+            ),
             None => {
                 if let Some(id) = index.formula_id(&rack.name) {
                     dep_names.extend(memo.of(id).into_iter().map(|dep| dep.name));
@@ -572,7 +690,12 @@ pub fn leaves(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     for cask in installed::casks(&paths) {
         if let Some(id) = index.cask_id(&cask.token) {
             let dependent = Dependent::Cask(id);
-            dep_names.extend(world.direct(&dependent, Includes::default()).into_iter().map(|dep| installed::short_name(&dep.name).to_owned()));
+            dep_names.extend(
+                world
+                    .direct(&dependent, Includes::default())
+                    .into_iter()
+                    .map(|dep| installed::short_name(&dep.name).to_owned()),
+            );
         }
     }
     let mut leaves: Vec<String> = racks
@@ -601,7 +724,12 @@ pub fn missing(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let hide_value = args.value("--hide");
     let hiding = hide_value.is_some();
     let hide: Vec<String> = hide_value
-        .map(|list| list.split(',').filter(|item| !item.is_empty()).map(str::to_owned).collect())
+        .map(|list| {
+            list.split(',')
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default();
     let named = args.named()?;
     let paths = ctx.config.paths.clone();
@@ -609,11 +737,17 @@ pub fn missing(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         return Ok(0);
     }
     let index = ctx.index()?;
-    let world = World { index, paths: &paths };
+    let world = World {
+        index,
+        paths: &paths,
+    };
     let (formulae, casks): (Vec<Dependent>, Vec<String>) = if named.is_empty() {
         (
             installed_dependents(index, &paths, Only::Formula),
-            installed::casks(&paths).into_iter().map(|cask| cask.token).collect(),
+            installed::casks(&paths)
+                .into_iter()
+                .map(|cask| cask.token)
+                .collect(),
         )
     } else {
         let mut formulae = Vec::new();
@@ -621,7 +755,9 @@ pub fn missing(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         for name in &named {
             match names::resolve(index, &paths, name, Only::Any).map_err(anyhow::Error::msg)? {
                 Package::Formula(id) => formulae.push(Dependent::Formula(id)),
-                Package::Installed { name, full_name } => formulae.push(Dependent::Installed(name, full_name)),
+                Package::Installed { name, full_name } => {
+                    formulae.push(Dependent::Installed(name, full_name))
+                }
                 Package::Cask(id) => casks.push(index.cask_token(id).to_owned()),
             }
         }
@@ -641,7 +777,8 @@ pub fn missing(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             .map(|dep| dep.name)
             .filter(|full| {
                 let short = installed::short_name(full);
-                let installed = paths.cellar.join(short).is_dir() || paths.opt().join(short).is_dir();
+                let installed =
+                    paths.cellar.join(short).is_dir() || paths.opt().join(short).is_dir();
                 hide.iter().any(|hidden| hidden == short) || !installed
             })
             .collect();
@@ -650,13 +787,26 @@ pub fn missing(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
     }
     for token in &casks {
-        let Some(cask) = installed::InstalledCask::read(&paths, token) else { continue };
-        let Some(receipt) = cask.receipt(&paths) else { continue };
-        let Some(types) = receipt.get("runtime_dependencies").and_then(|deps| deps.as_object()) else { continue };
+        let Some(cask) = installed::InstalledCask::read(&paths, token) else {
+            continue;
+        };
+        let Some(receipt) = cask.receipt(&paths) else {
+            continue;
+        };
+        let Some(types) = receipt
+            .get("runtime_dependencies")
+            .and_then(|deps| deps.as_object())
+        else {
+            continue;
+        };
         let mut missing = Vec::new();
         for (kind, deps) in types {
             for dep in deps.as_array().into_iter().flatten() {
-                let Some(full) = dep.get("full_name").and_then(|name| name.as_str()).filter(|name| !name.is_empty()) else {
+                let Some(full) = dep
+                    .get("full_name")
+                    .and_then(|name| name.as_str())
+                    .filter(|name| !name.is_empty())
+                else {
                     continue;
                 };
                 let short = installed::short_name(full);

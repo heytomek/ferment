@@ -41,7 +41,8 @@ pub fn outdated_kegs(index: &Index, rack: &Rack, id: FormulaId) -> Vec<String> {
     let latest_scheme = index.formula_version_scheme(id);
     let latest = PkgVersion::parse(&index.formula_pkg_version(id));
     let latest_text = index.formula_pkg_version(id);
-    let mut kegs: Vec<(u32, &crate::cellar::Keg)> = rack.kegs.iter().map(|keg| (keg_scheme(keg), keg)).collect();
+    let mut kegs: Vec<(u32, &crate::cellar::Keg)> =
+        rack.kegs.iter().map(|keg| (keg_scheme(keg), keg)).collect();
     for (scheme, keg) in &kegs {
         if Version::new(&keg.version).is_head() {
             return Vec::new();
@@ -53,14 +54,20 @@ pub fn outdated_kegs(index: &Index, rack: &Rack, id: FormulaId) -> Vec<String> {
         if latest_scheme == *scheme && latest.compare(&version) == Ordering::Greater {
             continue;
         }
-        let linked = rack.opt.as_deref() == Some(keg.version.as_str()) || rack.linked.as_deref() == Some(keg.version.as_str());
+        let linked = rack.opt.as_deref() == Some(keg.version.as_str())
+            || rack.linked.as_deref() == Some(keg.version.as_str());
         if !linked && rack.pinned.is_none() {
             continue;
         }
         return Vec::new();
     }
-    kegs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| PkgVersion::parse(&a.1.version).compare(&PkgVersion::parse(&b.1.version))));
-    kegs.into_iter().map(|(_, keg)| keg.version.clone()).collect()
+    kegs.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| PkgVersion::parse(&a.1.version).compare(&PkgVersion::parse(&b.1.version)))
+    });
+    kegs.into_iter()
+        .map(|(_, keg)| keg.version.clone())
+        .collect()
 }
 
 /// The outdated entry of an installed core formula, or `None` when current.
@@ -97,33 +104,53 @@ fn bundle_versions(app: &std::path::Path) -> Option<(Option<String>, Option<Stri
         let end = rest[start..].find("</string>")? + start;
         Some(rest[start..end].trim().to_owned())
     };
-    Some((value("CFBundleShortVersionString"), value("CFBundleVersion")))
+    Some((
+        value("CFBundleShortVersionString"),
+        value("CFBundleVersion"),
+    ))
 }
 
 /// Whether a single-app `auto_updates` cask's app is older than the index's
 /// version (a simplified `auto_updates_bundle_outdated?`).
 fn app_behind(index: &Index, id: CaskId, current: &str) -> bool {
-    let Ok(record) = index.cask_record(id) else { return false };
+    let Ok(record) = index.cask_record(id) else {
+        return false;
+    };
     let apps: Vec<&str> = record
         .raw_artifacts
         .iter()
         .filter(|artifact| artifact.get(0).and_then(|key| key.as_str()) == Some(":app"))
-        .filter_map(|artifact| artifact.get(1).and_then(|args| args.get(0)).and_then(|name| name.as_str()))
+        .filter_map(|artifact| {
+            artifact
+                .get(1)
+                .and_then(|args| args.get(0))
+                .and_then(|name| name.as_str())
+        })
         .collect();
     let [app] = apps.as_slice() else { return false };
     let app_name = app.rsplit('/').next().unwrap_or(app);
     let appdir = std::env::var("HOMEBREW_CASK_OPTS")
         .ok()
         .and_then(|opts| {
-            opts.split_whitespace().find_map(|opt| opt.strip_prefix("--appdir=").map(str::to_owned))
+            opts.split_whitespace()
+                .find_map(|opt| opt.strip_prefix("--appdir=").map(str::to_owned))
         })
         .unwrap_or_else(|| "/Applications".to_owned());
-    let Some((short, long)) = bundle_versions(&std::path::Path::new(&appdir).join(app_name)) else { return false };
-    let versions: Vec<String> = [short.clone(), long.clone()].into_iter().flatten().collect();
+    let Some((short, long)) = bundle_versions(&std::path::Path::new(&appdir).join(app_name)) else {
+        return false;
+    };
+    let versions: Vec<String> = [short.clone(), long.clone()]
+        .into_iter()
+        .flatten()
+        .collect();
     if versions.is_empty() {
         return false;
     }
-    let exact = [versions.clone(), vec![versions.join(","), versions.join("-")]].concat();
+    let exact = [
+        versions.clone(),
+        vec![versions.join(","), versions.join("-")],
+    ]
+    .concat();
     if exact.iter().any(|candidate| candidate == current) {
         return false;
     }
@@ -135,7 +162,12 @@ fn app_behind(index: &Index, id: CaskId, current: &str) -> bool {
 }
 
 /// The outdated entry of an installed cask, or `None` when current.
-pub fn cask(index: &Index, installed: &InstalledCask, id: CaskId, greedy: Greedy) -> Option<Outdated> {
+pub fn cask(
+    index: &Index,
+    installed: &InstalledCask,
+    id: CaskId,
+    greedy: Greedy,
+) -> Option<Outdated> {
     let flags = index.cask_flags(id);
     if flags & cask_flags::DISABLED != 0 || flags & cask_flags::VERSION_LATEST != 0 {
         return None;
@@ -148,7 +180,8 @@ pub fn cask(index: &Index, installed: &InstalledCask, id: CaskId, greedy: Greedy
     let outdated = if !auto_updates || greedy.all || greedy.auto_updates {
         true
     } else {
-        std::env::var_os("HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS").is_none() && app_behind(index, id, current)
+        std::env::var_os("HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS").is_none()
+            && app_behind(index, id, current)
     };
     outdated.then(|| Outdated {
         name: installed.token.clone(),
@@ -173,7 +206,11 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, Paths, Index) {
         let dir = tempfile::tempdir().unwrap();
-        let platform = Platform { os: Os::Macos, arch: Arch::Arm64, macos_version: Some((15, 0)) };
+        let platform = Platform {
+            os: Os::Macos,
+            arch: Arch::Arm64,
+            macos_version: Some((15, 0)),
+        };
         let bytes = crate::index::build(PAYLOAD, &platform, (1, 2)).unwrap();
         let index_path = dir.path().join("index");
         std::fs::write(&index_path, bytes).unwrap();
@@ -189,7 +226,11 @@ mod tests {
         if link {
             std::fs::create_dir_all(paths.opt()).unwrap();
             let _ = std::fs::remove_file(paths.opt().join(name));
-            std::os::unix::fs::symlink(format!("../Cellar/{name}/{version}"), paths.opt().join(name)).unwrap();
+            std::os::unix::fs::symlink(
+                format!("../Cellar/{name}/{version}"),
+                paths.opt().join(name),
+            )
+            .unwrap();
         }
     }
 
@@ -215,7 +256,8 @@ mod tests {
         let rack = Rack::read(&paths, "foo").unwrap();
         assert!(formula(&index, &rack, foo).is_some());
         std::fs::create_dir_all(paths.pinned()).unwrap();
-        std::os::unix::fs::symlink("../../../Cellar/foo/1.2_1", paths.pinned().join("foo")).unwrap();
+        std::os::unix::fs::symlink("../../../Cellar/foo/1.2_1", paths.pinned().join("foo"))
+            .unwrap();
         let rack = Rack::read(&paths, "foo").unwrap();
         assert!(formula(&index, &rack, foo).is_none());
     }
@@ -230,7 +272,13 @@ mod tests {
     }
 
     fn install_cask(paths: &Paths, token: &str, version: &str) -> InstalledCask {
-        let casks = paths.caskroom.join(token).join(".metadata").join(version).join("20260101000000.000").join("Casks");
+        let casks = paths
+            .caskroom
+            .join(token)
+            .join(".metadata")
+            .join(version)
+            .join("20260101000000.000")
+            .join("Casks");
         std::fs::create_dir_all(&casks).unwrap();
         std::fs::write(casks.join(format!("{token}.json")), "{}").unwrap();
         std::fs::create_dir_all(paths.caskroom.join(token).join(version)).unwrap();
@@ -241,12 +289,29 @@ mod tests {
     fn casks_compare_version_strings_and_skip_auto_updates() {
         let (_dir, paths, index) = setup();
         let app = install_cask(&paths, "app", "1.0");
-        let entry = cask(&index, &app, index.cask_id("app").unwrap(), Greedy::default()).unwrap();
+        let entry = cask(
+            &index,
+            &app,
+            index.cask_id("app").unwrap(),
+            Greedy::default(),
+        )
+        .unwrap();
         assert_eq!(entry.installed_versions, ["1.0"]);
         assert_eq!(entry.current_version, "2.0");
         let selfupdating = install_cask(&paths, "selfupdating", "1.0");
         let id = index.cask_id("selfupdating").unwrap();
         assert!(cask(&index, &selfupdating, id, Greedy::default()).is_none());
-        assert!(cask(&index, &selfupdating, id, Greedy { all: true, ..Greedy::default() }).is_some());
+        assert!(
+            cask(
+                &index,
+                &selfupdating,
+                id,
+                Greedy {
+                    all: true,
+                    ..Greedy::default()
+                }
+            )
+            .is_some()
+        );
     }
 }

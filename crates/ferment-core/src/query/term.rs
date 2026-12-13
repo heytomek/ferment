@@ -15,7 +15,10 @@ pub fn stdout_is_tty() -> bool {
 pub fn width() -> usize {
     static WIDTH: OnceLock<usize> = OnceLock::new();
     *WIDTH.get_or_init(|| {
-        if let Some(columns) = std::env::var("COLUMNS").ok().and_then(|text| text.trim().parse().ok()) {
+        if let Some(columns) = std::env::var("COLUMNS")
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+        {
             return columns;
         }
         let run = |program: &str, args: &[&str]| {
@@ -28,7 +31,11 @@ pub fn width() -> usize {
                 .and_then(|output| String::from_utf8(output.stdout).ok())
         };
         run("/bin/stty", &["size"])
-            .and_then(|text| text.split_whitespace().nth(1).and_then(|cols| cols.parse().ok()))
+            .and_then(|text| {
+                text.split_whitespace()
+                    .nth(1)
+                    .and_then(|cols| cols.parse().ok())
+            })
             .or_else(|| run("/usr/bin/tput", &["cols"]).and_then(|text| text.trim().parse().ok()))
             .filter(|cols: &usize| *cols > 0)
             .unwrap_or(80)
@@ -94,7 +101,11 @@ fn color() -> bool {
 }
 
 fn paint(code: &str, text: &str) -> String {
-    if color() { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_owned() }
+    if color() {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_owned()
+    }
 }
 
 fn bold() -> &'static str {
@@ -119,7 +130,11 @@ pub fn pretty_installed(name: &str) -> String {
 
 /// The bold name brew prints for a package that is not installed.
 pub fn pretty_unmarked(name: &str) -> String {
-    if stdout_is_tty() && color() { format!("\x1b[1m{name}\x1b[0m") } else { name.to_owned() }
+    if stdout_is_tty() && color() {
+        format!("\x1b[1m{name}\x1b[0m")
+    } else {
+        name.to_owned()
+    }
 }
 
 /// `name ✘` for a dependency that is needed but not installed.
@@ -210,7 +225,11 @@ fn headline(title: &str, arrow_color: &str) -> String {
 
 /// Underlined URL on a terminal, as brew's `Formatter.url`.
 pub fn url(text: &str) -> String {
-    if color() { format!("\x1b[4m{text}\x1b[24m") } else { text.to_owned() }
+    if color() {
+        format!("\x1b[4m{text}\x1b[24m")
+    } else {
+        text.to_owned()
+    }
 }
 
 /// Format Unix seconds in UTC with a `strftime` pattern.
@@ -231,7 +250,11 @@ pub fn local_date() -> String {
 /// `YYYY-MM-DD` plus `months`, clamped to the month's last day (Ruby's `Date#>>`).
 pub fn add_months(date: &str, months: i32) -> Option<String> {
     let date: jiff::civil::Date = date.parse().ok()?;
-    Some(date.checked_add(jiff::Span::new().months(months)).ok()?.to_string())
+    Some(
+        date.checked_add(jiff::Span::new().months(months))
+            .ok()?
+            .to_string(),
+    )
 }
 
 #[cfg(test)]

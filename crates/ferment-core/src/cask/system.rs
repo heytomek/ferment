@@ -24,7 +24,13 @@ pub struct SysCommand {
 
 impl SysCommand {
     pub fn new(program: &str, args: &[&str]) -> SysCommand {
-        SysCommand { program: program.to_owned(), args: args.iter().map(|arg| arg.to_string()).collect(), sudo: false, env: Vec::new(), input: None }
+        SysCommand {
+            program: program.to_owned(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            sudo: false,
+            env: Vec::new(),
+            input: None,
+        }
     }
 
     pub fn sudo(mut self, sudo: bool) -> SysCommand {
@@ -59,7 +65,11 @@ impl SysCommand {
         self.argv()
             .iter()
             .map(|word| {
-                if !word.is_empty() && word.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_./=:@%+,".contains(ch)) {
+                if !word.is_empty()
+                    && word
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || "-_./=:@%+,".contains(ch))
+                {
                     word.clone()
                 } else {
                     format!("'{}'", word.replace('\'', r"'\''"))
@@ -88,10 +98,16 @@ pub struct Ran {
 pub fn run(command: &SysCommand, dry_run: bool, print_output: bool) -> Result<Ran> {
     if dry_run {
         println!("Would run: {}", command.display());
-        return Ok(Ran { success: true, ..Ran::default() });
+        return Ok(Ran {
+            success: true,
+            ..Ran::default()
+        });
     }
     if cfg!(test) {
-        bail!("test safety guard: refusing to run `{}` during unit tests", command.display());
+        bail!(
+            "test safety guard: refusing to run `{}` during unit tests",
+            command.display()
+        );
     }
     if command.sudo && !sudo_allowed() {
         bail!(
@@ -103,19 +119,32 @@ pub fn run(command: &SysCommand, dry_run: bool, print_output: bool) -> Result<Ra
     let mut process = Command::new(&argv[0]);
     process.args(&argv[1..]);
     if !command.sudo {
-        process.envs(command.env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+        process.envs(
+            command
+                .env
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        );
     }
-    process.stdin(if command.input.is_some() { Stdio::piped() } else { Stdio::null() });
+    process.stdin(if command.input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     if !print_output {
         process.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
-    let mut child = process.spawn().with_context(|| format!("start `{}`", command.display()))?;
+    let mut child = process
+        .spawn()
+        .with_context(|| format!("start `{}`", command.display()))?;
     if let Some(input) = &command.input
         && let Some(mut stdin) = child.stdin.take()
     {
         let _ = stdin.write_all(input.as_bytes());
     }
-    let output = child.wait_with_output().with_context(|| format!("wait for `{}`", command.display()))?;
+    let output = child
+        .wait_with_output()
+        .with_context(|| format!("wait for `{}`", command.display()))?;
     Ok(Ran {
         success: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -138,7 +167,11 @@ mod tests {
 
     #[test]
     fn sudo_prefix_and_quoting() {
-        let mut command = SysCommand::new("/usr/sbin/installer", &["-pkg", "/x/My App.pkg", "-target", "/"]).sudo(true);
+        let mut command = SysCommand::new(
+            "/usr/sbin/installer",
+            &["-pkg", "/x/My App.pkg", "-target", "/"],
+        )
+        .sudo(true);
         command.env.push(("USER".into(), "me".into()));
         assert_eq!(
             command.display(),
@@ -150,6 +183,10 @@ mod tests {
     fn never_runs_in_tests() {
         let error = run(&SysCommand::new("/usr/bin/true", &[]), false, false).unwrap_err();
         assert!(error.to_string().contains("safety guard"));
-        assert!(run(&SysCommand::new("/usr/bin/true", &[]), true, false).unwrap().success);
+        assert!(
+            run(&SysCommand::new("/usr/bin/true", &[]), true, false)
+                .unwrap()
+                .success
+        );
     }
 }

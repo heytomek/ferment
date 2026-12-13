@@ -22,8 +22,13 @@ pub fn metadata_dir(paths: &Paths, token: &str) -> PathBuf {
 }
 
 fn names(dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).collect()
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
 }
 
 /// The installed version: the version whose newest timestamp directory
@@ -32,12 +37,18 @@ pub fn installed_version(paths: &Paths, token: &str) -> Option<String> {
     let metadata = metadata_dir(paths, token);
     let mut best: Option<(String, String)> = None;
     for version in names(&metadata) {
-        if version.starts_with('.') || version.ends_with(".upgrading") || !metadata.join(&version).is_dir() {
+        if version.starts_with('.')
+            || version.ends_with(".upgrading")
+            || !metadata.join(&version).is_dir()
+        {
             continue;
         }
         for stamp in names(&metadata.join(&version)) {
             let casks = metadata.join(&version).join(&stamp).join("Casks");
-            if !CASKFILE_EXTENSIONS.iter().any(|ext| casks.join(format!("{token}.{ext}")).is_file()) {
+            if !CASKFILE_EXTENSIONS
+                .iter()
+                .any(|ext| casks.join(format!("{token}.{ext}")).is_file())
+            {
                 continue;
             }
             if best.as_ref().is_none_or(|(current, _)| stamp > *current) {
@@ -68,14 +79,26 @@ pub fn timestamp() -> String {
 
 /// Write the installed caskfile `Casks/<token>.json` in a new timestamp
 /// directory and remove older timestamp directories of that version.
-pub fn write_caskfile(paths: &Paths, token: &str, version: &str, contents: &Value) -> Result<PathBuf> {
+pub fn write_caskfile(
+    paths: &Paths,
+    token: &str,
+    version: &str,
+    contents: &Value,
+) -> Result<PathBuf> {
     super::guard(&paths.caskroom)?;
     let version_dir = metadata_dir(paths, token).join(version);
     let stamp = timestamp();
     let casks = version_dir.join(&stamp).join("Casks");
-    std::fs::create_dir_all(&casks).with_context(|| format!("create {}. Check that you own {}", casks.display(), paths.caskroom.display()))?;
+    std::fs::create_dir_all(&casks).with_context(|| {
+        format!(
+            "create {}. Check that you own {}",
+            casks.display(),
+            paths.caskroom.display()
+        )
+    })?;
     let file = casks.join(format!("{token}.json"));
-    std::fs::write(&file, serde_json::to_string(contents)?).with_context(|| format!("write {}", file.display()))?;
+    std::fs::write(&file, serde_json::to_string(contents)?)
+        .with_context(|| format!("write {}", file.display()))?;
     for old in names(&version_dir) {
         if old != stamp {
             let _ = std::fs::remove_dir_all(version_dir.join(old));
@@ -90,16 +113,25 @@ pub fn read_json(path: &Path) -> Option<Value> {
 
 pub fn write_json(path: &Path, value: &Value, pretty: bool) -> Result<()> {
     super::guard(path)?;
-    let text = if pretty { serde_json::to_string_pretty(value)? } else { serde_json::to_string(value)? };
+    let text = if pretty {
+        serde_json::to_string_pretty(value)?
+    } else {
+        serde_json::to_string(value)?
+    };
     crate::store::write_atomic(path, text.as_bytes())
 }
 
 pub fn read_config(paths: &Paths, token: &str) -> Option<CaskConfig> {
-    read_json(&metadata_dir(paths, token).join("config.json")).map(|value| CaskConfig::from_json(&value))
+    read_json(&metadata_dir(paths, token).join("config.json"))
+        .map(|value| CaskConfig::from_json(&value))
 }
 
 pub fn write_config(paths: &Paths, token: &str, config: &CaskConfig) -> Result<()> {
-    write_json(&metadata_dir(paths, token).join("config.json"), &config.to_json(), false)
+    write_json(
+        &metadata_dir(paths, token).join("config.json"),
+        &config.to_json(),
+        false,
+    )
 }
 
 pub fn read_receipt(paths: &Paths, token: &str) -> Option<Value> {
@@ -132,7 +164,9 @@ pub struct ReceiptInput<'a> {
 
 /// Build the receipt with brew's key order (`Cask::Tab#to_json`).
 pub fn build_receipt(input: &ReceiptInput<'_>) -> Value {
-    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
     let mut dependencies = Map::new();
     let entries = |list: &[(String, String)]| -> Value {
         list.iter().map(|(name, version)| json!({"full_name": name, "version": version, "declared_directly": true})).collect()
@@ -143,8 +177,15 @@ pub fn build_receipt(input: &ReceiptInput<'_>) -> Value {
     if !input.formula_dependencies.is_empty() {
         dependencies.insert("formula".into(), entries(input.formula_dependencies));
     }
-    let uninstall: Vec<Value> = input.artifacts.iter().filter(|artifact| artifact.has_uninstall_phase()).map(Artifact::to_receipt).collect();
-    let os_version = input.macos_version.map(|(major, minor)| format!("macOS {major}.{minor}"));
+    let uninstall: Vec<Value> = input
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.has_uninstall_phase())
+        .map(Artifact::to_receipt)
+        .collect();
+    let os_version = input
+        .macos_version
+        .map(|(major, minor)| format!("macOS {major}.{minor}"));
     json!({
         "homebrew_version": input.homebrew_version,
         "loaded_from_api": true,
@@ -174,7 +215,12 @@ pub fn build_receipt(input: &ReceiptInput<'_>) -> Value {
 
 /// The pin link `var/homebrew/pinned_casks/<token>`, when present.
 pub fn is_pinned(paths: &Paths, token: &str) -> bool {
-    paths.prefix.join("var/homebrew/pinned_casks").join(token).symlink_metadata().is_ok()
+    paths
+        .prefix
+        .join("var/homebrew/pinned_casks")
+        .join(token)
+        .symlink_metadata()
+        .is_ok()
 }
 
 /// Remove one version's staged files and metadata (brew's
@@ -184,12 +230,21 @@ pub fn purge_version(paths: &Paths, token: &str, version: &str) -> Result<()> {
     super::guard(&paths.caskroom)?;
     let staged = paths.caskroom.join(token).join(version);
     if staged.symlink_metadata().is_ok() {
-        crate::install::make_writable_and_remove(&staged)
-            .with_context(|| format!("remove {}. Remove it yourself with `rm -rf {}`", staged.display(), staged.display()))?;
+        crate::install::make_writable_and_remove(&staged).with_context(|| {
+            format!(
+                "remove {}. Remove it yourself with `rm -rf {}`",
+                staged.display(),
+                staged.display()
+            )
+        })?;
     }
     let metadata = metadata_dir(paths, token);
     let _ = std::fs::remove_dir_all(metadata.join(version));
-    for file in ["INSTALL_RECEIPT.json", "LATEST_DOWNLOAD_SHA256", "config.json"] {
+    for file in [
+        "INSTALL_RECEIPT.json",
+        "LATEST_DOWNLOAD_SHA256",
+        "config.json",
+    ] {
         let _ = std::fs::remove_file(metadata.join(file));
     }
     let _ = std::fs::remove_dir(&metadata);
@@ -202,8 +257,13 @@ pub fn purge_all(paths: &Paths, token: &str) -> Result<()> {
     super::guard(&paths.caskroom)?;
     let rack = paths.caskroom.join(token);
     if rack.symlink_metadata().is_ok() {
-        crate::install::make_writable_and_remove(&rack)
-            .with_context(|| format!("remove {}. Remove it yourself with `rm -rf {}`", rack.display(), rack.display()))?;
+        crate::install::make_writable_and_remove(&rack).with_context(|| {
+            format!(
+                "remove {}. Remove it yourself with `rm -rf {}`",
+                rack.display(),
+                rack.display()
+            )
+        })?;
     }
     Ok(())
 }
@@ -232,14 +292,20 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
         assert_eq!(installed_version(&paths, "x").as_deref(), Some("1.0"));
         // A newer timestamp under another version wins.
-        let newer = metadata_dir(&paths, "x").join("2.0").join("29991231235959.999").join("Casks");
+        let newer = metadata_dir(&paths, "x")
+            .join("2.0")
+            .join("29991231235959.999")
+            .join("Casks");
         std::fs::create_dir_all(&newer).unwrap();
         std::fs::write(newer.join("x.json"), "{}").unwrap();
         assert_eq!(installed_version(&paths, "x").as_deref(), Some("2.0"));
         // Rewriting a version keeps one timestamp directory.
         write_caskfile(&paths, "x", "1.0", &json!({})).unwrap();
         assert_eq!(names(&metadata_dir(&paths, "x").join("1.0")).len(), 1);
-        assert_eq!(installed_casks(&paths), [("x".to_owned(), "2.0".to_owned())]);
+        assert_eq!(
+            installed_casks(&paths),
+            [("x".to_owned(), "2.0".to_owned())]
+        );
         std::fs::create_dir_all(paths.caskroom.join("x/2.0")).unwrap();
         purge_version(&paths, "x", "2.0").unwrap();
         assert_eq!(installed_version(&paths, "x").as_deref(), Some("1.0"));
@@ -256,11 +322,20 @@ mod tests {
 
     #[test]
     fn receipt_has_brew_key_order() {
-        let placeholders = super::super::record::Placeholders { appdir: "/A".into(), prefix: "/P".into(), cellar: "/P/Cellar".into(), home: "/H".into() };
-        let artifacts: Vec<Artifact> = [json!([":binary", ["op"]]), json!([":pkg", ["x.pkg"]]), json!([":zap", {":trash": "~/.config/op"}])]
-            .iter()
-            .filter_map(|tuple| Artifact::from_api(tuple, &placeholders))
-            .collect();
+        let placeholders = super::super::record::Placeholders {
+            appdir: "/A".into(),
+            prefix: "/P".into(),
+            cellar: "/P/Cellar".into(),
+            home: "/H".into(),
+        };
+        let artifacts: Vec<Artifact> = [
+            json!([":binary", ["op"]]),
+            json!([":pkg", ["x.pkg"]]),
+            json!([":zap", {":trash": "~/.config/op"}]),
+        ]
+        .iter()
+        .filter_map(|tuple| Artifact::from_api(tuple, &placeholders))
+        .collect();
         let receipt = build_receipt(&ReceiptInput {
             homebrew_version: "7.0.21",
             tap: "homebrew/cask",
@@ -278,11 +353,23 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "homebrew_version", "loaded_from_api", "loaded_from_internal_api", "uninstall_flight_blocks", "installed_on_request", "time",
-                "runtime_dependencies", "source", "arch", "uninstall_artifacts", "built_on"
+                "homebrew_version",
+                "loaded_from_api",
+                "loaded_from_internal_api",
+                "uninstall_flight_blocks",
+                "installed_on_request",
+                "time",
+                "runtime_dependencies",
+                "source",
+                "arch",
+                "uninstall_artifacts",
+                "built_on"
             ]
         );
-        assert_eq!(receipt["uninstall_artifacts"], json!([{"binary": ["op"]}, {"zap": [{"trash": "~/.config/op"}]}]));
+        assert_eq!(
+            receipt["uninstall_artifacts"],
+            json!([{"binary": ["op"]}, {"zap": [{"trash": "~/.config/op"}]}])
+        );
         assert_eq!(receipt["runtime_dependencies"], json!({}));
         assert_eq!(receipt_artifacts(&receipt).unwrap().len(), 2);
     }

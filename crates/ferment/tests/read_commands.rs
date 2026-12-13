@@ -40,11 +40,20 @@ impl Fixture {
         let jws = internal.join(format!("packages.{TAG}.jws.json"));
         std::fs::write(&jws, b"{}").unwrap();
         let meta = std::fs::metadata(&jws).unwrap();
-        let fingerprint = (meta.len(), meta.mtime() as u64 * 1_000_000_000 + meta.mtime_nsec() as u64);
+        let fingerprint = (
+            meta.len(),
+            meta.mtime() as u64 * 1_000_000_000 + meta.mtime_nsec() as u64,
+        );
         let platform = ferment_core::config::Platform::detect();
         let index = ferment_core::index::build(PAYLOAD, &platform, fingerprint).unwrap();
         std::fs::write(internal.join(format!("packages.{TAG}.fmidx")), index).unwrap();
-        for dir in ["prefix/Cellar", "prefix/Caskroom", "prefix/opt", "prefix/var/homebrew/linked", "prefix/var/homebrew/pinned"] {
+        for dir in [
+            "prefix/Cellar",
+            "prefix/Caskroom",
+            "prefix/opt",
+            "prefix/var/homebrew/linked",
+            "prefix/var/homebrew/pinned",
+        ] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         Fixture { _dir: dir, root }
@@ -71,10 +80,18 @@ impl Fixture {
         });
         std::fs::write(keg.join("INSTALL_RECEIPT.json"), receipt.to_string()).unwrap();
         if linked {
-            for link in [self.prefix().join("opt").join(name), self.prefix().join("var/homebrew/linked").join(name)] {
+            for link in [
+                self.prefix().join("opt").join(name),
+                self.prefix().join("var/homebrew/linked").join(name),
+            ] {
                 let _ = std::fs::remove_file(&link);
-                let depth = if link.parent().unwrap().ends_with("opt") { "../" } else { "../../../" };
-                std::os::unix::fs::symlink(format!("{depth}Cellar/{name}/{version}"), &link).unwrap();
+                let depth = if link.parent().unwrap().ends_with("opt") {
+                    "../"
+                } else {
+                    "../../../"
+                };
+                std::os::unix::fs::symlink(format!("{depth}Cellar/{name}/{version}"), &link)
+                    .unwrap();
             }
         }
     }
@@ -89,7 +106,11 @@ impl Fixture {
 
     fn cask(&self, token: &str, version: &str) {
         let caskroom = self.prefix().join("Caskroom").join(token);
-        let casks = caskroom.join(".metadata").join(version).join("20260101000000.000").join("Casks");
+        let casks = caskroom
+            .join(".metadata")
+            .join(version)
+            .join("20260101000000.000")
+            .join("Casks");
         std::fs::create_dir_all(&casks).unwrap();
         std::fs::write(casks.join(format!("{token}.json")), b"{}").unwrap();
         std::fs::create_dir_all(caskroom.join(version)).unwrap();
@@ -130,12 +151,20 @@ fn list_prints_one_name_per_line_and_fails_for_missing_versions() {
     fixture.keg("libbar", "2.0", true, false, &[]);
     fixture.cask("app", "2.0");
     assert_eq!(stdout(&fixture.run(&["list"])), "foo\nlibbar\napp\n");
-    assert_eq!(stdout(&fixture.run(&["list", "--versions"])), "foo 1.2_1\nlibbar 2.0\napp 2.0\n");
+    assert_eq!(
+        stdout(&fixture.run(&["list", "--versions"])),
+        "foo 1.2_1\nlibbar 2.0\napp 2.0\n"
+    );
     let missing = fixture.run(&["list", "--versions", "foo", "nosuch"]);
     assert_eq!(stdout(&missing), "foo 1.2_1\n");
     assert_eq!(missing.status.code(), Some(1));
     let json = stdout(&fixture.run(&["list", "--versions", "--json"]));
-    assert!(json.starts_with(r#"{"formulae":[{"name":"foo","versions":["1.2_1"],"linked_version":"1.2_1""#), "{json}");
+    assert!(
+        json.starts_with(
+            r#"{"formulae":[{"name":"foo","versions":["1.2_1"],"linked_version":"1.2_1""#
+        ),
+        "{json}"
+    );
 }
 
 #[test]
@@ -153,12 +182,22 @@ fn outdated_reports_older_kegs_and_exits_one_for_named_hits() {
     assert_eq!(named.status.code(), Some(1));
     let current = fixture.run(&["outdated", "libbar"]);
     assert_eq!(current.status.code(), Some(0));
-    let json: serde_json::Value = serde_json::from_slice(&fixture.run(&["outdated", "--json=v2"]).stdout).unwrap();
-    assert_eq!(json["formulae"][0]["installed_versions"], serde_json::json!(["1.1"]));
+    let json: serde_json::Value =
+        serde_json::from_slice(&fixture.run(&["outdated", "--json=v2"]).stdout).unwrap();
+    assert_eq!(
+        json["formulae"][0]["installed_versions"],
+        serde_json::json!(["1.1"])
+    );
     assert_eq!(json["casks"][0]["current_version"], "2.0");
     fixture.pin("foo", "1.1");
-    assert_eq!(stdout(&fixture.run(&["outdated", "-v", "--formula"])), "foo (1.1) < 1.2_1 [pinned at 1.1]\n");
-    assert_eq!(stdout(&fixture.run(&["list", "--pinned", "--versions"])), "foo 1.1\n");
+    assert_eq!(
+        stdout(&fixture.run(&["outdated", "-v", "--formula"])),
+        "foo (1.1) < 1.2_1 [pinned at 1.1]\n"
+    );
+    assert_eq!(
+        stdout(&fixture.run(&["list", "--pinned", "--versions"])),
+        "foo 1.1\n"
+    );
 }
 
 #[test]
@@ -181,12 +220,18 @@ fn deps_uses_and_leaves_follow_the_index_and_receipts() {
     let build = fixture.run(&["deps", "--include-build", "foo"]);
     assert_eq!(stdout(&build), "buildtool\nlibbar\n");
     assert!(stderr(&build).contains("because --include-build was passed"));
-    assert_eq!(stdout(&fixture.run(&["deps", "--tree", "foo"])), "foo\n└── libbar\n\n");
+    assert_eq!(
+        stdout(&fixture.run(&["deps", "--tree", "foo"])),
+        "foo\n└── libbar\n\n"
+    );
     assert_eq!(stdout(&fixture.run(&["uses", "libbar"])), "foo\n");
     fixture.keg("foo", "1.2_1", true, true, &["libbar"]);
     fixture.keg("libbar", "2.0", true, false, &[]);
     assert_eq!(stdout(&fixture.run(&["leaves"])), "foo\n");
-    assert_eq!(stdout(&fixture.run(&["uses", "--installed", "libbar"])), "foo\n");
+    assert_eq!(
+        stdout(&fixture.run(&["uses", "--installed", "libbar"])),
+        "foo\n"
+    );
     let unknown = fixture.run(&["deps", "nosuchthing"]);
     assert_eq!(unknown.status.code(), Some(1));
     assert!(stderr(&unknown).contains("No available formula with the name \"nosuchthing\""));
@@ -199,24 +244,45 @@ fn search_matches_names_and_fails_without_hits() {
     assert_eq!(stdout(&fixture.run(&["search", "app"])), "app\n");
     let none = fixture.run(&["search", "zzzzqq"]);
     assert_eq!(none.status.code(), Some(1));
-    assert_eq!(stderr(&none), "Error: No formulae or casks found for \"zzzzqq\".\n");
-    assert_eq!(stdout(&fixture.run(&["desc", "foo-alias"])), "foo: Foo tool\n");
+    assert_eq!(
+        stderr(&none),
+        "Error: No formulae or casks found for \"zzzzqq\".\n"
+    );
+    assert_eq!(
+        stdout(&fixture.run(&["desc", "foo-alias"])),
+        "foo: Foo tool\n"
+    );
 }
 
 #[test]
 fn info_json_uses_brew_key_order_and_installed_state() {
     let fixture = Fixture::new();
     fixture.keg("foo", "1.2_1", true, true, &["libbar"]);
-    let json: serde_json::Value = serde_json::from_slice(&fixture.run(&["info", "--json=v2", "foo"]).stdout).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_slice(&fixture.run(&["info", "--json=v2", "foo"]).stdout).unwrap();
     let formula = &json["formulae"][0];
-    let keys: Vec<&str> = formula.as_object().unwrap().keys().map(String::as_str).take(4).collect();
+    let keys: Vec<&str> = formula
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .take(4)
+        .collect();
     assert_eq!(keys, ["name", "full_name", "tap", "oldnames"]);
     assert_eq!(formula["dependencies"], serde_json::json!(["libbar"]));
-    assert_eq!(formula["build_dependencies"], serde_json::json!(["buildtool"]));
+    assert_eq!(
+        formula["build_dependencies"],
+        serde_json::json!(["buildtool"])
+    );
     assert_eq!(formula["linked_keg"], "1.2_1");
     assert_eq!(formula["installed"][0]["installed_on_request"], true);
     let human = stdout(&fixture.run(&["info", "foo"]));
-    assert!(human.starts_with("==> foo: stable 1.2 (bottled)\nFoo tool\nhttps://foo.example\nInstalled (on request)\n"), "{human}");
+    assert!(
+        human.starts_with(
+            "==> foo: stable 1.2 (bottled)\nFoo tool\nhttps://foo.example\nInstalled (on request)\n"
+        ),
+        "{human}"
+    );
     assert!(human.contains("Required (1): libbar\n"), "{human}");
 }
 
@@ -224,16 +290,28 @@ fn info_json_uses_brew_key_order_and_installed_state() {
 fn paths_and_shellenv() {
     let fixture = Fixture::new();
     let prefix = fixture.prefix().display().to_string();
-    assert_eq!(stdout(&fixture.run(&["--prefix", "foo-alias"])), format!("{prefix}/opt/foo\n"));
+    assert_eq!(
+        stdout(&fixture.run(&["--prefix", "foo-alias"])),
+        format!("{prefix}/opt/foo\n")
+    );
     let not_installed = fixture.run(&["--prefix", "--installed", "foo"]);
     assert_eq!(not_installed.status.code(), Some(1));
     assert!(stderr(&not_installed).contains("The following formulae are not installed:\nfoo"));
     let bash = stdout(&fixture.run(&["shellenv", "bash"]));
-    assert!(bash.starts_with(&format!("export HOMEBREW_PREFIX=\"{prefix}\";\n")), "{bash}");
-    let already = fixture.run_with_path(&["shellenv", "bash"], &format!("{prefix}/bin:{prefix}/sbin:/usr/bin"));
+    assert!(
+        bash.starts_with(&format!("export HOMEBREW_PREFIX=\"{prefix}\";\n")),
+        "{bash}"
+    );
+    let already = fixture.run_with_path(
+        &["shellenv", "bash"],
+        &format!("{prefix}/bin:{prefix}/sbin:/usr/bin"),
+    );
     assert!(already.stdout.is_empty());
     let cache = stdout(&fixture.run(&["--cache", "foo"]));
-    assert!(cache.ends_with(&format!("--foo--1.2_1.{TAG}.bottle.tar.gz\n")), "{cache}");
+    assert!(
+        cache.ends_with(&format!("--foo--1.2_1.{TAG}.bottle.tar.gz\n")),
+        "{cache}"
+    );
     assert!(Path::new(cache.trim()).starts_with(fixture.root.join("cache/downloads")));
     let version = stdout(&fixture.run(&["--version"]));
     assert!(version.starts_with("Homebrew "), "{version}");

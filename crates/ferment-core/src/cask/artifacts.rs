@@ -36,25 +36,39 @@ pub struct Env<'a> {
 
 /// brew's article for an English artifact name.
 fn article(name: &str) -> &'static str {
-    if name.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" }
+    if name.starts_with(['A', 'E', 'I', 'O', 'U']) {
+        "an"
+    } else {
+        "a"
+    }
 }
 
 fn display_name(path: &Path) -> String {
-    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 impl Env<'_> {
     /// A source path from the record: absolute stays, else inside the
     /// staged path.
     pub fn source(&self, text: &str) -> Result<PathBuf> {
-        if text.starts_with('/') { Ok(PathBuf::from(text)) } else { super::inside(&self.staged, text) }
+        if text.starts_with('/') {
+            Ok(PathBuf::from(text))
+        } else {
+            super::inside(&self.staged, text)
+        }
     }
 
     /// A target from the record: `~` expands, absolute stays, relative is
     /// inside `dir`.
     pub fn resolve(&self, text: &str, dir: &Path) -> PathBuf {
         let path = super::record::expand_tilde(text, &self.home);
-        if path.is_absolute() { path } else { dir.join(path) }
+        if path.is_absolute() {
+            path
+        } else {
+            dir.join(path)
+        }
     }
 
     /// The target of a moved artifact.
@@ -66,12 +80,20 @@ impl Env<'_> {
             (Some(target), None) => {
                 let path = super::record::expand_tilde(target, &self.home);
                 if !path.is_absolute() {
-                    bail!("the {name} target `{target}` must be absolute or start with `~`. The cask record is malformed; report it");
+                    bail!(
+                        "the {name} target `{target}` must be absolute or start with `~`. The cask record is malformed; report it"
+                    );
                 }
                 path
             }
-            (None, Some(key)) => self.config.dir(key).join(source.file_name().context("the artifact source has no file name")?),
-            (None, None) => bail!("the {name} stanza needs a `target:`. The cask record is malformed; report it"),
+            (None, Some(key)) => self.config.dir(key).join(
+                source
+                    .file_name()
+                    .context("the artifact source has no file name")?,
+            ),
+            (None, None) => bail!(
+                "the {name} stanza needs a `target:`. The cask record is malformed; report it"
+            ),
         })
     }
 
@@ -84,38 +106,81 @@ impl Env<'_> {
             self.source(text)?
         };
         let file_name = display_name(&source);
-        let stem = source.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = source
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let prefix = &self.paths.prefix;
         Ok(match artifact.key.as_str() {
             "binary" | "command_wrapper" => {
-                let name = if artifact.key == "binary" { "Binary" } else { "Command Wrapper" };
-                (source, self.resolve(artifact.target().unwrap_or(&file_name), &prefix.join("bin")), name)
+                let name = if artifact.key == "binary" {
+                    "Binary"
+                } else {
+                    "Command Wrapper"
+                };
+                (
+                    source,
+                    self.resolve(artifact.target().unwrap_or(&file_name), &prefix.join("bin")),
+                    name,
+                )
             }
             "manpage" => {
                 let section = manpage_section(&file_name).with_context(|| {
                     format!("`{file_name}` is not a valid man page name (it must end in .1 to .8, .n or .l, optionally .gz). Report the cask")
                 })?;
-                let target = prefix.join("share/man").join(format!("man{section}")).join(&file_name);
+                let target = prefix
+                    .join("share/man")
+                    .join(format!("man{section}"))
+                    .join(&file_name);
                 (source, target, "Manpage")
             }
             "bash_completion" => {
-                let name = artifact.target().map(str::to_owned).unwrap_or_else(|| stem.trim_end_matches(".bash").to_owned());
-                (source, prefix.join("etc/bash_completion.d").join(name), "Bash Completion")
+                let name = artifact
+                    .target()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| stem.trim_end_matches(".bash").to_owned());
+                (
+                    source,
+                    prefix.join("etc/bash_completion.d").join(name),
+                    "Bash Completion",
+                )
             }
             "zsh_completion" => {
                 let name = artifact.target().map(str::to_owned).unwrap_or_else(|| {
                     let stem = stem.trim_end_matches(".zsh");
-                    if stem.starts_with('_') { stem.to_owned() } else { format!("_{stem}") }
+                    if stem.starts_with('_') {
+                        stem.to_owned()
+                    } else {
+                        format!("_{stem}")
+                    }
                 });
-                (source, prefix.join("share/zsh/site-functions").join(name), "Zsh Completion")
+                (
+                    source,
+                    prefix.join("share/zsh/site-functions").join(name),
+                    "Zsh Completion",
+                )
             }
             "fish_completion" => {
-                let name = artifact.target().map(str::to_owned).unwrap_or_else(|| format!("{}.fish", stem.trim_end_matches(".fish")));
-                (source, prefix.join("share/fish/vendor_completions.d").join(name), "Fish Completion")
+                let name = artifact
+                    .target()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{}.fish", stem.trim_end_matches(".fish")));
+                (
+                    source,
+                    prefix.join("share/fish/vendor_completions.d").join(name),
+                    "Fish Completion",
+                )
             }
             "pwsh_completion" => {
-                let name = artifact.target().map(str::to_owned).unwrap_or_else(|| format!("_{}.ps1", stem.trim_start_matches('_')));
-                (source, prefix.join("share/pwsh/completions").join(name), "PowerShell Completion")
+                let name = artifact
+                    .target()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("_{}.ps1", stem.trim_start_matches('_')));
+                (
+                    source,
+                    prefix.join("share/pwsh/completions").join(name),
+                    "PowerShell Completion",
+                )
             }
             other => bail!("`{other}` is not a symlinked artifact"),
         })
@@ -126,24 +191,49 @@ impl Env<'_> {
 pub fn manpage_section(name: &str) -> Option<&str> {
     let name = name.strip_suffix(".gz").unwrap_or(name);
     let (_, section) = name.rsplit_once('.')?;
-    matches!(section, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "n" | "l").then_some(section)
+    matches!(
+        section,
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "n" | "l"
+    )
+    .then_some(section)
 }
 
 /// Move `from` to `to`, copying with `ditto` across volumes.
 fn move_path(from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}. Check that you can write to it", parent.display()))?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "create {}. Check that you can write to it",
+                parent.display()
+            )
+        })?;
     }
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            let status = std::process::Command::new("/usr/bin/ditto").arg(from).arg(to).status().context("start ditto")?;
+            let status = std::process::Command::new("/usr/bin/ditto")
+                .arg(from)
+                .arg(to)
+                .status()
+                .context("start ditto")?;
             if !status.success() {
-                bail!("ditto could not copy {} to {}", from.display(), to.display());
+                bail!(
+                    "ditto could not copy {} to {}",
+                    from.display(),
+                    to.display()
+                );
             }
-            crate::install::make_writable_and_remove(from).with_context(|| format!("remove {} after copying it", from.display()))
+            crate::install::make_writable_and_remove(from)
+                .with_context(|| format!("remove {} after copying it", from.display()))
         }
-        Err(error) => Err(error).with_context(|| format!("move {} to {}. Check that you can write to {}", from.display(), to.display(), to.parent().unwrap_or(to).display())),
+        Err(error) => Err(error).with_context(|| {
+            format!(
+                "move {} to {}. Check that you can write to {}",
+                from.display(),
+                to.display(),
+                to.parent().unwrap_or(to).display()
+            )
+        }),
     }
 }
 
@@ -155,17 +245,35 @@ fn remove_path(path: &Path) -> Result<()> {
     } else {
         std::fs::remove_file(path)
     }
-    .with_context(|| format!("remove {}. Remove it yourself, for example with `sudo rm -rf '{}'`", path.display(), path.display()))
+    .with_context(|| {
+        format!(
+            "remove {}. Remove it yourself, for example with `sudo rm -rf '{}'`",
+            path.display(),
+            path.display()
+        )
+    })
 }
 
 /// `CFBundleShortVersionString` and `CFBundleVersion` of a bundle.
 pub fn bundle_versions(bundle: &Path) -> Option<(String, String)> {
     let plist = bundle.join("Contents/Info.plist");
     let read = |key: &str| -> Option<String> {
-        let output = std::process::Command::new("/usr/bin/plutil").args(["-extract", key, "raw", "-o", "-"]).arg(&plist).output().ok()?;
-        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        let output = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", key, "raw", "-o", "-"])
+            .arg(&plist)
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
-    plist.is_file().then(|| (read("CFBundleShortVersionString").unwrap_or_default(), read("CFBundleVersion").unwrap_or_default()))
+    plist.is_file().then(|| {
+        (
+            read("CFBundleShortVersionString").unwrap_or_default(),
+            read("CFBundleVersion").unwrap_or_default(),
+        )
+    })
 }
 
 /// Install one artifact. Returns `true` when an existing target was adopted
@@ -182,7 +290,8 @@ pub fn install(env: &Env<'_>, artifact: &Artifact) -> Result<bool> {
             let (source, target, name) = env.link_paths(artifact)?;
             link(env, &source, &target, name, true)?;
         }
-        "binary" | "manpage" | "bash_completion" | "zsh_completion" | "fish_completion" | "pwsh_completion" => {
+        "binary" | "manpage" | "bash_completion" | "zsh_completion" | "fish_completion"
+        | "pwsh_completion" => {
             let (source, target, name) = env.link_paths(artifact)?;
             link(env, &source, &target, name, key == "binary")?;
         }
@@ -204,7 +313,8 @@ pub fn uninstall(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
         return uninstall_moved(env, artifact, name);
     }
     match key {
-        "binary" | "command_wrapper" | "manpage" | "bash_completion" | "zsh_completion" | "fish_completion" | "pwsh_completion" => {
+        "binary" | "command_wrapper" | "manpage" | "bash_completion" | "zsh_completion"
+        | "fish_completion" | "pwsh_completion" => {
             let (_, target, name) = env.link_paths(artifact)?;
             unlink(env, &target, name)?;
         }
@@ -220,7 +330,9 @@ pub fn uninstall(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
             }
         }
         "preflight_steps" | "postflight_steps" => super::steps::undo_symlinks(env, artifact)?,
-        "uninstall_preflight_steps" | "uninstall_postflight_steps" => super::steps::run(env, artifact)?,
+        "uninstall_preflight_steps" | "uninstall_postflight_steps" => {
+            super::steps::run(env, artifact)?
+        }
         _ => {}
     }
     Ok(())
@@ -231,25 +343,39 @@ fn install_moved(env: &Env<'_>, artifact: &Artifact, name: &str) -> Result<bool>
     let target = env.moved_target(artifact)?;
     guard(&target)?;
     if source.symlink_metadata().is_err() {
-        bail!("It seems the {name} source '{}' is not there.", source.display());
+        bail!(
+            "It seems the {name} source '{}' is not there.",
+            source.display()
+        );
     }
     if let Ok(meta) = target.symlink_metadata() {
-        let empty_dir = meta.is_dir() && std::fs::read_dir(&target).is_ok_and(|mut entries| entries.next().is_none());
+        let empty_dir = meta.is_dir()
+            && std::fs::read_dir(&target).is_ok_and(|mut entries| entries.next().is_none());
         if empty_dir && !source.is_dir() {
             std::fs::remove_dir(&target)?;
         } else if env.options.adopt {
-            ui::ohai(&format!("Adopting existing {name} at '{}'", target.display()));
+            ui::ohai(&format!(
+                "Adopting existing {name} at '{}'",
+                target.display()
+            ));
             if !env.auto_updates && artifact.key == "app" {
                 let (new, old) = (bundle_versions(&source), bundle_versions(&target));
                 if new != old {
-                    bail!("It seems the existing {name} is different from the one being installed.");
+                    bail!(
+                        "It seems the existing {name} is different from the one being installed."
+                    );
                 }
             }
             remove_path(&source)?;
-            std::os::unix::fs::symlink(&target, &source).with_context(|| format!("link {} to {}", source.display(), target.display()))?;
+            std::os::unix::fs::symlink(&target, &source)
+                .with_context(|| format!("link {} to {}", source.display(), target.display()))?;
             return Ok(true);
         } else if env.options.force {
-            ui::warn(&format!("It seems there is already {} {name} at '{}'; overwriting.", article(name), target.display()));
+            ui::warn(&format!(
+                "It seems there is already {} {name} at '{}'; overwriting.",
+                article(name),
+                target.display()
+            ));
             ui::ohai(&format!("Removing {name} '{}'", target.display()));
             remove_path(&target)?;
         } else {
@@ -262,15 +388,24 @@ fn install_moved(env: &Env<'_>, artifact: &Artifact, name: &str) -> Result<bool>
             );
         }
     }
-    ui::ohai(&format!("Moving {name} '{}' to '{}'", display_name(&source), target.display()));
+    ui::ohai(&format!(
+        "Moving {name} '{}' to '{}'",
+        display_name(&source),
+        target.display()
+    ));
     move_path(&source, &target)?;
-    std::os::unix::fs::symlink(&target, &source).with_context(|| format!("link {} to {}", source.display(), target.display()))?;
+    std::os::unix::fs::symlink(&target, &source)
+        .with_context(|| format!("link {} to {}", source.display(), target.display()))?;
     match artifact.key.as_str() {
         "qlplugin" => {
             let _ = system::run(&SysCommand::new("/usr/bin/qlmanage", &["-r"]), false, false);
         }
         "mdimporter" => {
-            let _ = system::run(&SysCommand::new("/usr/bin/mdimport", &["-r"]).arg(target.to_string_lossy()), false, false);
+            let _ = system::run(
+                &SysCommand::new("/usr/bin/mdimport", &["-r"]).arg(target.to_string_lossy()),
+                false,
+                false,
+            );
         }
         "keyboard_layout" => {
             system::run(&keyboard_cache_purge(), false, false)?;
@@ -282,7 +417,14 @@ fn install_moved(env: &Env<'_>, artifact: &Artifact, name: &str) -> Result<bool>
 
 /// brew's keyboard layout cache purge (needs root).
 pub fn keyboard_cache_purge() -> SysCommand {
-    SysCommand::new("/bin/sh", &["-c", "/bin/rm -f -- /System/Library/Caches/com.apple.IntlDataCache.le*"]).sudo(true)
+    SysCommand::new(
+        "/bin/sh",
+        &[
+            "-c",
+            "/bin/rm -f -- /System/Library/Caches/com.apple.IntlDataCache.le*",
+        ],
+    )
+    .sudo(true)
 }
 
 fn uninstall_moved(env: &Env<'_>, artifact: &Artifact, name: &str) -> Result<()> {
@@ -290,7 +432,11 @@ fn uninstall_moved(env: &Env<'_>, artifact: &Artifact, name: &str) -> Result<()>
     let target = env.moved_target(artifact)?;
     guard(&target)?;
     let source_is_our_link = std::fs::read_link(&source).is_ok_and(|link| link == target);
-    if !source_is_our_link && source.symlink_metadata().is_ok() && !source.is_symlink() && !env.options.force {
+    if !source_is_our_link
+        && source.symlink_metadata().is_ok()
+        && !source.is_symlink()
+        && !env.options.force
+    {
         bail!(
             "It seems there is already {} {name} at '{}'. Remove it, or run `fm uninstall --cask --force {}`",
             article(name),
@@ -305,13 +451,20 @@ fn uninstall_moved(env: &Env<'_>, artifact: &Artifact, name: &str) -> Result<()>
             }
             return Ok(());
         }
-        bail!("It seems the {name} source '{}' is not there.", target.display());
+        bail!(
+            "It seems the {name} source '{}' is not there.",
+            target.display()
+        );
     }
     if env.options.dry_run {
         println!("Would remove {name} '{}'", target.display());
         return Ok(());
     }
-    ui::ohai(&format!("Backing up {name} '{}' to '{}'", display_name(&target), source.display()));
+    ui::ohai(&format!(
+        "Backing up {name} '{}' to '{}'",
+        display_name(&target),
+        source.display()
+    ));
     if source.symlink_metadata().is_ok() {
         remove_path(&source)?;
     }
@@ -320,19 +473,43 @@ fn uninstall_moved(env: &Env<'_>, artifact: &Artifact, name: &str) -> Result<()>
 }
 
 /// Link `target` → `source` with brew's conflict rules.
-fn link(env: &Env<'_>, source: &Path, target: &Path, name: &str, make_executable: bool) -> Result<()> {
+fn link(
+    env: &Env<'_>,
+    source: &Path,
+    target: &Path,
+    name: &str,
+    make_executable: bool,
+) -> Result<()> {
     guard(target)?;
     if let Ok(meta) = target.symlink_metadata() {
         let current = std::fs::read_link(target).ok();
         match current {
             Some(current) if current == source => {
-                ui::ohai(&format!("{name} '{}' is already linked to '{}'", display_name(source), target.display()));
+                ui::ohai(&format!(
+                    "{name} '{}' is already linked to '{}'",
+                    display_name(source),
+                    target.display()
+                ));
                 return Ok(());
             }
-            Some(current) if current.starts_with(env.paths.caskroom.join(env.token)) && (env.options.force || env.options.adopt) => remove_path(target)?,
+            Some(current)
+                if current.starts_with(env.paths.caskroom.join(env.token))
+                    && (env.options.force || env.options.adopt) =>
+            {
+                remove_path(target)?
+            }
             Some(current) if current.starts_with(&env.paths.cellar) => {
-                let formula = current.strip_prefix(&env.paths.cellar).ok().and_then(|rest| rest.iter().next()).map(|part| part.to_string_lossy().into_owned()).unwrap_or_default();
-                ui::warn(&format!("It seems there is already {} {name} at '{}' from formula {formula}; skipping link.", article(name), target.display()));
+                let formula = current
+                    .strip_prefix(&env.paths.cellar)
+                    .ok()
+                    .and_then(|rest| rest.iter().next())
+                    .map(|part| part.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ui::warn(&format!(
+                    "It seems there is already {} {name} at '{}' from formula {formula}; skipping link.",
+                    article(name),
+                    target.display()
+                ));
                 return Ok(());
             }
             _ => {
@@ -346,11 +523,21 @@ fn link(env: &Env<'_>, source: &Path, target: &Path, name: &str, make_executable
             }
         }
     }
-    ui::ohai(&format!("Linking {name} '{}' to '{}'", display_name(source), target.display()));
+    ui::ohai(&format!(
+        "Linking {name} '{}' to '{}'",
+        display_name(source),
+        target.display()
+    ));
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}. Check that you can write to it", parent.display()))?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "create {}. Check that you can write to it",
+                parent.display()
+            )
+        })?;
     }
-    std::os::unix::fs::symlink(source, target).with_context(|| format!("link {} to {}", target.display(), source.display()))?;
+    std::os::unix::fs::symlink(source, target)
+        .with_context(|| format!("link {} to {}", target.display(), source.display()))?;
     if make_executable && let Ok(meta) = std::fs::metadata(source) {
         use std::os::unix::fs::PermissionsExt as _;
         let mode = meta.permissions().mode();
@@ -363,7 +550,9 @@ fn link(env: &Env<'_>, source: &Path, target: &Path, name: &str, make_executable
 }
 
 fn unlink(env: &Env<'_>, target: &Path, name: &str) -> Result<()> {
-    let Ok(link) = std::fs::read_link(target) else { return Ok(()) };
+    let Ok(link) = std::fs::read_link(target) else {
+        return Ok(());
+    };
     if link.starts_with(&env.paths.cellar) {
         return Ok(());
     }
@@ -376,9 +565,17 @@ fn unlink(env: &Env<'_>, target: &Path, name: &str) -> Result<()> {
 }
 
 /// `#!/bin/bash\nKEY="value" exec "<executable>" <args> "$@"`, or `content:`.
-pub fn command_wrapper_script(executable: &str, args: &[String], env: &[(String, String)]) -> String {
+pub fn command_wrapper_script(
+    executable: &str,
+    args: &[String],
+    env: &[(String, String)],
+) -> String {
     let quote = |text: &str| {
-        if !text.is_empty() && text.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_./=:@%+,".contains(ch)) {
+        if !text.is_empty()
+            && text
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "-_./=:@%+,".contains(ch))
+        {
             text.to_owned()
         } else {
             format!("'{}'", text.replace('\'', r"'\''"))
@@ -386,7 +583,14 @@ pub fn command_wrapper_script(executable: &str, args: &[String], env: &[(String,
     };
     let mut line = String::new();
     for (key, value) in env {
-        line.push_str(&format!("{key}=\"{}\" ", value.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`")));
+        line.push_str(&format!(
+            "{key}=\"{}\" ",
+            value
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('$', "\\$")
+                .replace('`', "\\`")
+        ));
     }
     line.push_str(&format!("exec \"{executable}\""));
     for arg in args {
@@ -402,19 +606,33 @@ fn write_command_wrapper(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
     let content = match artifact.kwargs.get("content").and_then(Value::as_str) {
         Some(content) => content.to_owned(),
         None => {
-            let executable = artifact.kwargs.get("executable").and_then(Value::as_str).context("the command_wrapper stanza has no executable")?;
+            let executable = artifact
+                .kwargs
+                .get("executable")
+                .and_then(Value::as_str)
+                .context("the command_wrapper stanza has no executable")?;
             let executable = env.source(executable)?;
             let args: Vec<String> = artifact
                 .kwargs
                 .get("args")
                 .and_then(Value::as_array)
-                .map(|list| list.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|item| item.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default();
             let vars: Vec<(String, String)> = artifact
                 .kwargs
                 .get("env")
                 .and_then(Value::as_object)
-                .map(|map| map.iter().map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned())).collect())
+                .map(|map| {
+                    map.iter()
+                        .map(|(key, value)| {
+                            (key.clone(), value.as_str().unwrap_or_default().to_owned())
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
             command_wrapper_script(&executable.to_string_lossy(), &args, &vars)
         }
@@ -438,13 +656,20 @@ pub struct CompletionRun {
 
 /// For `generate_completions_from_executable`: one run per shell.
 pub fn completion_plan(env: &Env<'_>, artifact: &Artifact) -> Result<Vec<CompletionRun>> {
-    let mut words: Vec<String> = artifact.args.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect();
+    let mut words: Vec<String> = artifact
+        .args
+        .iter()
+        .filter_map(|item| item.as_str().map(str::to_owned))
+        .collect();
     if words.is_empty() {
         bail!("the generate_completions_from_executable stanza has no executable. Report the cask");
     }
     let executable = env.source(&words[0])?;
     words[0] = executable.to_string_lossy().into_owned();
-    let format = artifact.kwargs.get("shell_parameter_format").and_then(Value::as_str);
+    let format = artifact
+        .kwargs
+        .get("shell_parameter_format")
+        .and_then(Value::as_str);
     let base = artifact
         .kwargs
         .get("base_name")
@@ -452,8 +677,13 @@ pub fn completion_plan(env: &Env<'_>, artifact: &Artifact) -> Result<Vec<Complet
         .map(str::to_owned)
         .unwrap_or_else(|| display_name(&executable));
     let shells: Vec<String> = match artifact.kwargs.get("shells").and_then(Value::as_array) {
-        Some(list) => list.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect(),
-        None if format == Some("cobra") => ["bash", "zsh", "fish", "pwsh"].map(str::to_owned).to_vec(),
+        Some(list) => list
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect(),
+        None if format == Some("cobra") => {
+            ["bash", "zsh", "fish", "pwsh"].map(str::to_owned).to_vec()
+        }
         None => ["bash", "zsh", "fish"].map(str::to_owned).to_vec(),
     };
     let prefix = &env.paths.prefix;
@@ -462,10 +692,18 @@ pub fn completion_plan(env: &Env<'_>, artifact: &Artifact) -> Result<Vec<Complet
     for shell in shells {
         let file = match shell.as_str() {
             "bash" => prefix.join("etc/bash_completion.d").join(&base),
-            "zsh" => prefix.join("share/zsh/site-functions").join(format!("_{base}")),
-            "fish" => prefix.join("share/fish/vendor_completions.d").join(format!("{base}.fish")),
-            "pwsh" => prefix.join("share/pwsh/completions").join(format!("_{base}.ps1")),
-            other => bail!("the cask asks for completions for the shell `{other}`; only bash, zsh, fish and pwsh are known. Report the cask"),
+            "zsh" => prefix
+                .join("share/zsh/site-functions")
+                .join(format!("_{base}")),
+            "fish" => prefix
+                .join("share/fish/vendor_completions.d")
+                .join(format!("{base}.fish")),
+            "pwsh" => prefix
+                .join("share/pwsh/completions")
+                .join(format!("_{base}.ps1")),
+            other => bail!(
+                "the cask asks for completions for the shell `{other}`; only bash, zsh, fish and pwsh are known. Report the cask"
+            ),
         };
         let mut command = words.clone();
         let mut extra = vec![("SHELL".to_owned(), shell.clone())];
@@ -474,20 +712,35 @@ pub fn completion_plan(env: &Env<'_>, artifact: &Artifact) -> Result<Vec<Complet
             Some("flag") => command.push(format!("--{shell}")),
             Some("arg") => command.push(format!("--shell={shell}")),
             Some("none") => {}
-            Some("cobra") => command.extend(["completion".to_owned(), if shell == "pwsh" { "powershell".to_owned() } else { shell.clone() }]),
+            Some("cobra") => command.extend([
+                "completion".to_owned(),
+                if shell == "pwsh" {
+                    "powershell".to_owned()
+                } else {
+                    shell.clone()
+                },
+            ]),
             Some("clap") => extra.push(("COMPLETE".to_owned(), shell.clone())),
             Some("click") => extra.push((format!("_{upper}_COMPLETE"), format!("{shell}_source"))),
-            Some("typer") => extra.push((format!("_{upper}_COMPLETE"), format!("complete_{shell}"))),
+            Some("typer") => {
+                extra.push((format!("_{upper}_COMPLETE"), format!("complete_{shell}")))
+            }
             Some(custom) => command.push(format!("{custom}{shell}")),
         }
-        plan.push(CompletionRun { command, file, env: extra });
+        plan.push(CompletionRun {
+            command,
+            file,
+            env: extra,
+        });
     }
     Ok(plan)
 }
 
 fn generate_completions(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
     let plan = completion_plan(env, artifact)?;
-    let Some(CompletionRun { command: first, .. }) = plan.first() else { return Ok(()) };
+    let Some(CompletionRun { command: first, .. }) = plan.first() else {
+        return Ok(());
+    };
     if !env.options.run_scripts {
         ui::warn(&format!(
             "Skipping shell completions generated by running `{}`: FERMENT_CASK_NO_SCRIPTS is set. Unset it and reinstall to generate them",
@@ -495,11 +748,20 @@ fn generate_completions(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
         ));
         return Ok(());
     }
-    for CompletionRun { command, file, env: extra } in plan {
+    for CompletionRun {
+        command,
+        file,
+        env: extra,
+    } in plan
+    {
         guard(&file)?;
         let output = std::process::Command::new(&command[0])
             .args(&command[1..])
-            .envs(extra.iter().map(|(key, value)| (key.as_str(), value.as_str())))
+            .envs(
+                extra
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str())),
+            )
             .stdin(std::process::Stdio::null())
             .output();
         match output {
@@ -507,9 +769,14 @@ fn generate_completions(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
                 if let Some(parent) = file.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                std::fs::write(&file, &output.stdout).with_context(|| format!("write {}", file.display()))?;
+                std::fs::write(&file, &output.stdout)
+                    .with_context(|| format!("write {}", file.display()))?;
             }
-            _ => ui::warn(&format!("Could not generate completions with `{}`; skipping {}.", command.join(" "), file.display())),
+            _ => ui::warn(&format!(
+                "Could not generate completions with `{}`; skipping {}.",
+                command.join(" "),
+                file.display()
+            )),
         }
     }
     Ok(())
@@ -517,19 +784,34 @@ fn generate_completions(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
 
 /// `choices:` as the XML property list `installer -applyChoiceChangesXML` reads.
 pub fn choices_plist(choices: &[Value]) -> String {
-    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<array>\n",
     );
     for choice in choices {
-        let Some(map) = choice.as_object() else { continue };
+        let Some(map) = choice.as_object() else {
+            continue;
+        };
         out.push_str("\t<dict>\n");
         for (key, value) in map {
             out.push_str(&format!("\t\t<key>{}</key>\n", escape(key)));
             match value {
-                Value::Number(number) => out.push_str(&format!("\t\t<integer>{number}</integer>\n")),
-                Value::Bool(flag) => out.push_str(if *flag { "\t\t<true/>\n" } else { "\t\t<false/>\n" }),
-                other => out.push_str(&format!("\t\t<string>{}</string>\n", escape(other.as_str().unwrap_or_default()))),
+                Value::Number(number) => {
+                    out.push_str(&format!("\t\t<integer>{number}</integer>\n"))
+                }
+                Value::Bool(flag) => out.push_str(if *flag {
+                    "\t\t<true/>\n"
+                } else {
+                    "\t\t<false/>\n"
+                }),
+                other => out.push_str(&format!(
+                    "\t\t<string>{}</string>\n",
+                    escape(other.as_str().unwrap_or_default())
+                )),
             }
         }
         out.push_str("\t</dict>\n");
@@ -540,7 +822,11 @@ pub fn choices_plist(choices: &[Value]) -> String {
 
 /// brew's `pkg` command line.
 pub fn pkg_command(pkg: &Path, choices: Option<&Path>, user: &str, verbose: bool) -> SysCommand {
-    let mut command = SysCommand::new("/usr/sbin/installer", &["-pkg"]).arg(pkg.to_string_lossy()).arg("-target").arg("/").sudo(true);
+    let mut command = SysCommand::new("/usr/sbin/installer", &["-pkg"])
+        .arg(pkg.to_string_lossy())
+        .arg("-target")
+        .arg("/")
+        .sudo(true);
     for key in ["LOGNAME", "USER", "USERNAME"] {
         command.env.push((key.to_owned(), user.to_owned()));
     }
@@ -548,7 +834,9 @@ pub fn pkg_command(pkg: &Path, choices: Option<&Path>, user: &str, verbose: bool
         command = command.arg("-verboseR");
     }
     if let Some(choices) = choices {
-        command = command.arg("-applyChoiceChangesXML").arg(choices.to_string_lossy());
+        command = command
+            .arg("-applyChoiceChangesXML")
+            .arg(choices.to_string_lossy());
     }
     command
 }
@@ -557,22 +845,39 @@ fn install_pkg(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
     let pkg = env.source(artifact.source()?)?;
     if pkg.symlink_metadata().is_err() {
         let found: Vec<String> = std::fs::read_dir(&env.staged)
-            .map(|entries| entries.flatten().map(|entry| format!("'{}'", entry.path().display())).collect())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| format!("'{}'", entry.path().display()))
+                    .collect()
+            })
             .unwrap_or_default();
-        bail!("Could not find PKG source file '{}', found {} instead.", pkg.display(), super::record::sentence(&found));
+        bail!(
+            "Could not find PKG source file '{}', found {} instead.",
+            pkg.display(),
+            super::record::sentence(&found)
+        );
     }
-    ui::ohai(&format!("Running installer for {} with `sudo` (which may request your password)...", env.token));
+    ui::ohai(&format!(
+        "Running installer for {} with `sudo` (which may request your password)...",
+        env.token
+    ));
     let choices = artifact.kwargs.get("choices").and_then(Value::as_array);
     let choices_file = match choices {
         Some(list) => {
             let path = env.temp.join(format!("{}-choices.xml", env.token));
-            std::fs::write(&path, choices_plist(list)).with_context(|| format!("write {}", path.display()))?;
+            std::fs::write(&path, choices_plist(list))
+                .with_context(|| format!("write {}", path.display()))?;
             Some(path)
         }
         None => None,
     };
     let user = std::env::var("USER").unwrap_or_default();
-    system::run_checked(&pkg_command(&pkg, choices_file.as_deref(), &user, env.options.verbose), env.options.dry_run, true)?;
+    system::run_checked(
+        &pkg_command(&pkg, choices_file.as_deref(), &user, env.options.verbose),
+        env.options.dry_run,
+        true,
+    )?;
     Ok(())
 }
 
@@ -581,23 +886,49 @@ fn install_pkg(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
 pub fn script_command(env: &Env<'_>, script: &Value) -> Result<(SysCommand, bool, bool)> {
     let (executable, map) = match script {
         Value::String(text) => (text.as_str(), None),
-        Value::Object(map) => (map.get("executable").and_then(Value::as_str).context("the script stanza has no executable. Report the cask")?, Some(map)),
+        Value::Object(map) => (
+            map.get("executable")
+                .and_then(Value::as_str)
+                .context("the script stanza has no executable. Report the cask")?,
+            Some(map),
+        ),
         _ => bail!("the script stanza is malformed. Report the cask"),
     };
-    let path = if executable.contains('/') { env.source(executable)? } else { PathBuf::from(executable) };
+    let path = if executable.contains('/') {
+        env.source(executable)?
+    } else {
+        PathBuf::from(executable)
+    };
     let get = |key: &str| map.and_then(|map| map.get(key));
     let mut command = SysCommand::new(&path.to_string_lossy(), &[]);
     if let Some(args) = get("args").and_then(Value::as_array) {
-        command.args.extend(args.iter().filter_map(|arg| arg.as_str().map(str::to_owned)));
+        command.args.extend(
+            args.iter()
+                .filter_map(|arg| arg.as_str().map(str::to_owned)),
+        );
     }
     command.sudo = get("sudo").and_then(Value::as_bool).unwrap_or(false);
     command.input = match get("input") {
         Some(Value::String(text)) => Some(format!("{text}\n")),
-        Some(Value::Array(lines)) => Some(lines.iter().filter_map(Value::as_str).map(|line| format!("{line}\n")).collect()),
+        Some(Value::Array(lines)) => Some(
+            lines
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|line| format!("{line}\n"))
+                .collect(),
+        ),
         _ => None,
     };
     let prefix = &env.paths.prefix;
-    command.env.push(("PATH".to_owned(), format!("{}:{}:{}", prefix.join("bin").display(), prefix.join("sbin").display(), std::env::var("PATH").unwrap_or_default())));
+    command.env.push((
+        "PATH".to_owned(),
+        format!(
+            "{}:{}:{}",
+            prefix.join("bin").display(),
+            prefix.join("sbin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        ),
+    ));
     let must_succeed = get("must_succeed").and_then(Value::as_bool).unwrap_or(true);
     let print_stderr = get("print_stderr").and_then(Value::as_bool).unwrap_or(true);
     Ok((command, must_succeed, print_stderr))
@@ -613,7 +944,9 @@ fn run_installer(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
         );
         return Ok(());
     }
-    let Some(script) = artifact.kwargs.get("script") else { return Ok(()) };
+    let Some(script) = artifact.kwargs.get("script") else {
+        return Ok(());
+    };
     let (command, must_succeed, _) = script_command(env, script)?;
     ui::ohai(&format!("Running installer script '{}'", command.program));
     if !env.options.run_scripts && !env.options.dry_run {
@@ -631,19 +964,31 @@ fn run_installer(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
     }
     let ran = system::run(&command, env.options.dry_run, true)?;
     if must_succeed && !ran.success {
-        bail!("the installer script {} of {} failed. Run it yourself to see why: {}", command.program, env.token, command.display());
+        bail!(
+            "the installer script {} of {} failed. Run it yourself to see why: {}",
+            command.program,
+            env.token,
+            command.display()
+        );
     }
     Ok(())
 }
 
 fn write_generated_script(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
     let path = super::inside(&env.staged, artifact.source()?)?;
-    let content = artifact.kwargs.get("content").and_then(Value::as_str).unwrap_or_default();
+    let content = artifact
+        .kwargs
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let mut current = env.staged.clone();
     for part in path.strip_prefix(&env.staged).unwrap_or(&path).iter() {
         current.push(part);
         if current.is_symlink() {
-            bail!("the generated script path {} goes through a symlink. Report the cask", path.display());
+            bail!(
+                "the generated script path {} goes through a symlink. Report the cask",
+                path.display()
+            );
         }
     }
     if let Some(parent) = path.parent() {
@@ -688,8 +1033,19 @@ mod tests {
             _ => None,
         });
         let mut config = CaskConfig::defaults(&root.join("home"));
-        config.explicit.insert("appdir".into(), root.join("Applications").to_string_lossy().into_owned().into());
-        Fixture { _dir: dir, root, paths, config }
+        config.explicit.insert(
+            "appdir".into(),
+            root.join("Applications")
+                .to_string_lossy()
+                .into_owned()
+                .into(),
+        );
+        Fixture {
+            _dir: dir,
+            root,
+            paths,
+            config,
+        }
     }
 
     fn env<'a>(fixture: &'a Fixture, options: &'a CaskOptions) -> Env<'a> {
@@ -731,12 +1087,18 @@ mod tests {
         assert!(!install(&env, &app).unwrap());
         let target = fixture.root.join("Applications/Demo.app");
         assert!(target.join("Contents/Info.plist").is_file());
-        assert_eq!(std::fs::read_link(env.staged.join("Demo.app")).unwrap(), target);
+        assert_eq!(
+            std::fs::read_link(env.staged.join("Demo.app")).unwrap(),
+            target
+        );
         // A second install finds the app already there.
         std::fs::remove_file(env.staged.join("Demo.app")).unwrap();
         std::fs::create_dir_all(env.staged.join("Demo.app")).unwrap();
         let error = install(&env, &app).unwrap_err().to_string();
-        assert!(error.contains("It seems there is already an App at"), "{error}");
+        assert!(
+            error.contains("It seems there is already an App at"),
+            "{error}"
+        );
         std::fs::remove_dir_all(env.staged.join("Demo.app")).unwrap();
         std::os::unix::fs::symlink(&target, env.staged.join("Demo.app")).unwrap();
         uninstall(&env, &app).unwrap();
@@ -755,13 +1117,25 @@ mod tests {
         let target = fixture.paths.prefix.join("bin/op");
         assert_eq!(std::fs::read_link(&target).unwrap(), env.staged.join("op"));
         use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(std::fs::metadata(env.staged.join("op")).unwrap().permissions().mode() & 0o111, 0o111);
+        assert_eq!(
+            std::fs::metadata(env.staged.join("op"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o111,
+            0o111
+        );
         // Linking again is a no-op.
         install(&env, &binary).unwrap();
         uninstall(&env, &binary).unwrap();
         assert!(target.symlink_metadata().is_err());
         std::fs::write(&target, b"foreign").unwrap();
-        assert!(install(&env, &binary).unwrap_err().to_string().contains("already a Binary"));
+        assert!(
+            install(&env, &binary)
+                .unwrap_err()
+                .to_string()
+                .contains("already a Binary")
+        );
         // A foreign regular file is never removed by uninstall.
         uninstall(&env, &binary).unwrap();
         assert!(target.is_file());
@@ -774,13 +1148,34 @@ mod tests {
         let env = env(&fixture, &options);
         let prefix = &fixture.paths.prefix;
         let cases = [
-            (json!([":manpage", ["$APPDIR/X.app/x.1.gz"]]), prefix.join("share/man/man1/x.1.gz")),
-            (json!([":bash_completion", ["docker.bash-completion"]]), prefix.join("etc/bash_completion.d/docker")),
-            (json!([":zsh_completion", ["docker.zsh-completion"]]), prefix.join("share/zsh/site-functions/_docker")),
-            (json!([":zsh_completion", ["_docker"]]), prefix.join("share/zsh/site-functions/_docker")),
-            (json!([":fish_completion", ["x.fish"]]), prefix.join("share/fish/vendor_completions.d/x.fish")),
-            (json!([":binary", ["bin/tool"], {":target": "tool2"}]), prefix.join("bin/tool2")),
-            (json!([":command_wrapper", ["firefox"], {":executable": "$APPDIR/Firefox.app/Contents/MacOS/firefox"}]), prefix.join("bin/firefox")),
+            (
+                json!([":manpage", ["$APPDIR/X.app/x.1.gz"]]),
+                prefix.join("share/man/man1/x.1.gz"),
+            ),
+            (
+                json!([":bash_completion", ["docker.bash-completion"]]),
+                prefix.join("etc/bash_completion.d/docker"),
+            ),
+            (
+                json!([":zsh_completion", ["docker.zsh-completion"]]),
+                prefix.join("share/zsh/site-functions/_docker"),
+            ),
+            (
+                json!([":zsh_completion", ["_docker"]]),
+                prefix.join("share/zsh/site-functions/_docker"),
+            ),
+            (
+                json!([":fish_completion", ["x.fish"]]),
+                prefix.join("share/fish/vendor_completions.d/x.fish"),
+            ),
+            (
+                json!([":binary", ["bin/tool"], {":target": "tool2"}]),
+                prefix.join("bin/tool2"),
+            ),
+            (
+                json!([":command_wrapper", ["firefox"], {":executable": "$APPDIR/Firefox.app/Contents/MacOS/firefox"}]),
+                prefix.join("bin/firefox"),
+            ),
         ];
         for (tuple, expected) in cases {
             let (_, target, _) = env.link_paths(&artifact(tuple, &fixture)).unwrap();
@@ -788,9 +1183,18 @@ mod tests {
         }
         assert!(manpage_section("x.9").is_none());
         let font = artifact(json!([":font", ["ttf/FiraCode-Bold.ttf"]]), &fixture);
-        assert_eq!(env.moved_target(&font).unwrap(), fixture.root.join("home/Library/Fonts/FiraCode-Bold.ttf"));
-        let generic = artifact(json!([":artifact", ["x"], {":target": "/$HOME/Library/X"}]), &fixture);
-        assert_eq!(env.moved_target(&generic).unwrap(), fixture.root.join("home/Library/X"));
+        assert_eq!(
+            env.moved_target(&font).unwrap(),
+            fixture.root.join("home/Library/Fonts/FiraCode-Bold.ttf")
+        );
+        let generic = artifact(
+            json!([":artifact", ["x"], {":target": "/$HOME/Library/X"}]),
+            &fixture,
+        );
+        assert_eq!(
+            env.moved_target(&generic).unwrap(),
+            fixture.root.join("home/Library/X")
+        );
     }
 
     #[test]
@@ -798,26 +1202,55 @@ mod tests {
         let fixture = fixture();
         let options = CaskOptions::default();
         let env = env(&fixture, &options);
-        let plain = artifact(json!([":generate_completions_from_executable", ["op", "completion"], {":shells": [":bash", ":zsh"]}]), &fixture);
+        let plain = artifact(
+            json!([":generate_completions_from_executable", ["op", "completion"], {":shells": [":bash", ":zsh"]}]),
+            &fixture,
+        );
         let plan = completion_plan(&env, &plain).unwrap();
-        assert_eq!(plan[0].command, [env.staged.join("op").to_string_lossy().into_owned(), "completion".into(), "bash".into()]);
-        assert_eq!(plan[0].file, fixture.paths.prefix.join("etc/bash_completion.d/op"));
-        assert_eq!(plan[1].file, fixture.paths.prefix.join("share/zsh/site-functions/_op"));
-        let cobra = artifact(json!([":generate_completions_from_executable", ["/opt/x/apx"], {":shell_parameter_format": ":cobra"}]), &fixture);
+        assert_eq!(
+            plan[0].command,
+            [
+                env.staged.join("op").to_string_lossy().into_owned(),
+                "completion".into(),
+                "bash".into()
+            ]
+        );
+        assert_eq!(
+            plan[0].file,
+            fixture.paths.prefix.join("etc/bash_completion.d/op")
+        );
+        assert_eq!(
+            plan[1].file,
+            fixture.paths.prefix.join("share/zsh/site-functions/_op")
+        );
+        let cobra = artifact(
+            json!([":generate_completions_from_executable", ["/opt/x/apx"], {":shell_parameter_format": ":cobra"}]),
+            &fixture,
+        );
         let plan = completion_plan(&env, &cobra).unwrap();
         assert_eq!(plan.len(), 4);
         assert_eq!(plan[3].command, ["/opt/x/apx", "completion", "powershell"]);
-        assert_eq!(plan[3].file, fixture.paths.prefix.join("share/pwsh/completions/_apx.ps1"));
+        assert_eq!(
+            plan[3].file,
+            fixture.paths.prefix.join("share/pwsh/completions/_apx.ps1")
+        );
     }
 
     #[test]
     fn pkg_and_script_command_lines() {
-        let command = pkg_command(Path::new("/C/x/1.0/My.pkg"), Some(Path::new("/t/choices.xml")), "me", false);
+        let command = pkg_command(
+            Path::new("/C/x/1.0/My.pkg"),
+            Some(Path::new("/t/choices.xml")),
+            "me",
+            false,
+        );
         assert_eq!(
             command.display(),
             "/usr/bin/sudo -u root -E LOGNAME=me USER=me USERNAME=me -- /usr/sbin/installer -pkg /C/x/1.0/My.pkg -target / -applyChoiceChangesXML /t/choices.xml"
         );
-        let plist = choices_plist(&[json!({"choiceIdentifier": "bing", "choiceAttribute": "selected", "attributeSetting": 0})]);
+        let plist = choices_plist(&[
+            json!({"choiceIdentifier": "bing", "choiceAttribute": "selected", "attributeSetting": 0}),
+        ]);
         assert!(plist.contains("<key>attributeSetting</key>\n\t\t<integer>0</integer>"));
         let fixture = fixture();
         let options = CaskOptions::default();
@@ -826,14 +1259,26 @@ mod tests {
             script_command(&env, &json!({"executable": "Install.app/Contents/MacOS/Install", "args": ["--mode=silent"], "sudo": true, "must_succeed": false})).unwrap();
         assert!(!must_succeed);
         assert!(script.sudo);
-        assert_eq!(script.program, env.staged.join("Install.app/Contents/MacOS/Install").to_string_lossy());
+        assert_eq!(
+            script.program,
+            env.staged
+                .join("Install.app/Contents/MacOS/Install")
+                .to_string_lossy()
+        );
         assert_eq!(script.args, ["--mode=silent"]);
     }
 
     #[test]
     fn command_wrapper_script_text() {
-        let text = command_wrapper_script("/A/Firefox.app/Contents/MacOS/firefox", &["--new window".into()], &[("MOZ".into(), "1".into())]);
-        assert_eq!(text, "#!/bin/bash\nMOZ=\"1\" exec \"/A/Firefox.app/Contents/MacOS/firefox\" '--new window' \"$@\"\n");
+        let text = command_wrapper_script(
+            "/A/Firefox.app/Contents/MacOS/firefox",
+            &["--new window".into()],
+            &[("MOZ".into(), "1".into())],
+        );
+        assert_eq!(
+            text,
+            "#!/bin/bash\nMOZ=\"1\" exec \"/A/Firefox.app/Contents/MacOS/firefox\" '--new window' \"$@\"\n"
+        );
     }
 
     #[test]

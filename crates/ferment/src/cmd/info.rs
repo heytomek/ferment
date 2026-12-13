@@ -36,28 +36,62 @@ mod human {
     ];
     const CASK_REASONS: &[(&str, &str)] = &[
         ("discontinued", "is discontinued upstream"),
-        ("moved_to_mas", "is now exclusively distributed on the Mac App Store"),
+        (
+            "moved_to_mas",
+            "is now exclusively distributed on the Mac App Store",
+        ),
         ("no_longer_available", "is no longer available upstream"),
-        ("no_longer_meets_criteria", "no longer meets the criteria for acceptable casks"),
+        (
+            "no_longer_meets_criteria",
+            "no longer meets the criteria for acceptable casks",
+        ),
         ("unmaintained", "is not maintained upstream"),
-        ("fails_gatekeeper_check", "does not pass the macOS Gatekeeper check"),
+        (
+            "fails_gatekeeper_check",
+            "does not pass the macOS Gatekeeper check",
+        ),
         ("unreachable", "is no longer reliably reachable upstream"),
     ];
 
     /// brew's `DeprecateDisable.message`, capitalised, for a record.
-    fn lifecycle_message(record: &Value, state: &Lifecycle, reasons: &[(&str, &str)]) -> Option<String> {
+    fn lifecycle_message(
+        record: &Value,
+        state: &Lifecycle,
+        reasons: &[(&str, &str)],
+    ) -> Option<String> {
         let (status, args_key, reason, formula, cask) = if state.disabled {
-            ("disabled", "disable_args", &state.disable_reason, &state.disable_replacement_formula, &state.disable_replacement_cask)
+            (
+                "disabled",
+                "disable_args",
+                &state.disable_reason,
+                &state.disable_replacement_formula,
+                &state.disable_replacement_cask,
+            )
         } else if state.deprecated {
             if state.deprecate_args.is_null() {
-                ("deprecated", "disable_args", &state.deprecation_reason, &state.deprecation_replacement_formula, &state.deprecation_replacement_cask)
+                (
+                    "deprecated",
+                    "disable_args",
+                    &state.deprecation_reason,
+                    &state.deprecation_replacement_formula,
+                    &state.deprecation_replacement_cask,
+                )
             } else {
-                ("deprecated", "deprecate_args", &state.deprecation_reason, &state.deprecation_replacement_formula, &state.deprecation_replacement_cask)
+                (
+                    "deprecated",
+                    "deprecate_args",
+                    &state.deprecation_reason,
+                    &state.deprecation_replacement_formula,
+                    &state.deprecation_replacement_cask,
+                )
             }
         } else {
             return None;
         };
-        let symbol = record.pointer(&format!("/{args_key}/:because")).and_then(Value::as_str).is_some_and(|text| text.starts_with(':'));
+        let symbol = record
+            .pointer(&format!("/{args_key}/:because"))
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.starts_with(':'));
         let reason = reason.as_deref().map(|reason| {
             reasons
                 .iter()
@@ -70,7 +104,10 @@ mod human {
         };
         let mut disable_date = state.disable_date.clone();
         if disable_date.is_none()
-            && let Some(estimated) = state.deprecation_date.as_deref().and_then(|date| term::add_months(date, 12))
+            && let Some(estimated) = state
+                .deprecation_date
+                .as_deref()
+                .and_then(|date| term::add_months(date, 12))
             && estimated >= term::local_date()
         {
             disable_date = Some(estimated);
@@ -93,7 +130,12 @@ mod human {
         }
         let message = message.trim_end_matches('\n');
         let mut chars = message.chars();
-        Some(chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default())
+        Some(
+            chars
+                .next()
+                .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+                .unwrap_or_default(),
+        )
     }
 
     /// One row of the `Installed Versions` section.
@@ -108,12 +150,28 @@ mod human {
         if rows.is_empty() {
             return None;
         }
-        let name_width = rows.iter().map(|row| term::visible_len(&row.name)).max().unwrap_or(0);
-        let version_width = rows.iter().map(|row| row.version.chars().count()).max().unwrap_or(0);
-        let size_width = rows.iter().map(|row| row.size.chars().count()).max().unwrap_or(0);
+        let name_width = rows
+            .iter()
+            .map(|row| term::visible_len(&row.name))
+            .max()
+            .unwrap_or(0);
+        let version_width = rows
+            .iter()
+            .map(|row| row.version.chars().count())
+            .max()
+            .unwrap_or(0);
+        let size_width = rows
+            .iter()
+            .map(|row| row.size.chars().count())
+            .max()
+            .unwrap_or(0);
         let mut lines = vec![term::ohai_title("Installed Versions")];
         for row in rows {
-            let name = format!("{}{}", row.name, " ".repeat(name_width - term::visible_len(&row.name)));
+            let name = format!(
+                "{}{}",
+                row.name,
+                " ".repeat(name_width - term::visible_len(&row.name))
+            );
             let version = format!("{:<version_width$}", row.version);
             let size = if row.linked {
                 format!(" {:<size_width$}", row.size)
@@ -142,8 +200,15 @@ mod human {
         {
             related.push(parent_id);
         }
-        for sibling in record.get("versioned_formulae").and_then(Value::as_array).into_iter().flatten() {
-            if let Some(sibling_id) = sibling.as_str().and_then(|sibling| index.formula_id(sibling))
+        for sibling in record
+            .get("versioned_formulae")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(sibling_id) = sibling
+                .as_str()
+                .and_then(|sibling| index.formula_id(sibling))
                 && !related.contains(&sibling_id)
             {
                 related.push(sibling_id);
@@ -151,10 +216,20 @@ mod human {
         }
         let mut installed: Vec<(FormulaId, Rack)> = related
             .into_iter()
-            .filter_map(|other| installed::core_rack(paths, index.formula_name(other)).map(|rack| (other, rack)))
+            .filter_map(|other| {
+                installed::core_rack(paths, index.formula_name(other)).map(|rack| (other, rack))
+            })
             .collect();
         installed.sort_by(|(_, a), (_, b)| {
-            let newest = |rack: &Rack| ferment_core::version::PkgVersion::parse(&rack.kegs.last().map(|keg| keg.version.clone()).unwrap_or_default());
+            let newest = |rack: &Rack| {
+                ferment_core::version::PkgVersion::parse(
+                    &rack
+                        .kegs
+                        .last()
+                        .map(|keg| keg.version.clone())
+                        .unwrap_or_default(),
+                )
+            };
             newest(a).compare(&newest(b))
         });
         installed.reverse();
@@ -168,12 +243,21 @@ mod human {
                 if !newest && !linked {
                     continue;
                 }
-                let name = if outdated { term::pretty_upgradable(&rack.full_name()) } else { term::pretty_installed(&rack.full_name()) };
+                let name = if outdated {
+                    term::pretty_upgradable(&rack.full_name())
+                } else {
+                    term::pretty_installed(&rack.full_name())
+                };
                 let mut version = keg.version.clone();
                 if newest && outdated && latest != version {
                     version = format!("{version} → {latest}");
                 }
-                rows.push(Row { name, version, size: format!("({})", installed::abv(&keg.path)), linked });
+                rows.push(Row {
+                    name,
+                    version,
+                    size: format!("({})", installed::abv(&keg.path)),
+                    linked,
+                });
             }
         }
         rows
@@ -192,13 +276,20 @@ mod human {
                 other => other.strip_prefix('\\').unwrap_or(other).trim_start_matches(':').to_owned(),
             }
         };
-        format!("{name} is keg-only, which means it was not symlinked into {prefix},\nbecause {because}.\n")
+        format!(
+            "{name} is keg-only, which means it was not symlinked into {prefix},\nbecause {because}.\n"
+        )
     }
 
     /// The service part of the caveats (`Caveats#service_caveats`).
     fn service_caveats(json: &Value, name: &str) -> Option<String> {
-        let service = json.get("service").filter(|service| service.get("run").is_some())?;
-        let requires_root = service.get("require_root").and_then(Value::as_bool).unwrap_or(false);
+        let service = json
+            .get("service")
+            .filter(|service| service.get("run").is_some())?;
+        let requires_root = service
+            .get("require_root")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let label = format!("sh.brew.{name}");
         let running = std::process::Command::new("/bin/launchctl")
             .args(["list", &label])
@@ -209,7 +300,10 @@ mod human {
         let mut lines = Vec::new();
         if running {
             lines.push(format!("To restart {name} after an upgrade:"));
-            lines.push(format!("  {}fm services restart {name}", if requires_root { "sudo " } else { "" }));
+            lines.push(format!(
+                "  {}fm services restart {name}",
+                if requires_root { "sudo " } else { "" }
+            ));
         } else if requires_root {
             lines.push(format!("To start {name} now and restart at startup:"));
             lines.push(format!("  sudo fm services start {name}"));
@@ -218,7 +312,12 @@ mod human {
             lines.push(format!("  fm services start {name}"));
         }
         let run = match service.get("run") {
-            Some(Value::Array(argv)) => Some(argv.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
+            Some(Value::Array(argv)) => Some(
+                argv.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
             Some(Value::String(command)) => Some(command.clone()),
             _ => None,
         };
@@ -226,9 +325,15 @@ mod human {
             let env: String = service
                 .get("environment_variables")
                 .and_then(Value::as_object)
-                .map(|vars| vars.iter().map(|(key, value)| format!("{key}=\"{}\" ", value.as_str().unwrap_or(""))).collect())
+                .map(|vars| {
+                    vars.iter()
+                        .map(|(key, value)| format!("{key}=\"{}\" ", value.as_str().unwrap_or("")))
+                        .collect()
+                })
                 .unwrap_or_default();
-            lines.push("Or, if you don't want/need a background service you can just run:".to_owned());
+            lines.push(
+                "Or, if you don't want/need a background service you can just run:".to_owned(),
+            );
             lines.push(format!("  {env}{run}"));
         }
         Some(lines.join("\n") + "\n")
@@ -244,26 +349,41 @@ mod human {
         let get = |key: &str| json.get(key);
         let rack = installed::core_rack(&paths, name);
         let installed = rack.is_some();
-        let outdated = rack.as_ref().is_some_and(|rack| !ferment_core::outdated::outdated_kegs(index, rack, id).is_empty());
-        let stable = get("versions").and_then(|versions| versions.get("stable")).and_then(Value::as_str);
+        let outdated = rack
+            .as_ref()
+            .is_some_and(|rack| !ferment_core::outdated::outdated_kegs(index, rack, id).is_empty());
+        let stable = get("versions")
+            .and_then(|versions| versions.get("stable"))
+            .and_then(Value::as_str);
         let flags = index.formula_flags(id);
         let mut versions = Vec::new();
         if let Some(stable) = stable {
-            let shown = if outdated { index.formula_pkg_version(id) } else { stable.to_owned() };
+            let shown = if outdated {
+                index.formula_pkg_version(id)
+            } else {
+                stable.to_owned()
+            };
             let mut text = format!("stable {shown}");
             if flags & formula_flags::HAS_BOTTLE != 0 {
                 text.push_str(" (bottled)");
             }
             versions.push(text);
         }
-        if get("versions").and_then(|versions| versions.get("head")).is_some_and(|head| !head.is_null()) {
+        if get("versions")
+            .and_then(|versions| versions.get("head"))
+            .is_some_and(|head| !head.is_null())
+        {
             versions.push("HEAD".to_owned());
         }
         if outdated
             && let Some(rack) = &rack
             && !versions.is_empty()
         {
-            let installed_version = rack.linked.clone().or_else(|| rack.kegs.last().map(|keg| keg.version.clone())).unwrap_or_default();
+            let installed_version = rack
+                .linked
+                .clone()
+                .or_else(|| rack.kegs.last().map(|keg| keg.version.clone()))
+                .unwrap_or_default();
             versions[0] = format!("{installed_version} → {}", versions[0]);
         }
         let state = Lifecycle::from_record(&record);
@@ -291,7 +411,13 @@ mod human {
             lines.push(message);
         }
         let list = |key: &str| -> Vec<String> {
-            get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+            get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
         };
         let aliases = list("aliases");
         if !aliases.is_empty() {
@@ -303,9 +429,14 @@ mod human {
         }
         let mut conflicts = Vec::new();
         let mut installed_conflicts = Vec::new();
-        let reasons = get("conflicts_with_reasons").and_then(Value::as_array).cloned().unwrap_or_default();
+        let reasons = get("conflicts_with_reasons")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         for (position, conflict) in list("conflicts_with").iter().enumerate() {
-            let resolved = index.resolve_formula(conflict).map(|other| index.formula_name(other).to_owned());
+            let resolved = index
+                .resolve_formula(conflict)
+                .map(|other| index.formula_name(other).to_owned());
             if resolved.as_deref() == Some(name) {
                 continue;
             }
@@ -322,16 +453,33 @@ mod human {
         conflicts.sort();
         installed_conflicts.sort();
         if !installed_conflicts.is_empty() {
-            lines.push(format!("Conflicts with installed:\n  {}", installed_conflicts.join("\n  ")));
+            lines.push(format!(
+                "Conflicts with installed:\n  {}",
+                installed_conflicts.join("\n  ")
+            ));
         } else if !conflicts.is_empty() {
             lines.push(format!("Conflicts with:\n  {}", conflicts.join("\n  ")));
         }
         match &rack {
-            Some(rack) => lines.push(if rack.on_request() { "Installed (on request)" } else { "Installed (as dependency)" }.to_owned()),
+            Some(rack) => lines.push(
+                if rack.on_request() {
+                    "Installed (on request)"
+                } else {
+                    "Installed (as dependency)"
+                }
+                .to_owned(),
+            ),
             None => lines.push("Not installed".to_owned()),
         }
-        let source = get("ruby_source_path").and_then(Value::as_str).unwrap_or("");
-        lines.push(format!("From: {}", term::url(&format!("https://github.com/Homebrew/homebrew-core/blob/HEAD/{source}"))));
+        let source = get("ruby_source_path")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        lines.push(format!(
+            "From: {}",
+            term::url(&format!(
+                "https://github.com/Homebrew/homebrew-core/blob/HEAD/{source}"
+            ))
+        ));
         if let Some(license) = get("license").and_then(Value::as_str) {
             lines.push(format!("License: {license}"));
         }
@@ -347,11 +495,18 @@ mod human {
         writeln!(out, "{}", lines.join("\n"))?;
 
         // Dependencies.
-        let deps: Vec<(String, DepTags)> = index.formula_deps(id).map(|edge| (edge.name.to_owned(), edge.tags)).collect();
+        let deps: Vec<(String, DepTags)> = index
+            .formula_deps(id)
+            .map(|edge| (edge.name.to_owned(), edge.tags))
+            .collect();
         let kegs_from_source = rack.as_ref().is_some_and(|rack| {
-            rack.kegs.iter().any(|keg| keg.receipt().is_some_and(|receipt| receipt.poured_from_bottle != Some(true)))
+            rack.kegs.iter().any(|keg| {
+                keg.receipt()
+                    .is_some_and(|receipt| receipt.poured_from_bottle != Some(true))
+            })
         });
-        let installs_from_source = !installed && flags & formula_flags::HAS_BOTTLE == 0 && stable.is_some();
+        let installs_from_source =
+            !installed && flags & formula_flags::HAS_BOTTLE == 0 && stable.is_some();
         let tab_deps: Option<Vec<String>> = rack
             .as_ref()
             .and_then(|rack| rack.kegs.last().and_then(|keg| keg.receipt()))
@@ -366,7 +521,12 @@ mod human {
             for (dep, tags) in &deps {
                 let wanted = match kind {
                     "build" => tags.has(DepTags::BUILD),
-                    "required" => !tags.has(DepTags::BUILD) && !tags.has(DepTags::TEST) && !tags.has(DepTags::OPTIONAL) && !tags.has(DepTags::RECOMMENDED),
+                    "required" => {
+                        !tags.has(DepTags::BUILD)
+                            && !tags.has(DepTags::TEST)
+                            && !tags.has(DepTags::OPTIONAL)
+                            && !tags.has(DepTags::RECOMMENDED)
+                    }
                     "recommended" => tags.has(DepTags::RECOMMENDED),
                     _ => tags.has(DepTags::OPTIONAL),
                 };
@@ -396,38 +556,66 @@ mod human {
         }
         let runtime: Option<Vec<String>> = if outdated {
             Some(
-                ferment_core::query::deps::recursive(index, id, ferment_core::query::deps::Includes::default())
-                    .into_iter()
-                    .map(|dep| dep.name)
-                    .collect(),
+                ferment_core::query::deps::recursive(
+                    index,
+                    id,
+                    ferment_core::query::deps::Includes::default(),
+                )
+                .into_iter()
+                .map(|dep| dep.name)
+                .collect(),
             )
         } else {
             tab_deps
         };
         if let Some(runtime) = runtime.filter(|runtime| !runtime.is_empty()) {
-            let count = runtime.iter().filter(|dep| installed::rack_installed(&paths, dep)).count();
+            let count = runtime
+                .iter()
+                .filter(|dep| installed::rack_installed(&paths, dep))
+                .count();
             let missing = runtime.len() - count;
             let status = if missing == 0 {
                 format!("all installed {}", term::success_mark())
             } else if outdated {
-                format!("{count} installed {}, {missing} not installed", term::success_mark())
+                format!(
+                    "{count} installed {}, {missing} not installed",
+                    term::success_mark()
+                )
             } else {
-                format!("{count} installed {}, {missing} missing {}", term::success_mark(), term::error_mark())
+                format!(
+                    "{count} installed {}, {missing} missing {}",
+                    term::success_mark(),
+                    term::error_mark()
+                )
             };
             dep_lines.push(format!("Recursive Runtime ({}): {status}", runtime.len()));
         }
         if !dep_lines.is_empty() {
-            writeln!(out, "{}\n{}", term::ohai_title("Dependencies"), dep_lines.join("\n"))?;
+            writeln!(
+                out,
+                "{}\n{}",
+                term::ohai_title("Dependencies"),
+                dep_lines.join("\n")
+            )?;
         }
 
         // Requirements (formula requirements are rare; brew prints them by type).
-        let requirements = get("requirements").and_then(Value::as_array).cloned().unwrap_or_default();
+        let requirements = get("requirements")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let mut required = Vec::new();
         let mut build = Vec::new();
         for requirement in requirements.iter().filter(|requirement| {
-            requirement.get("specs").and_then(Value::as_array).is_some_and(|specs| specs.iter().any(|spec| spec == "stable"))
+            requirement
+                .get("specs")
+                .and_then(Value::as_array)
+                .is_some_and(|specs| specs.iter().any(|spec| spec == "stable"))
         }) {
-            let req_name = requirement.get("name").and_then(Value::as_str).unwrap_or("");
+            let req_name = requirement
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let version = requirement.get("version").and_then(Value::as_str);
             let text = match (req_name, version) {
                 ("macos", None) => "macOS".to_owned(),
@@ -439,7 +627,11 @@ mod human {
                 ("arch", Some(arch)) => format!("{arch} architecture"),
                 (other, _) => other.to_owned(),
             };
-            let contexts = requirement.get("contexts").and_then(Value::as_array).cloned().unwrap_or_default();
+            let contexts = requirement
+                .get("contexts")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             if contexts.iter().any(|context| context == "build") {
                 build.push(text);
             } else {
@@ -452,7 +644,11 @@ mod human {
                 "Xcode (on macOS)" => std::path::Path::new("/Applications/Xcode.app").is_dir(),
                 _ => config.platform.is_macos(),
             };
-            if met { term::pretty_installed(text) } else { term::pretty_uninstalled(text) }
+            if met {
+                term::pretty_installed(text)
+            } else {
+                term::pretty_uninstalled(text)
+            }
         };
         let build: Vec<String> = build.iter().map(satisfied).collect();
         let required: Vec<String> = required.iter().map(satisfied).collect();
@@ -464,10 +660,22 @@ mod human {
             requirement_lines.push(format!("Required: {}", required.join(", ")));
         }
         if !requirement_lines.is_empty() {
-            writeln!(out, "{}\n{}", term::ohai_title("Requirements"), requirement_lines.join("\n"))?;
+            writeln!(
+                out,
+                "{}\n{}",
+                term::ohai_title("Requirements"),
+                requirement_lines.join("\n")
+            )?;
         }
-        if get("versions").and_then(|versions| versions.get("head")).is_some_and(|head| !head.is_null()) {
-            writeln!(out, "{}\n--HEAD\n\tInstall HEAD version", term::ohai_title("Options"))?;
+        if get("versions")
+            .and_then(|versions| versions.get("head"))
+            .is_some_and(|head| !head.is_null())
+        {
+            writeln!(
+                out,
+                "{}\n--HEAD\n\tInstall HEAD version",
+                term::ohai_title("Options")
+            )?;
         }
 
         // Caveats.
@@ -482,7 +690,11 @@ mod human {
             && !linked
             && let Some(args) = record.get("keg_only_args").and_then(Value::as_array)
         {
-            caveats.push(keg_only_text(name, &paths.prefix.display().to_string(), args));
+            caveats.push(keg_only_text(
+                name,
+                &paths.prefix.display().to_string(),
+                args,
+            ));
         }
         if let Some(service) = service_caveats(&json, name) {
             caveats.push(service);
@@ -514,7 +726,12 @@ mod human {
             Some(_) => term::pretty_installed(token),
         };
         name.push_str(&term::lifecycle_suffix(state.deprecated, state.disabled));
-        let names: Vec<&str> = get("name").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        let names: Vec<&str> = get("name")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         let mut heading = term::oh1_title(&name);
         if !names.is_empty() {
             heading.push_str(&format!(" ({})", names.join(", ")));
@@ -543,13 +760,27 @@ mod human {
             Some(cask) => {
                 let on_request = cask
                     .receipt(&paths)
-                    .and_then(|receipt| receipt.get("installed_on_request").and_then(Value::as_bool))
+                    .and_then(|receipt| {
+                        receipt.get("installed_on_request").and_then(Value::as_bool)
+                    })
                     .unwrap_or(false);
-                if on_request { "Installed (on request)" } else { "Installed (as dependency)" }.to_owned()
+                if on_request {
+                    "Installed (on request)"
+                } else {
+                    "Installed (as dependency)"
+                }
+                .to_owned()
             }
         });
-        let source = get("ruby_source_path").and_then(Value::as_str).unwrap_or("");
-        lines.push(format!("From: {}", term::url(&format!("https://github.com/Homebrew/homebrew-cask/blob/HEAD/{source}"))));
+        let source = get("ruby_source_path")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        lines.push(format!(
+            "From: {}",
+            term::url(&format!(
+                "https://github.com/Homebrew/homebrew-cask/blob/HEAD/{source}"
+            ))
+        ));
         if term::stdout_is_tty()
             && let Some(pinned) = installed.as_ref().and_then(|cask| cask.pinned.clone())
         {
@@ -564,20 +795,41 @@ mod human {
             }
             let staged = cask.staged_path(&paths);
             let size = if staged.exists() {
-                format!("({})", ferment_core::cellar::disk_size(installed::disk_usage(&staged).1))
+                format!(
+                    "({})",
+                    ferment_core::cellar::disk_size(installed::disk_usage(&staged).1)
+                )
             } else {
                 String::new()
             };
-            let other_outdated = index
+            let other_outdated = index.cask_id(&cask.token).is_some_and(|other| {
+                ferment_core::outdated::cask(
+                    index,
+                    &cask,
+                    other,
+                    ferment_core::outdated::Greedy::default(),
+                )
+                .is_some()
+            });
+            let latest = index
                 .cask_id(&cask.token)
-                .is_some_and(|other| ferment_core::outdated::cask(index, &cask, other, ferment_core::outdated::Greedy::default()).is_some());
-            let latest = index.cask_id(&cask.token).map(|other| index.cask_version(other).to_owned()).unwrap_or_default();
+                .map(|other| index.cask_version(other).to_owned())
+                .unwrap_or_default();
             let mut version = cask.version.clone();
             if other_outdated && latest != version {
                 version = format!("{version} → {latest}");
             }
-            let name = if other_outdated { term::pretty_upgradable(&cask.token) } else { term::pretty_installed(&cask.token) };
-            rows.push(Row { name, version, size, linked: false });
+            let name = if other_outdated {
+                term::pretty_upgradable(&cask.token)
+            } else {
+                term::pretty_installed(&cask.token)
+            };
+            rows.push(Row {
+                name,
+                version,
+                size,
+                linked: false,
+            });
         }
         if let Some(section) = versions_section(&rows) {
             lines.push(section);
@@ -585,8 +837,22 @@ mod human {
         writeln!(out, "{}", lines.join("\n"))?;
 
         let depends_on = get("depends_on").cloned().unwrap_or_default();
-        let formula_deps: Vec<String> = depends_on.get("formula").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-        let cask_deps: Vec<String> = depends_on.get("cask").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        let formula_deps: Vec<String> = depends_on
+            .get("formula")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let cask_deps: Vec<String> = depends_on
+            .get("cask")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
         if !formula_deps.is_empty() || !cask_deps.is_empty() {
             let mark = installed.is_some();
             let mut shown = Vec::new();
@@ -609,63 +875,157 @@ mod human {
                     text
                 });
             }
-            writeln!(out, "{}\nRequired ({}): {}", term::ohai_title("Dependencies"), shown.len(), shown.join(", "))?;
+            writeln!(
+                out,
+                "{}\nRequired ({}): {}",
+                term::ohai_title("Dependencies"),
+                shown.len(),
+                shown.join(", ")
+            )?;
         }
         let macos = depends_on.get("macos");
         let requirement = match macos.and_then(Value::as_object) {
             Some(map) if map.is_empty() => Some("macOS".to_owned()),
             Some(map) => map.iter().next().map(|(operator, versions)| {
-                let versions: Vec<&str> = versions.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let versions: Vec<&str> = versions
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
                 format!("macOS {operator} {}", versions.join(", "))
             }),
             None => None,
         };
         if let Some(requirement) = requirement {
             // brew marks a requirement this machine meets.
-            let shown = if config.platform.is_macos() { term::pretty_installed(&requirement) } else { requirement };
-            writeln!(out, "{}\nRequired: {shown}", term::ohai_title("Requirements"))?;
+            let shown = if config.platform.is_macos() {
+                term::pretty_installed(&requirement)
+            } else {
+                requirement
+            };
+            writeln!(
+                out,
+                "{}\nRequired: {shown}",
+                term::ohai_title("Requirements")
+            )?;
         }
-        let languages: Vec<&str> = get("languages").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        let languages: Vec<&str> = get("languages")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         if !languages.is_empty() {
-            writeln!(out, "{}\n{}", term::ohai_title("Languages"), languages.join(", "))?;
+            writeln!(
+                out,
+                "{}\n{}",
+                term::ohai_title("Languages"),
+                languages.join(", ")
+            )?;
         }
         // Artifacts grouped like brew's `artifact_info`.
-        let mut groups: Vec<(&str, Vec<String>)> = ["Apps", "Fonts", "Manpages", "Plugins", "Artifacts"].iter().map(|title| (*title, Vec::new())).collect();
-        for artifact in get("artifacts").and_then(Value::as_array).into_iter().flatten() {
-            let Some((key, args)) = artifact.as_object().and_then(|map| map.iter().find(|(key, _)| *key != "target")) else { continue };
+        let mut groups: Vec<(&str, Vec<String>)> =
+            ["Apps", "Fonts", "Manpages", "Plugins", "Artifacts"]
+                .iter()
+                .map(|title| (*title, Vec::new()))
+                .collect();
+        for artifact in get("artifacts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some((key, args)) = artifact
+                .as_object()
+                .and_then(|map| map.iter().find(|(key, _)| *key != "target"))
+            else {
+                continue;
+            };
             let args = args.as_array().cloned().unwrap_or_default();
-            let source = args.first().and_then(Value::as_str).unwrap_or("").to_owned();
-            let target = args.iter().find_map(|value| value.get("target")).and_then(Value::as_str);
+            let source = args
+                .first()
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let target = args
+                .iter()
+                .find_map(|value| value.get("target"))
+                .and_then(Value::as_str);
             let summary = match target {
                 Some(target) => format!("{source} -> {target}"),
                 None => source.clone(),
             };
             let english = |key: &str| -> String {
-                key.split('_').map(|word| {
-                    let mut chars = word.chars();
-                    chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
-                }).collect::<Vec<_>>().join(" ")
+                key.split('_')
+                    .map(|word| {
+                        let mut chars = word.chars();
+                        chars
+                            .next()
+                            .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
             };
             let (group, detail) = match key.as_str() {
                 "app" | "app_image" => ("Apps", summary),
                 "font" => ("Fonts", summary),
                 "manpage" => ("Manpages", summary),
-                "audio_unit_plugin" | "colorpicker" | "internet_plugin" | "qlplugin" | "vst_plugin" | "vst3_plugin" => {
+                "audio_unit_plugin" | "colorpicker" | "internet_plugin" | "qlplugin"
+                | "vst_plugin" | "vst3_plugin" => {
                     ("Plugins", format!("{summary} ({})", english(key)))
                 }
-                "binary" | "command_wrapper" | "uninstall" | "zap" | "preflight" | "postflight" | "uninstall_preflight" | "uninstall_postflight"
-                | "preflight_steps" | "postflight_steps" | "uninstall_preflight_steps" | "uninstall_postflight_steps" => continue,
+                "binary"
+                | "command_wrapper"
+                | "uninstall"
+                | "zap"
+                | "preflight"
+                | "postflight"
+                | "uninstall_preflight"
+                | "uninstall_postflight"
+                | "preflight_steps"
+                | "postflight_steps"
+                | "uninstall_preflight_steps"
+                | "uninstall_postflight_steps" => continue,
                 "generate_completions_from_executable" => {
                     let commands: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
-                    let options = args.iter().find(|value| value.is_object()).cloned().unwrap_or_default();
+                    let options = args
+                        .iter()
+                        .find(|value| value.is_object())
+                        .cloned()
+                        .unwrap_or_default();
                     let base_name = options
                         .get("base_name")
                         .and_then(Value::as_str)
                         .map(str::to_owned)
-                        .unwrap_or_else(|| commands.first().map(|command| command.rsplit('/').next().unwrap_or(command).to_owned()).unwrap_or_default());
-                    let shells: Vec<&str> = options.get("shells").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
-                    let shells = if shells.is_empty() { vec!["bash", "zsh", "fish", "pwsh"] } else { shells };
-                    ("Artifacts", format!("{} (base_name: {base_name}, shells: {}) (Generated Completion)", commands.join(" "), shells.join(", ")))
+                        .unwrap_or_else(|| {
+                            commands
+                                .first()
+                                .map(|command| {
+                                    command.rsplit('/').next().unwrap_or(command).to_owned()
+                                })
+                                .unwrap_or_default()
+                        });
+                    let shells: Vec<&str> = options
+                        .get("shells")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    let shells = if shells.is_empty() {
+                        vec!["bash", "zsh", "fish", "pwsh"]
+                    } else {
+                        shells
+                    };
+                    (
+                        "Artifacts",
+                        format!(
+                            "{} (base_name: {base_name}, shells: {}) (Generated Completion)",
+                            commands.join(" "),
+                            shells.join(", ")
+                        ),
+                    )
                 }
                 "pkg" => ("Artifacts", format!("{source} (Pkg)")),
                 other => ("Artifacts", format!("{summary} ({})", english(other))),
@@ -704,12 +1064,22 @@ mod human {
                     (None, Some(id)) => index.formula_desc(id).to_owned(),
                     _ => String::new(),
                 };
-                let title = if desc.is_empty() { term::pretty_installed(&full) } else { format!("{}: {desc}", term::pretty_installed(&full)) };
+                let title = if desc.is_empty() {
+                    term::pretty_installed(&full)
+                } else {
+                    format!("{}: {desc}", term::pretty_installed(&full))
+                };
                 writeln!(out, "{}", term::oh1_title(&title))?;
-                let source = rack.tap().map_or_else(|| "homebrew/core".to_owned(), str::to_owned);
+                let source = rack
+                    .tap()
+                    .map_or_else(|| "homebrew/core".to_owned(), str::to_owned);
                 writeln!(out, "Formula from {source}")?;
-                let versions: Vec<&str> = rack.kegs.iter().map(|keg| keg.version.as_str()).collect();
-                let reason = match rack.receipt().and_then(|receipt| receipt.installed_on_request) {
+                let versions: Vec<&str> =
+                    rack.kegs.iter().map(|keg| keg.version.as_str()).collect();
+                let reason = match rack
+                    .receipt()
+                    .and_then(|receipt| receipt.installed_on_request)
+                {
                     Some(true) => " (on request)",
                     Some(false) => " (dependency)",
                     None => "",
@@ -723,22 +1093,36 @@ mod human {
                     writeln!(out)?;
                 }
                 first = false;
-                let (desc, names) = match index.cask_id(&cask.token).map(|id| index.cask_record(id)) {
+                let (desc, names) = match index.cask_id(&cask.token).map(|id| index.cask_record(id))
+                {
                     Some(Ok(record)) => (record.desc.unwrap_or_default(), record.names.join(", ")),
                     _ => (String::new(), String::new()),
                 };
                 let mut title = term::pretty_installed(&cask.token);
                 if !desc.is_empty() {
-                    title.push_str(&if names.is_empty() { format!(": {desc}") } else { format!(": ({names}) {desc}") });
+                    title.push_str(&if names.is_empty() {
+                        format!(": {desc}")
+                    } else {
+                        format!(": ({names}) {desc}")
+                    });
                 }
                 writeln!(out, "{}", term::oh1_title(&title))?;
                 let receipt = cask.receipt(&paths);
                 let source = receipt
                     .as_ref()
-                    .and_then(|receipt| receipt.pointer("/source/tap").and_then(Value::as_str).map(str::to_owned))
+                    .and_then(|receipt| {
+                        receipt
+                            .pointer("/source/tap")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
                     .unwrap_or_else(|| "homebrew/cask".to_owned());
                 writeln!(out, "Cask from {source}")?;
-                let reason = match receipt.as_ref().and_then(|receipt| receipt.get("installed_on_request")).and_then(Value::as_bool) {
+                let reason = match receipt
+                    .as_ref()
+                    .and_then(|receipt| receipt.get("installed_on_request"))
+                    .and_then(Value::as_bool)
+                {
                     Some(true) => " (on request)",
                     Some(false) => " (dependency)",
                     None => "",
@@ -762,7 +1146,11 @@ mod human {
                 return Ok(0);
             }
             let count = installed::racks(&paths).len();
-            let kegs = if count == 1 { "1 keg".to_owned() } else { format!("{count} kegs") };
+            let kegs = if count == 1 {
+                "1 keg".to_owned()
+            } else {
+                format!("{count} kegs")
+            };
             writeln!(out, "{kegs}, {}", installed::abv(&paths.cellar))?;
             out.flush()?;
             return Ok(0);
@@ -808,19 +1196,35 @@ mod human {
 
 pub fn info(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let bare_json = args.flag(&["--json"]);
-    let json = args.value("--json").or_else(|| bare_json.then(|| "v1".to_owned()));
+    let json = args
+        .value("--json")
+        .or_else(|| bare_json.then(|| "v1".to_owned()));
     let installed_flag = args.flag(&["--installed"]);
-    let only = Only::from_flags(args.flag(&["--formula", "--formulae"]), args.flag(&["--cask", "--casks"]))
-        .map_err(anyhow::Error::msg)?;
+    let only = Only::from_flags(
+        args.flag(&["--formula", "--formulae"]),
+        args.flag(&["--cask", "--casks"]),
+    )
+    .map_err(anyhow::Error::msg)?;
     args.flag(&["--eval-all"]);
-    for unsupported in ["--analytics", "--github", "--github-packages-downloads", "--fetch-manifest", "--variations", "--sizes"] {
+    for unsupported in [
+        "--analytics",
+        "--github",
+        "--github-packages-downloads",
+        "--fetch-manifest",
+        "--variations",
+        "--sizes",
+    ] {
         if args.flag(&[unsupported]) {
-            bail!("`fm info {unsupported}` is not supported yet. Run `brew info {unsupported}` for that view");
+            bail!(
+                "`fm info {unsupported}` is not supported yet. Run `brew info {unsupported}` for that view"
+            );
         }
     }
     for unsupported in ["--days", "--category"] {
         if args.value(unsupported).is_some() {
-            bail!("`fm info {unsupported}` needs `--analytics`, which ferment does not support. Run `brew info --analytics {unsupported}=VALUE`");
+            bail!(
+                "`fm info {unsupported}` needs `--analytics`, which ferment does not support. Run `brew info --analytics {unsupported}=VALUE`"
+            );
         }
     }
     let named = args.named()?;
@@ -831,12 +1235,22 @@ pub fn info(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 }
 
 /// `info --json[=v1|v2]`.
-fn print_json(ctx: &mut Ctx, version: &str, named: &[String], installed_flag: bool, only: Only) -> Result<u8> {
+fn print_json(
+    ctx: &mut Ctx,
+    version: &str,
+    named: &[String],
+    installed_flag: bool,
+    only: Only,
+) -> Result<u8> {
     if version != "v1" && version != "v2" {
-        bail!("Invalid usage: invalid JSON version: {version}. Use `--json=v2` (or `--json=v1` for formulae only)");
+        bail!(
+            "Invalid usage: invalid JSON version: {version}. Use `--json=v2` (or `--json=v1` for formulae only)"
+        );
     }
     if version == "v1" && only == Only::Cask {
-        bail!("Invalid usage: Cannot specify `--cask` when using `--json=v1`! Use `--json=v2` for casks");
+        bail!(
+            "Invalid usage: Cannot specify `--cask` when using `--json=v1`! Use `--json=v2` for casks"
+        );
     }
     let config = ctx.config.clone();
     let paths = config.paths.clone();
@@ -904,14 +1318,26 @@ pub fn desc(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let short_d = std::env::args().skip(1).any(|arg| arg == "-d");
     let description_flag = description_flag || short_d;
     args.flag(&["--eval-all"]);
-    let only = Only::from_flags(args.flag(&["--formula", "--formulae"]), args.flag(&["--cask", "--casks"]))
-        .map_err(anyhow::Error::msg)?;
+    let only = Only::from_flags(
+        args.flag(&["--formula", "--formulae"]),
+        args.flag(&["--cask", "--casks"]),
+    )
+    .map_err(anyhow::Error::msg)?;
     let named = args.named()?;
     if named.is_empty() {
-        bail!("Invalid usage: This command requires at least 1 formula or cask argument. Run `fm desc NAME` or `fm desc --search TEXT`");
+        bail!(
+            "Invalid usage: This command requires at least 1 formula or cask argument. Run `fm desc NAME` or `fm desc --search TEXT`"
+        );
     }
-    if [search_flag, name_flag, description_flag].iter().filter(|on| **on).count() > 1 {
-        bail!("Options --search, --name and --description are mutually exclusive. Pass only one of them");
+    if [search_flag, name_flag, description_flag]
+        .iter()
+        .filter(|on| **on)
+        .count()
+        > 1
+    {
+        bail!(
+            "Options --search, --name and --description are mutually exclusive. Pass only one of them"
+        );
     }
     let field = if search_flag {
         Some(Field::Either)
@@ -938,9 +1364,15 @@ pub fn desc(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             }
             Package::Cask(id) => {
                 let record = index.cask_record(id)?;
-                let Some(desc) = record.desc.filter(|desc| !desc.is_empty()) else { continue };
+                let Some(desc) = record.desc.filter(|desc| !desc.is_empty()) else {
+                    continue;
+                };
                 let names = record.names.join(", ");
-                let text = if names.is_empty() { desc } else { format!("({names}) {desc}") };
+                let text = if names.is_empty() {
+                    desc
+                } else {
+                    format!("({names}) {desc}")
+                };
                 lines.push((index.cask_token(id).to_owned(), text));
             }
             Package::Installed { full_name, .. } => bail!(
@@ -958,8 +1390,11 @@ pub fn desc(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 }
 
 pub fn home(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
-    let only = Only::from_flags(args.flag(&["--formula", "--formulae"]), args.flag(&["--cask", "--casks"]))
-        .map_err(anyhow::Error::msg)?;
+    let only = Only::from_flags(
+        args.flag(&["--formula", "--formulae"]),
+        args.flag(&["--cask", "--casks"]),
+    )
+    .map_err(anyhow::Error::msg)?;
     let named = args.named()?;
     let mut targets: Vec<(String, String)> = Vec::new();
     if named.is_empty() {
@@ -976,7 +1411,10 @@ pub fn home(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                 }
                 Package::Cask(id) => {
                     let record = index.cask_record(id)?;
-                    targets.push((index.cask_token(id).to_owned(), record.homepage.unwrap_or_default()));
+                    targets.push((
+                        index.cask_token(id).to_owned(),
+                        record.homepage.unwrap_or_default(),
+                    ));
                 }
                 Package::Installed { full_name, .. } => bail!(
                     "{full_name} is a third-party tap formula and ferment cannot read tap formula files yet. Run `brew home {full_name}` instead"
@@ -984,9 +1422,16 @@ pub fn home(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             }
         }
     }
-    let browser = std::env::var("HOMEBREW_BROWSER").ok().filter(|value| !value.is_empty()).unwrap_or_else(|| {
-        if cfg!(target_os = "macos") { "open".to_owned() } else { "xdg-open".to_owned() }
-    });
+    let browser = std::env::var("HOMEBREW_BROWSER")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "open".to_owned()
+            } else {
+                "xdg-open".to_owned()
+            }
+        });
     let mut out = std::io::stdout().lock();
     for (name, homepage) in &targets {
         if named.is_empty() {
@@ -998,9 +1443,15 @@ pub fn home(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         let status = std::process::Command::new(&browser)
             .arg(homepage)
             .status()
-            .with_context(|| format!("run `{browser} {homepage}`. Set HOMEBREW_BROWSER to a program that opens URLs"))?;
+            .with_context(|| {
+                format!(
+                    "run `{browser} {homepage}`. Set HOMEBREW_BROWSER to a program that opens URLs"
+                )
+            })?;
         if !status.success() {
-            bail!("`{browser} {homepage}` failed with {status}. Set HOMEBREW_BROWSER to a program that opens URLs");
+            bail!(
+                "`{browser} {homepage}` failed with {status}. Set HOMEBREW_BROWSER to a program that opens URLs"
+            );
         }
     }
     Ok(0)

@@ -46,20 +46,32 @@ const DMG_METADATA: [&str; 14] = [
 
 /// The download's name without brew's `<sha256>--` cache prefix.
 pub fn display_name(path: &Path) -> String {
-    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
     match name.split_once("--") {
-        Some((hash, rest)) if hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) => rest.to_owned(),
+        Some((hash, rest))
+            if hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            rest.to_owned()
+        }
         _ => name,
     }
 }
 
 fn extension(path: &Path) -> String {
-    path.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+    path.extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
 }
 
 fn looks_like_tar(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.contains(".tar") || [".tgz", ".tbz", ".tbz2", ".txz", ".tzst"].iter().any(|ext| name.ends_with(ext))
+    name.contains(".tar")
+        || [".tgz", ".tbz", ".tbz2", ".txz", ".tzst"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
 }
 
 /// Detect the container kind of `path`.
@@ -78,7 +90,8 @@ pub fn detect(path: &Path, explicit: Option<&str>) -> Result<Kind> {
             ),
         });
     }
-    let mut file = std::fs::File::open(path).with_context(|| format!("open the download {}", path.display()))?;
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("open the download {}", path.display()))?;
     let mut head = vec![0u8; 512];
     let read = file.read(&mut head)?;
     head.truncate(read);
@@ -108,21 +121,39 @@ pub fn detect(path: &Path, explicit: Option<&str>) -> Result<Kind> {
                 Ok(count) => filled += count,
             }
         }
-        return Ok(if filled >= 262 && &inner[257..262] == b"ustar" { Kind::Tar } else { Kind::Gzip });
+        return Ok(if filled >= 262 && &inner[257..262] == b"ustar" {
+            Kind::Tar
+        } else {
+            Kind::Gzip
+        });
     }
-    let compressed = head.starts_with(b"BZh") || head.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0]) || head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]);
+    let compressed = head.starts_with(b"BZh")
+        || head.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0])
+        || head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]);
     if compressed {
         if looks_like_tar(&name) {
             return Ok(Kind::Tar);
         }
-        bail!("{name} is a compressed file that is not a tar archive, which ferment cannot extract. Install this cask with `brew install --cask`");
+        bail!(
+            "{name} is a compressed file that is not a tar archive, which ferment cannot extract. Install this cask with `brew install --cask`"
+        );
     }
     if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
         // brew's Jar and Office strategies keep these files as they are.
-        return Ok(if matches!(ext.as_str(), "jar" | "docx" | "xlsx" | "pptx") { Kind::Naked } else { Kind::Zip });
+        return Ok(
+            if matches!(ext.as_str(), "jar" | "docx" | "xlsx" | "pptx") {
+                Kind::Naked
+            } else {
+                Kind::Zip
+            },
+        );
     }
     if head.starts_with(b"xar!") {
-        return Ok(if matches!(ext.as_str(), "pkg" | "mpkg") { Kind::Pkg } else { Kind::Xar });
+        return Ok(if matches!(ext.as_str(), "pkg" | "mpkg") {
+            Kind::Pkg
+        } else {
+            Kind::Xar
+        });
     }
     if head.starts_with(&[b'7', b'z', 0xbc, 0xaf, 0x27, 0x1c]) {
         return Ok(Kind::SevenZip);
@@ -135,16 +166,25 @@ pub fn detect(path: &Path, explicit: Option<&str>) -> Result<Kind> {
 }
 
 fn run(command: &mut Command, what: &str) -> Result<std::process::Output> {
-    let output = command.stdin(Stdio::null()).output().with_context(|| format!("start {what}"))?;
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("start {what}"))?;
     if !output.status.success() {
-        bail!("{what} failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        bail!(
+            "{what} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
     }
     Ok(output)
 }
 
 fn children(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut list: Vec<PathBuf> =
-        std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))?.flatten().map(|entry| entry.path()).collect();
+    let mut list: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("read {}", dir.display()))?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
     list.sort();
     Ok(list)
 }
@@ -153,12 +193,16 @@ fn children(dir: &Path) -> Result<Vec<PathBuf>> {
 fn move_children(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("create {}", to.display()))?;
     for child in children(from)? {
-        let Some(name) = child.file_name() else { continue };
+        let Some(name) = child.file_name() else {
+            continue;
+        };
         let target = to.join(name);
         if target.symlink_metadata().is_ok() {
-            crate::install::make_writable_and_remove(&target).with_context(|| format!("replace {}", target.display()))?;
+            crate::install::make_writable_and_remove(&target)
+                .with_context(|| format!("replace {}", target.display()))?;
         }
-        std::fs::rename(&child, &target).with_context(|| format!("move {} to {}", child.display(), target.display()))?;
+        std::fs::rename(&child, &target)
+            .with_context(|| format!("move {} to {}", child.display(), target.display()))?;
     }
     Ok(())
 }
@@ -173,10 +217,14 @@ fn zip_has_apple_double(path: &Path) -> Option<bool> {
     file.seek(SeekFrom::Start(length - tail_len)).ok()?;
     let mut tail = vec![0u8; tail_len as usize];
     file.read_exact(&mut tail).ok()?;
-    let end = tail.windows(4).rposition(|window| window == b"PK\x05\x06")?;
+    let end = tail
+        .windows(4)
+        .rposition(|window| window == b"PK\x05\x06")?;
     let record = tail.get(end..end + 22)?;
     let u16_at = |bytes: &[u8], at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize;
-    let u32_at = |bytes: &[u8], at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as u64;
+    let u32_at = |bytes: &[u8], at: usize| {
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as u64
+    };
     let (count, size, offset) = (u16_at(record, 10), u32_at(record, 12), u32_at(record, 16));
     if count == 0xffff || offset == 0xffff_ffff || size > 64 << 20 {
         return None;
@@ -190,9 +238,13 @@ fn zip_has_apple_double(path: &Path) -> Option<bool> {
         if &header[..4] != b"PK\x01\x02" {
             return None;
         }
-        let (name_len, extra_len, comment_len) = (u16_at(header, 28), u16_at(header, 30), u16_at(header, 32));
+        let (name_len, extra_len, comment_len) =
+            (u16_at(header, 28), u16_at(header, 30), u16_at(header, 32));
         let name = directory.get(at + 46..at + 46 + name_len)?;
-        let base = name.rsplit(|byte| *byte == b'/').find(|part| !part.is_empty()).unwrap_or(name);
+        let base = name
+            .rsplit(|byte| *byte == b'/')
+            .find(|part| !part.is_empty())
+            .unwrap_or(name);
         if name.starts_with(b"__MACOSX/") || base.starts_with(b"._") {
             return Some(true);
         }
@@ -208,7 +260,8 @@ pub fn extract(path: &Path, dest: &Path, kind: Kind, work: &Path) -> Result<()> 
     match kind {
         Kind::Naked | Kind::Pkg => {
             let target = dest.join(&name);
-            std::fs::copy(path, &target).with_context(|| format!("copy {} to {}", path.display(), target.display()))?;
+            std::fs::copy(path, &target)
+                .with_context(|| format!("copy {} to {}", path.display(), target.display()))?;
         }
         Kind::Zip => {
             // AppleDouble entries (`__MACOSX/`, `._x`) carry resource forks and
@@ -232,27 +285,52 @@ pub fn extract(path: &Path, dest: &Path, kind: Kind, work: &Path) -> Result<()> 
                 for child in children(dest)? {
                     crate::install::make_writable_and_remove(&child)?;
                 }
-                run(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(path).arg(dest), &format!("ditto -x -k {name}"))?;
+                run(
+                    Command::new("/usr/bin/ditto")
+                        .args(["-x", "-k"])
+                        .arg(path)
+                        .arg(dest),
+                    &format!("ditto -x -k {name}"),
+                )?;
             }
         }
         Kind::Tar => {
             run(
-                Command::new("/usr/bin/tar").args(["-x", "--no-same-owner", "-f"]).arg(path).arg("-C").arg(dest).env("LC_ALL", "en_US.UTF-8"),
+                Command::new("/usr/bin/tar")
+                    .args(["-x", "--no-same-owner", "-f"])
+                    .arg(path)
+                    .arg("-C")
+                    .arg(dest)
+                    .env("LC_ALL", "en_US.UTF-8"),
                 &format!("tar -x {name}"),
             )?;
         }
         Kind::Gzip => {
-            let stem = name.strip_suffix(".gz").filter(|stem| !stem.is_empty()).unwrap_or("download");
+            let stem = name
+                .strip_suffix(".gz")
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or("download");
             let target = dest.join(stem);
             let mut decoder = flate2::read::GzDecoder::new(std::fs::File::open(path)?);
-            let mut out = std::fs::File::create(&target).with_context(|| format!("create {}", target.display()))?;
+            let mut out = std::fs::File::create(&target)
+                .with_context(|| format!("create {}", target.display()))?;
             std::io::copy(&mut decoder, &mut out).with_context(|| format!("decompress {name}"))?;
         }
         Kind::Xar => {
-            run(Command::new("/usr/bin/xar").arg("-x").arg("-f").arg(path).arg("-C").arg(dest), &format!("xar -x {name}"))?;
+            run(
+                Command::new("/usr/bin/xar")
+                    .arg("-x")
+                    .arg("-f")
+                    .arg(path)
+                    .arg("-C")
+                    .arg(dest),
+                &format!("xar -x {name}"),
+            )?;
         }
         Kind::Dmg => extract_dmg(path, dest, work)?,
-        Kind::SevenZip => bail!("{name} is a 7-Zip archive, which ferment cannot extract yet. Install this cask with `brew install --cask`"),
+        Kind::SevenZip => bail!(
+            "{name} is a 7-Zip archive, which ferment cannot extract yet. Install this cask with `brew install --cask`"
+        ),
     }
     Ok(())
 }
@@ -263,7 +341,10 @@ pub fn extract_nestedly(path: &Path, dest: &Path, kind: Kind, work: &Path) -> Re
     if matches!(kind, Kind::Naked | Kind::Pkg) {
         return extract(path, dest, kind, work);
     }
-    let temp = tempfile::Builder::new().prefix("extract").tempdir_in(work).with_context(|| format!("create a temporary directory in {}", work.display()))?;
+    let temp = tempfile::Builder::new()
+        .prefix("extract")
+        .tempdir_in(work)
+        .with_context(|| format!("create a temporary directory in {}", work.display()))?;
     extract(path, temp.path(), kind, work)?;
     let entries = children(temp.path())?;
     if let [only] = entries.as_slice()
@@ -278,17 +359,32 @@ pub fn extract_nestedly(path: &Path, dest: &Path, kind: Kind, work: &Path) -> Re
 }
 
 /// Stage a download: honour `container nested:`/`type:`, then extract.
-pub fn stage(download: &Path, dest: &Path, container: Option<&Map<String, Value>>, work: &Path) -> Result<()> {
+pub fn stage(
+    download: &Path,
+    dest: &Path,
+    container: Option<&Map<String, Value>>,
+    work: &Path,
+) -> Result<()> {
     std::fs::create_dir_all(dest).with_context(|| format!("create {}", dest.display()))?;
-    let explicit = container.and_then(|args| args.get("type")).and_then(Value::as_str);
+    let explicit = container
+        .and_then(|args| args.get("type"))
+        .and_then(Value::as_str);
     let kind = detect(download, explicit)?;
-    match container.and_then(|args| args.get("nested")).and_then(Value::as_str) {
+    match container
+        .and_then(|args| args.get("nested"))
+        .and_then(Value::as_str)
+    {
         Some(nested) => {
-            let temp = tempfile::Builder::new().prefix("outer").tempdir_in(work).with_context(|| format!("create a temporary directory in {}", work.display()))?;
+            let temp = tempfile::Builder::new()
+                .prefix("outer")
+                .tempdir_in(work)
+                .with_context(|| format!("create a temporary directory in {}", work.display()))?;
             extract(download, temp.path(), kind, work)?;
             let inner = super::inside(temp.path(), nested)?;
             if !inner.exists() {
-                bail!("the nested container {nested} is not in the download. Run `fm update`; if it persists, report it to the cask's maintainers");
+                bail!(
+                    "the nested container {nested} is not in the download. Run `fm update`; if it persists, report it to the cask's maintainers"
+                );
             }
             finalize_tree(temp.path(), None)?;
             let inner_kind = detect(&inner, None)?;
@@ -310,7 +406,9 @@ pub fn finalize_tree(root: &Path, quarantine: Option<&str>) -> Result<()> {
     });
     let mut stack = vec![root.to_path_buf()];
     while let Some(path) = stack.pop() {
-        let Ok(meta) = path.symlink_metadata() else { continue };
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
         if meta.file_type().is_symlink() {
             continue;
         }
@@ -338,7 +436,12 @@ fn mount_points(plist: &str) -> Vec<PathBuf> {
             && let Some(end) = rest[start..].find("</string>")
         {
             let value = &rest[start + 8..start + end];
-            let value = value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+            let value = value
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&");
             out.push(PathBuf::from(value));
         }
     }
@@ -370,24 +473,40 @@ fn detach(mount: &Path) {
         if attempt == 2 {
             command.arg("-force");
         }
-        let detached = command.arg(mount).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success());
+        let detached = command
+            .arg(mount)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
         if detached {
             return;
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    crate::ui::warn(&format!("could not detach the disk image at {}. Detach it with `hdiutil detach -force {}`", mount.display(), mount.display()));
+    crate::ui::warn(&format!(
+        "could not detach the disk image at {}. Detach it with `hdiutil detach -force {}`",
+        mount.display(),
+        mount.display()
+    ));
 }
 
 fn extract_dmg(image: &Path, dest: &Path, work: &Path) -> Result<()> {
     let name = display_name(image);
-    let mount_root = tempfile::Builder::new().prefix("homebrew-dmg").tempdir_in(work).with_context(|| format!("create a temporary directory in {}", work.display()))?;
+    let mount_root = tempfile::Builder::new()
+        .prefix("homebrew-dmg")
+        .tempdir_in(work)
+        .with_context(|| format!("create a temporary directory in {}", work.display()))?;
     let mut output = attach(image, mount_root.path())?;
     if !output.status.success() && !output.stdout.is_empty() {
         // A licence agreement was shown and declined: convert to a plain image.
         let converted = mount_root.path().join("converted");
         run(
-            Command::new("/usr/bin/hdiutil").args(["convert", "-quiet", "-format", "UDTO", "-o"]).arg(&converted).arg(image),
+            Command::new("/usr/bin/hdiutil")
+                .args(["convert", "-quiet", "-format", "UDTO", "-o"])
+                .arg(&converted)
+                .arg(image),
             &format!("hdiutil convert {name}"),
         )?;
         output = attach(&converted.with_extension("cdr"), mount_root.path())?;
@@ -401,11 +520,15 @@ fn extract_dmg(image: &Path, dest: &Path, work: &Path) -> Result<()> {
     let mounts = mount_points(&String::from_utf8_lossy(&output.stdout));
     let copied = (|| -> Result<()> {
         if mounts.is_empty() {
-            bail!("hdiutil attached {name} but reported no mounted volume. Try again; if it persists, report it");
+            bail!(
+                "hdiutil attached {name} but reported no mounted volume. Try again; if it persists, report it"
+            );
         }
         for mount in &mounts {
             for entry in children(mount)? {
-                let Some(file_name) = entry.file_name() else { continue };
+                let Some(file_name) = entry.file_name() else {
+                    continue;
+                };
                 if DMG_METADATA.iter().any(|skip| file_name == *skip) {
                     continue;
                 }
@@ -415,7 +538,12 @@ fn extract_dmg(image: &Path, dest: &Path, work: &Path) -> Result<()> {
                 {
                     continue;
                 }
-                run(Command::new("/usr/bin/ditto").arg(&entry).arg(dest.join(file_name)), &format!("ditto {}", entry.display()))?;
+                run(
+                    Command::new("/usr/bin/ditto")
+                        .arg(&entry)
+                        .arg(dest.join(file_name)),
+                    &format!("ditto {}", entry.display()),
+                )?;
             }
         }
         Ok(())
@@ -455,8 +583,18 @@ mod tests {
         stage(&image, &dest, None, &work).unwrap();
         assert!(dest.join("Demo.app/Contents/Info.plist").is_file());
         assert!(dest.join("Applications").symlink_metadata().is_err());
-        let mounts = String::from_utf8(Command::new("/usr/bin/hdiutil").arg("info").output().unwrap().stdout).unwrap();
-        assert!(!mounts.contains(&image.to_string_lossy().into_owned()), "the image is still attached");
+        let mounts = String::from_utf8(
+            Command::new("/usr/bin/hdiutil")
+                .arg("info")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        assert!(
+            !mounts.contains(&image.to_string_lossy().into_owned()),
+            "the image is still attached"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -468,7 +606,12 @@ mod tests {
             std::fs::write(path, data).unwrap();
         }
         let archive = dir.join(format!("{}--fixture.zip", "a".repeat(64)));
-        let status = Command::new("/usr/bin/ditto").args(["-c", "-k", "--norsrc"]).arg(&source).arg(&archive).status().unwrap();
+        let status = Command::new("/usr/bin/ditto")
+            .args(["-c", "-k", "--norsrc"])
+            .arg(&source)
+            .arg(&archive)
+            .status()
+            .unwrap();
         assert!(status.success());
         archive
     }
@@ -500,7 +643,15 @@ mod tests {
         std::fs::write(rich.join("f"), b"x").unwrap();
         xattr::set(rich.join("f"), "com.example.test", b"1").unwrap();
         let with_rsrc = dir.path().join("rich.zip");
-        assert!(Command::new("/usr/bin/ditto").args(["-c", "-k"]).arg(&rich).arg(&with_rsrc).status().unwrap().success());
+        assert!(
+            Command::new("/usr/bin/ditto")
+                .args(["-c", "-k"])
+                .arg(&rich)
+                .arg(&with_rsrc)
+                .status()
+                .unwrap()
+                .success()
+        );
         assert_eq!(zip_has_apple_double(&with_rsrc), Some(true));
         assert_eq!(zip_has_apple_double(&font), None);
     }
@@ -511,12 +662,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let inner_dir = dir.path().join("inner");
         std::fs::create_dir_all(&inner_dir).unwrap();
-        let inner = zip_fixture(&inner_dir, &[("Tool.app/Contents/Info.plist", b"plist"), ("tool", b"bin")]);
+        let inner = zip_fixture(
+            &inner_dir,
+            &[("Tool.app/Contents/Info.plist", b"plist"), ("tool", b"bin")],
+        );
         let outer_dir = dir.path().join("outer");
         std::fs::create_dir_all(outer_dir.join("src")).unwrap();
         std::fs::copy(&inner, outer_dir.join("src/Tool.zip")).unwrap();
         let archive = outer_dir.join("outer.zip");
-        assert!(Command::new("/usr/bin/ditto").args(["-c", "-k"]).arg(outer_dir.join("src")).arg(&archive).status().unwrap().success());
+        assert!(
+            Command::new("/usr/bin/ditto")
+                .args(["-c", "-k"])
+                .arg(outer_dir.join("src"))
+                .arg(&archive)
+                .status()
+                .unwrap()
+                .success()
+        );
         let dest = dir.path().join("staged");
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
@@ -536,12 +698,17 @@ mod tests {
         stage(&font, &dest, None, &work).unwrap();
         assert!(dest.join("FiraCode.ttf").is_file());
 
-        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
         let mut header = tar::Header::new_gnu();
         header.set_size(3);
         header.set_mode(0o755);
         header.set_cksum();
-        builder.append_data(&mut header, "pkg/bin/tool", &b"abc"[..]).unwrap();
+        builder
+            .append_data(&mut header, "pkg/bin/tool", &b"abc"[..])
+            .unwrap();
         let bytes = builder.into_inner().unwrap().finish().unwrap();
         let archive = dir.path().join("tool.tar.gz");
         std::fs::write(&archive, bytes).unwrap();
@@ -554,7 +721,13 @@ mod tests {
     #[test]
     fn plist_mount_points() {
         let plist = "<dict><key>mount-point</key>\n<string>/private/tmp/dmg.X/Foo &amp; Bar</string></dict><key>mount-point</key><string>/b</string>";
-        assert_eq!(mount_points(plist), [PathBuf::from("/private/tmp/dmg.X/Foo & Bar"), PathBuf::from("/b")]);
+        assert_eq!(
+            mount_points(plist),
+            [
+                PathBuf::from("/private/tmp/dmg.X/Foo & Bar"),
+                PathBuf::from("/b")
+            ]
+        );
     }
 
     #[test]
@@ -564,7 +737,12 @@ mod tests {
         let file = dir.path().join("f");
         std::fs::write(&file, b"x").unwrap();
         finalize_tree(dir.path(), Some("0081;6b1db2c8;Homebrew Cask;ABC")).unwrap();
-        let value = xattr::get(&file, super::super::fetch::QUARANTINE).unwrap().unwrap();
-        assert_eq!(String::from_utf8(value).unwrap(), "0181;6b1db2c8;Homebrew Cask;ABC");
+        let value = xattr::get(&file, super::super::fetch::QUARANTINE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(value).unwrap(),
+            "0181;6b1db2c8;Homebrew Cask;ABC"
+        );
     }
 }

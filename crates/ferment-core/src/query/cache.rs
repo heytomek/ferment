@@ -25,17 +25,27 @@ pub fn bottle_domain() -> String {
 /// The bottle tag a record's bottle was built for: its `bottle_tag`
 /// (`all`, an older macOS) or the platform tag.
 pub fn bottle_tag(record: &FormulaRecord, platform_tag: &str) -> String {
-    record.bottle_tag.as_deref().map_or_else(|| platform_tag.to_owned(), |tag| tag.trim_start_matches(':').to_owned())
+    record.bottle_tag.as_deref().map_or_else(
+        || platform_tag.to_owned(),
+        |tag| tag.trim_start_matches(':').to_owned(),
+    )
 }
 
 /// The blob URL of a bottle on GitHub Packages; `@` becomes `/` and `+`
 /// becomes `x` in the image name.
 pub fn bottle_url(name: &str, checksum: &str) -> String {
-    format!("{}/{}/blobs/sha256:{checksum}", bottle_domain(), name.replace('@', "/").replace('+', "x"))
+    format!(
+        "{}/{}/blobs/sha256:{checksum}",
+        bottle_domain(),
+        name.replace('@', "/").replace('+', "x")
+    )
 }
 
 fn hex_sha256(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// `downloads/<sha256(url)>--<basename>`, or the one existing download
@@ -57,17 +67,36 @@ fn cached_location(paths: &Paths, url: &str, basename: &str) -> PathBuf {
             return only.clone();
         }
     }
-    let safe: String = basename.chars().filter(|ch| !ch.is_control() && *ch != '/').collect();
+    let safe: String = basename
+        .chars()
+        .filter(|ch| !ch.is_control() && *ch != '/')
+        .collect();
     downloads.join(format!("{prefix}{safe}"))
 }
 
 /// Where the bottle of a formula is cached, or `None` without a bottle.
-pub fn bottle_path(paths: &Paths, name: &str, record: &FormulaRecord, platform_tag: &str) -> Option<PathBuf> {
+pub fn bottle_path(
+    paths: &Paths,
+    name: &str,
+    record: &FormulaRecord,
+    platform_tag: &str,
+) -> Option<PathBuf> {
     let checksum = record.bottle_checksum.as_deref()?;
-    let rebuild = if record.bottle_rebuild > 0 { format!(".{}", record.bottle_rebuild) } else { String::new() };
-    let basename =
-        format!("{name}--{}.{}.bottle{rebuild}.tar.gz", record.pkg_version(), bottle_tag(record, platform_tag));
-    Some(cached_location(paths, &bottle_url(name, checksum), &basename))
+    let rebuild = if record.bottle_rebuild > 0 {
+        format!(".{}", record.bottle_rebuild)
+    } else {
+        String::new()
+    };
+    let basename = format!(
+        "{name}--{}.{}.bottle{rebuild}.tar.gz",
+        record.pkg_version(),
+        bottle_tag(record, platform_tag)
+    );
+    Some(cached_location(
+        paths,
+        &bottle_url(name, checksum),
+        &basename,
+    ))
 }
 
 /// Where the source archive of a formula is cached.
@@ -130,11 +159,19 @@ fn extname(basename: &str) -> &str {
 /// extension, else the last path component.
 pub fn parse_basename(url: &str) -> String {
     let (without_fragment, _) = url.split_once('#').unwrap_or((url, ""));
-    let (path_part, query) = without_fragment.split_once('?').unwrap_or((without_fragment, ""));
-    let path = path_part.split_once("://").map_or(path_part, |(_, rest)| rest.split_once('/').map_or("", |(_, path)| path));
-    let mut components: Vec<String> =
-        path.split('/').map(|part| percent_decode(part, false)).filter(|part| !part.is_empty()).collect();
-    let disposition = regex::Regex::new(r#"(?i)attachment;\s*filename=(["']?)(.+)"#).expect("valid regex");
+    let (path_part, query) = without_fragment
+        .split_once('?')
+        .unwrap_or((without_fragment, ""));
+    let path = path_part.split_once("://").map_or(path_part, |(_, rest)| {
+        rest.split_once('/').map_or("", |(_, path)| path)
+    });
+    let mut components: Vec<String> = path
+        .split('/')
+        .map(|part| percent_decode(part, false))
+        .filter(|part| !part.is_empty())
+        .collect();
+    let disposition =
+        regex::Regex::new(r#"(?i)attachment;\s*filename=(["']?)(.+)"#).expect("valid regex");
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let value = percent_decode(value, true);
@@ -154,7 +191,11 @@ pub fn parse_basename(url: &str) -> String {
             return basename.to_owned();
         }
     }
-    url.trim_end_matches('/').rsplit('/').next().unwrap_or(url).to_owned()
+    url.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(url)
+        .to_owned()
 }
 
 #[cfg(test)]
@@ -164,14 +205,21 @@ mod tests {
     #[test]
     fn basenames_follow_brew() {
         assert_eq!(
-            parse_basename("https://download-installer.cdn.mozilla.net/pub/firefox/releases/162.0/mac/en-US/Firefox%20162.0.dmg"),
+            parse_basename(
+                "https://download-installer.cdn.mozilla.net/pub/firefox/releases/162.0/mac/en-US/Firefox%20162.0.dmg"
+            ),
             "Firefox 162.0.dmg"
         );
         assert_eq!(
-            parse_basename("https://www.apache.org/dyn/closer.lua?path=directory/studio/2.0.0/Apache-2.0.0-macosx.dmg"),
+            parse_basename(
+                "https://www.apache.org/dyn/closer.lua?path=directory/studio/2.0.0/Apache-2.0.0-macosx.dmg"
+            ),
             "Apache-2.0.0-macosx.dmg"
         );
-        assert_eq!(parse_basename("https://example.com/foo-1.0.tar.gz"), "foo-1.0.tar.gz");
+        assert_eq!(
+            parse_basename("https://example.com/foo-1.0.tar.gz"),
+            "foo-1.0.tar.gz"
+        );
         assert_eq!(extname("dmd-2.114"), "");
     }
 

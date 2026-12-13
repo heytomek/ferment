@@ -76,7 +76,11 @@ pub fn relocate(config: &Config, job: &KegRelocation<'_>) -> Result<Vec<String>>
     let report = ferment_reloc::relocate_keg(job.keg, job.candidates, &replacements, &options)
         .with_context(|| format!("relocate {}", job.name))?;
     for (path, reason) in &report.skipped {
-        crate::ui::warn(&format!("{}: left {} unrelocated ({reason})", job.name, path.display()));
+        crate::ui::warn(&format!(
+            "{}: left {} unrelocated ({reason})",
+            job.name,
+            path.display()
+        ));
     }
     Ok(report
         .changed_files

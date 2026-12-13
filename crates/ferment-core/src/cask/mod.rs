@@ -38,7 +38,10 @@ pub const DIRS: [(&str, &str); 16] = [
     ("servicedir", "~/Library/Services"),
     ("input_methoddir", "~/Library/Input Methods"),
     ("internet_plugindir", "~/Library/Internet Plug-Ins"),
-    ("audio_unit_plugindir", "~/Library/Audio/Plug-Ins/Components"),
+    (
+        "audio_unit_plugindir",
+        "~/Library/Audio/Plug-Ins/Components",
+    ),
     ("vst_plugindir", "~/Library/Audio/Plug-Ins/VST"),
     ("vst3_plugindir", "~/Library/Audio/Plug-Ins/VST3"),
     ("screen_saverdir", "~/Library/Screen Savers"),
@@ -47,7 +50,10 @@ pub const DIRS: [(&str, &str); 16] = [
 /// The user's home directory, from `HOME` only (so a scratch `HOME` keeps
 /// every `~` path inside the scratch directory).
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/empty"))
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/empty"))
 }
 
 /// Per-cask directory and language settings, stored as
@@ -66,9 +72,22 @@ impl CaskConfig {
     pub fn defaults(home: &Path) -> CaskConfig {
         let default = DIRS
             .iter()
-            .map(|(key, value)| (key.to_string(), Value::String(record::expand_tilde(value, home).to_string_lossy().into_owned())))
+            .map(|(key, value)| {
+                (
+                    key.to_string(),
+                    Value::String(
+                        record::expand_tilde(value, home)
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                )
+            })
             .collect();
-        CaskConfig { default, env: Map::new(), explicit: Map::new() }
+        CaskConfig {
+            default,
+            env: Map::new(),
+            explicit: Map::new(),
+        }
     }
 
     /// The effective directory for a config key such as `appdir`.
@@ -78,7 +97,10 @@ impl CaskConfig {
             .find_map(|layer| layer.get(key).and_then(Value::as_str))
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                let default = DIRS.iter().find(|(name, _)| *name == key).map_or("/var/empty", |(_, value)| value);
+                let default = DIRS
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map_or("/var/empty", |(_, value)| value);
                 record::expand_tilde(default, &home())
             })
     }
@@ -102,13 +124,27 @@ impl CaskConfig {
     }
 
     pub fn from_json(value: &Value) -> CaskConfig {
-        let layer = |name: &str| value.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
-        CaskConfig { default: layer("default"), env: layer("env"), explicit: layer("explicit") }
+        let layer = |name: &str| {
+            value
+                .get(name)
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default()
+        };
+        CaskConfig {
+            default: layer("default"),
+            env: layer("env"),
+            explicit: layer("explicit"),
+        }
     }
 
     /// The config for an install: fresh defaults, the saved settings of an
     /// installed version, then the current environment and flags on top.
-    pub fn for_install(home: &Path, saved: Option<&CaskConfig>, options: &CaskOptions) -> CaskConfig {
+    pub fn for_install(
+        home: &Path,
+        saved: Option<&CaskConfig>,
+        options: &CaskOptions,
+    ) -> CaskConfig {
         let mut config = CaskConfig::defaults(home);
         if let Some(saved) = saved {
             config.env = saved.env.clone();
@@ -222,22 +258,42 @@ pub fn dir_flag(key: &str) -> String {
 /// Apply one `--flag[=value]` from the command line or `HOMEBREW_CASK_OPTS`
 /// to `layer` and `options`. Returns `false` for a flag this parser does not
 /// know. Directory values have `~` expanded against `home`.
-pub fn apply_flag(flag: &str, value: Option<&str>, layer: &mut Map<String, Value>, options: &mut CaskOptions, home: &Path) -> Result<bool> {
+pub fn apply_flag(
+    flag: &str,
+    value: Option<&str>,
+    layer: &mut Map<String, Value>,
+    options: &mut CaskOptions,
+    home: &Path,
+) -> Result<bool> {
     if let Some((key, _)) = DIRS.iter().find(|(key, _)| dir_flag(key) == flag) {
         let Some(value) = value.filter(|value| !value.is_empty()) else {
-            bail!("{flag} needs a directory, for example {flag}=~/Applications. Give a path after `=`");
+            bail!(
+                "{flag} needs a directory, for example {flag}=~/Applications. Give a path after `=`"
+            );
         };
         let path = record::expand_tilde(value, home);
-        let path = if path.is_relative() { std::env::current_dir().unwrap_or_default().join(path) } else { path };
-        layer.insert(key.to_string(), Value::String(path.to_string_lossy().into_owned()));
+        let path = if path.is_relative() {
+            std::env::current_dir().unwrap_or_default().join(path)
+        } else {
+            path
+        };
+        layer.insert(
+            key.to_string(),
+            Value::String(path.to_string_lossy().into_owned()),
+        );
         return Ok(true);
     }
     match flag {
         "--language" => {
             let Some(value) = value.filter(|value| !value.is_empty()) else {
-                bail!("--language needs a list of languages, for example --language=de,en. Give one or more after `=`");
+                bail!(
+                    "--language needs a list of languages, for example --language=de,en. Give one or more after `=`"
+                );
             };
-            let list = value.split(',').map(|item| Value::String(item.trim().to_owned())).collect();
+            let list = value
+                .split(',')
+                .map(|item| Value::String(item.trim().to_owned()))
+                .collect();
             layer.insert("languages".into(), Value::Array(list));
         }
         "--require-sha" => options.require_sha = true,
@@ -253,7 +309,9 @@ pub fn apply_flag(flag: &str, value: Option<&str>, layer: &mut Map<String, Value
 /// Read `HOMEBREW_CASK_OPTS` into `options.env` and the boolean flags.
 /// Unknown items are ignored with a warning, like brew.
 pub fn apply_env_opts(options: &mut CaskOptions, home: &Path) -> Result<()> {
-    let Ok(text) = std::env::var("HOMEBREW_CASK_OPTS") else { return Ok(()) };
+    let Ok(text) = std::env::var("HOMEBREW_CASK_OPTS") else {
+        return Ok(());
+    };
     let mut layer = std::mem::take(&mut options.env);
     for word in shell_split(&text) {
         let (flag, value) = match word.split_once('=') {
@@ -277,8 +335,15 @@ pub(crate) fn guard(path: &Path) -> Result<()> {
     if cfg!(test) {
         let temp = std::env::temp_dir();
         let private = Path::new("/private").join(temp.strip_prefix("/").unwrap_or(&temp));
-        if !(path.starts_with(&temp) || path.starts_with(&private) || path.starts_with("/private/tmp") || path.starts_with("/tmp")) {
-            bail!("test safety guard: refusing to change {} outside the temporary directory", path.display());
+        if !(path.starts_with(&temp)
+            || path.starts_with(&private)
+            || path.starts_with("/private/tmp")
+            || path.starts_with("/tmp"))
+        {
+            bail!(
+                "test safety guard: refusing to change {} outside the temporary directory",
+                path.display()
+            );
         }
     }
     Ok(())
@@ -292,7 +357,9 @@ pub fn inside(root: &Path, relative: &str) -> Result<PathBuf> {
         match component {
             std::path::Component::Normal(part) => out.push(part),
             std::path::Component::CurDir => {}
-            _ => bail!("the cask path `{relative}` leaves its directory (absolute or with `..`). The cask record is unsafe; report it to its maintainers"),
+            _ => bail!(
+                "the cask path `{relative}` leaves its directory (absolute or with `..`). The cask record is unsafe; report it to its maintainers"
+            ),
         }
     }
     Ok(out)
@@ -305,8 +372,12 @@ pub(crate) fn segment_matches(pattern: &[char], name: &[char]) -> bool {
         Some('*') => (0..=name.len()).any(|skip| segment_matches(&pattern[1..], &name[skip..])),
         Some('?') => !name.is_empty() && segment_matches(&pattern[1..], &name[1..]),
         Some('[') => {
-            let Some(end) = pattern.iter().position(|ch| *ch == ']') else { return false };
-            !name.is_empty() && pattern[1..end].contains(&name[0]) && segment_matches(&pattern[end + 1..], &name[1..])
+            let Some(end) = pattern.iter().position(|ch| *ch == ']') else {
+                return false;
+            };
+            !name.is_empty()
+                && pattern[1..end].contains(&name[0])
+                && segment_matches(&pattern[end + 1..], &name[1..])
         }
         Some(ch) => name.first() == Some(ch) && segment_matches(&pattern[1..], &name[1..]),
     }
@@ -321,24 +392,36 @@ pub fn glob(pattern: &str) -> Vec<PathBuf> {
     {
         return pattern[open + 1..close]
             .split(',')
-            .flat_map(|choice| glob(&format!("{}{choice}{}", &pattern[..open], &pattern[close + 1..])))
+            .flat_map(|choice| {
+                glob(&format!(
+                    "{}{choice}{}",
+                    &pattern[..open],
+                    &pattern[close + 1..]
+                ))
+            })
             .collect();
     }
     let mut out = Vec::new();
     let mut frontier = vec![PathBuf::from("/")];
-    let segments: Vec<&str> = pattern.split('/').filter(|segment| !segment.is_empty()).collect();
+    let segments: Vec<&str> = pattern
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
     for (index, segment) in segments.iter().enumerate() {
         let last = index + 1 == segments.len();
         let mut next = Vec::new();
         for base in frontier {
             if segment.contains(['*', '?', '[']) {
                 let wanted: Vec<char> = segment.chars().collect();
-                let Ok(entries) = std::fs::read_dir(&base) else { continue };
+                let Ok(entries) = std::fs::read_dir(&base) else {
+                    continue;
+                };
                 let mut matches: Vec<PathBuf> = entries
                     .flatten()
                     .filter(|entry| {
                         let name: Vec<char> = entry.file_name().to_string_lossy().chars().collect();
-                        (name.first() != Some(&'.') || wanted.first() == Some(&'.')) && segment_matches(&wanted, &name)
+                        (name.first() != Some(&'.') || wanted.first() == Some(&'.'))
+                            && segment_matches(&wanted, &name)
                     })
                     .map(|entry| entry.path())
                     .collect();
@@ -350,7 +433,11 @@ pub fn glob(pattern: &str) -> Vec<PathBuf> {
         }
         frontier = next;
         if last {
-            out.extend(frontier.drain(..).filter(|path| path.symlink_metadata().is_ok()));
+            out.extend(
+                frontier
+                    .drain(..)
+                    .filter(|path| path.symlink_metadata().is_ok()),
+            );
         }
     }
     out
@@ -362,7 +449,10 @@ mod tests {
 
     #[test]
     fn inside_and_glob() {
-        assert_eq!(inside(Path::new("/r"), "a/./b").unwrap(), Path::new("/r/a/b"));
+        assert_eq!(
+            inside(Path::new("/r"), "a/./b").unwrap(),
+            Path::new("/r/a/b")
+        );
         assert!(inside(Path::new("/r"), "../x").is_err());
         assert!(inside(Path::new("/r"), "/etc").is_err());
         let dir = tempfile::tempdir().unwrap();
@@ -379,12 +469,24 @@ mod tests {
 
     #[test]
     fn cask_opts_split_and_apply() {
-        assert_eq!(shell_split(r#"--appdir="/My Apps" --fontdir=~/F 'a b'\ c"#), ["--appdir=/My Apps", "--fontdir=~/F", "a b c"]);
+        assert_eq!(
+            shell_split(r#"--appdir="/My Apps" --fontdir=~/F 'a b'\ c"#),
+            ["--appdir=/My Apps", "--fontdir=~/F", "a b c"]
+        );
         let home = Path::new("/H");
         let mut options = CaskOptions::default();
         let mut layer = Map::new();
         assert!(apply_flag("--fontdir", Some("~/F"), &mut layer, &mut options, home).unwrap());
-        assert!(apply_flag("--input-methoddir", Some("/I"), &mut layer, &mut options, home).unwrap());
+        assert!(
+            apply_flag(
+                "--input-methoddir",
+                Some("/I"),
+                &mut layer,
+                &mut options,
+                home
+            )
+            .unwrap()
+        );
         assert!(apply_flag("--language", Some("de,en"), &mut layer, &mut options, home).unwrap());
         assert!(apply_flag("--no-binaries", None, &mut layer, &mut options, home).unwrap());
         assert!(!apply_flag("--bogus", None, &mut layer, &mut options, home).unwrap());
@@ -409,7 +511,12 @@ mod tests {
         let json = again.to_json();
         let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["default", "env", "explicit"]);
-        let first: Vec<&String> = json["default"].as_object().unwrap().keys().take(2).collect();
+        let first: Vec<&String> = json["default"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .take(2)
+            .collect();
         assert_eq!(first, ["appdir", "appimagedir"]);
         assert_eq!(CaskConfig::from_json(&json), again);
     }

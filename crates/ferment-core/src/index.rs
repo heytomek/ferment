@@ -868,7 +868,8 @@ impl Index {
             })
             .collect();
         ranges.sort_unstable();
-        let (Some(first), Some(last)) = (ranges.first(), ranges.iter().map(|range| range.1).max()) else {
+        let (Some(first), Some(last)) = (ranges.first(), ranges.iter().map(|range| range.1).max())
+        else {
             return Ok(Vec::new());
         };
         const CHUNK: u64 = 4 << 20;

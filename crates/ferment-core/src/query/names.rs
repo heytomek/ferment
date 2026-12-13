@@ -19,7 +19,10 @@ impl Only {
     /// Read `--formula`/`--formulae` and `--cask`/`--casks` from two flags.
     pub fn from_flags(formula: bool, cask: bool) -> Result<Only, String> {
         match (formula, cask) {
-            (true, true) => Err("Options --formula and --cask are mutually exclusive. Pass only one of them".to_owned()),
+            (true, true) => Err(
+                "Options --formula and --cask are mutually exclusive. Pass only one of them"
+                    .to_owned(),
+            ),
             (true, false) => Ok(Only::Formula),
             (false, true) => Ok(Only::Cask),
             (false, false) => Ok(Only::Any),
@@ -63,7 +66,9 @@ impl TapItem {
 }
 
 fn collect_rb(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -77,16 +82,23 @@ fn collect_rb(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Every tap directory: `(user/repo, path)`, sorted.
 pub fn taps(paths: &Paths) -> Vec<(String, PathBuf)> {
     let mut taps = Vec::new();
-    let Ok(users) = std::fs::read_dir(paths.taps()) else { return taps };
+    let Ok(users) = std::fs::read_dir(paths.taps()) else {
+        return taps;
+    };
     for user in users.flatten() {
-        let Ok(repos) = std::fs::read_dir(user.path()) else { continue };
+        let Ok(repos) = std::fs::read_dir(user.path()) else {
+            continue;
+        };
         for repo in repos.flatten() {
             let repo_name = repo.file_name().to_string_lossy().into_owned();
             let short = repo_name
                 .strip_prefix("homebrew-")
                 .or_else(|| repo_name.strip_prefix("linuxbrew-"))
                 .unwrap_or(&repo_name);
-            taps.push((format!("{}/{short}", user.file_name().to_string_lossy()), repo.path()));
+            taps.push((
+                format!("{}/{short}", user.file_name().to_string_lossy()),
+                repo.path(),
+            ));
         }
     }
     taps.sort();
@@ -109,13 +121,21 @@ pub fn tap_items(paths: &Paths, casks: bool) -> Vec<TapItem> {
         } else if dir.join("HomebrewFormula").is_dir() {
             collect_rb(&dir.join("HomebrewFormula"), &mut files);
         } else if let Ok(entries) = std::fs::read_dir(&dir) {
-            files.extend(entries.flatten().map(|entry| entry.path()).filter(|path| {
-                path.extension().is_some_and(|ext| ext == "rb") && path.is_file()
-            }));
+            files.extend(
+                entries.flatten().map(|entry| entry.path()).filter(|path| {
+                    path.extension().is_some_and(|ext| ext == "rb") && path.is_file()
+                }),
+            );
         }
         for path in files {
-            let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
-            items.push(TapItem { tap: tap.clone(), name: name.to_owned(), path: path.clone() });
+            let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            items.push(TapItem {
+                tap: tap.clone(),
+                name: name.to_owned(),
+                path: path.clone(),
+            });
         }
     }
     items.sort_by_key(TapItem::full_name);
@@ -126,18 +146,32 @@ pub fn tap_items(paths: &Paths, casks: bool) -> Vec<TapItem> {
 /// `trustedcasks`) from brew's trust store, `trust.json`.
 pub fn trust_store(key: &str) -> (Vec<String>, Vec<String>) {
     let home = std::env::var("HOME").unwrap_or_default();
-    let config_home = std::env::var("HOMEBREW_USER_CONFIG_HOME").ok().filter(|dir| !dir.is_empty()).unwrap_or_else(|| {
-        let xdg = std::env::var("XDG_CONFIG_HOME").ok().filter(|dir| !dir.is_empty()).map(|dir| format!("{dir}/homebrew"));
-        xdg.filter(|dir| std::path::Path::new(dir).is_dir()).unwrap_or_else(|| format!("{home}/.homebrew"))
-    });
+    let config_home = std::env::var("HOMEBREW_USER_CONFIG_HOME")
+        .ok()
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| {
+            let xdg = std::env::var("XDG_CONFIG_HOME")
+                .ok()
+                .filter(|dir| !dir.is_empty())
+                .map(|dir| format!("{dir}/homebrew"));
+            xdg.filter(|dir| std::path::Path::new(dir).is_dir())
+                .unwrap_or_else(|| format!("{home}/.homebrew"))
+        });
     let store: serde_json::Value = std::fs::read(format!("{config_home}/trust.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     let list = |name: &str| -> Vec<String> {
-        store.get(name).and_then(|v| v.as_array()).map_or_else(Vec::new, |items| {
-            items.iter().filter_map(|item| item.as_str()).map(str::to_owned).collect()
-        })
+        store
+            .get(name)
+            .and_then(|v| v.as_array())
+            .map_or_else(Vec::new, |items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str())
+                    .map(str::to_owned)
+                    .collect()
+            })
     };
     (list("trustedtaps"), list(key))
 }
@@ -145,12 +179,17 @@ pub fn trust_store(key: &str) -> (Vec<String>, Vec<String>) {
 /// brew's `FormulaUnavailableError` text with the spell-checker suffix.
 pub fn no_formula_error(index: &Index, paths: &Paths, name: &str) -> String {
     let tap_items = tap_items(paths, false);
-    let mut names: Vec<&str> = (0..index.formula_count()).map(|id| index.formula_name(id)).collect();
+    let mut names: Vec<&str> = (0..index.formula_count())
+        .map(|id| index.formula_name(id))
+        .collect();
     names.extend(tap_items.iter().map(|item| item.name.as_str()));
     names.sort_unstable();
     names.dedup();
     let full_names: Vec<String> = tap_items.iter().map(TapItem::full_name).collect();
-    let dictionary = names.iter().copied().chain(full_names.iter().map(String::as_str));
+    let dictionary = names
+        .iter()
+        .copied()
+        .chain(full_names.iter().map(String::as_str));
     let suggestions = spell::correct(dictionary, name);
     if suggestions.is_empty() {
         format!("No available formula with the name \"{name}\".")
@@ -171,7 +210,10 @@ pub fn no_tap_item_error(paths: &Paths, name: &str) -> String {
     let mut parts = name.splitn(3, '/');
     let (user, repo) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let tap = format!("{user}/{repo}");
-    if !taps(paths).iter().any(|(known, _)| *known == tap.to_lowercase()) {
+    if !taps(paths)
+        .iter()
+        .any(|(known, _)| *known == tap.to_lowercase())
+    {
         return format!(
             "No available formula or cask with the name \"{name}\".\nThis command requires the tap {tap}.\nIf you trust this tap, tap it explicitly and then try again:\n  fm tap {tap}"
         );
@@ -181,13 +223,21 @@ pub fn no_tap_item_error(paths: &Paths, name: &str) -> String {
 
 /// An installed rack whose receipt names `tap` (or any tap when `tap` is
 /// `None`) and that is not a core formula.
-fn installed_tap_formula(paths: &Paths, index: &Index, name: &str, tap: Option<&str>) -> Option<Package> {
+fn installed_tap_formula(
+    paths: &Paths,
+    index: &Index,
+    name: &str,
+    tap: Option<&str>,
+) -> Option<Package> {
     let rack = Rack::read(paths, name)?;
     let full_name = rack.full_name();
     match tap {
         Some(tap) if rack.tap() != Some(tap) => None,
         None if index.formula_id(name).is_some() => None,
-        _ => Some(Package::Installed { name: rack.name.clone(), full_name }),
+        _ => Some(Package::Installed {
+            name: rack.name.clone(),
+            full_name,
+        }),
     }
 }
 
@@ -199,7 +249,8 @@ pub fn resolve(index: &Index, paths: &Paths, name: &str, only: Only) -> Result<P
     if slashes >= 2 && !name.starts_with("homebrew/core/") && !name.starts_with("homebrew/cask/") {
         let (tap, short) = name.rsplit_once('/').unwrap_or(("", name));
         if only.formulae()
-            && let Some(found) = installed_tap_formula(paths, index, short, Some(&tap.to_lowercase()))
+            && let Some(found) =
+                installed_tap_formula(paths, index, short, Some(&tap.to_lowercase()))
         {
             return Ok(found);
         }
@@ -247,7 +298,12 @@ pub fn possible_names(index: &Index, id: FormulaId) -> Vec<String> {
         && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
         && let Some(oldnames) = value.get("oldnames").and_then(|v| v.as_array())
     {
-        names.extend(oldnames.iter().filter_map(|v| v.as_str()).map(str::to_owned));
+        names.extend(
+            oldnames
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(str::to_owned),
+        );
     }
     names
 }
