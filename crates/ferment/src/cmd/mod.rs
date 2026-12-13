@@ -20,8 +20,8 @@ mod outdated;
 mod paths;
 mod search;
 mod self_update;
-mod tap;
 mod services;
+mod tap;
 mod uninstall;
 mod vulns;
 

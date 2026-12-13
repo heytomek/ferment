@@ -877,8 +877,25 @@ pub fn write_keg_service_files(
     name: &str,
     record: &FormulaRecord,
 ) -> Result<Vec<PathBuf>> {
-    let system = System::from_env(config)?;
-    let Some(spec) = ServiceSpec::from_record(name, record, &system.spec_context()) else {
+    // Like brew, keg files are written on every OS, with or without a
+    // service manager, so only the environment is read here.
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let home = var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let user_config_home = var("XDG_CONFIG_HOME")
+        .or_else(|| var("HOMEBREW_XDG_CONFIG_HOME"))
+        .map(|dir| PathBuf::from(dir).join("homebrew"))
+        .unwrap_or_else(|| home.join(".homebrew"));
+    let root = var("USER").is_some_and(|user| user == "root");
+    let cx = SpecContext {
+        os: config.platform.os,
+        paths: &config.paths,
+        home: &home,
+        user_config_home: &user_config_home,
+        root,
+    };
+    let Some(spec) = ServiceSpec::from_record(name, record, &cx) else {
         return Ok(Vec::new());
     };
     if !spec.has_command() {
@@ -1191,7 +1208,13 @@ impl Jobs {
                 continue;
             };
             let pid = pid.trim().parse().ok().filter(|pid| *pid > 0);
-            let status = status.trim().parse::<i64>().ok().filter(|code| *code >= 0);
+            // brew reads `last exit code` from `launchctl print`, which is
+            // `(never exited)` for a running job, so a running job has none.
+            let status = status
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|code| *code >= 0 && pid.is_none());
             jobs.labels.insert(label.trim().to_owned(), (pid, status));
             jobs.order.push(label.trim().to_owned());
         }
@@ -1900,7 +1923,7 @@ mod tests {
         let jobs = Jobs::parse_launchctl_list(
             "PID\tStatus\tLabel\n1687\t0\tsh.brew.postgresql@17\n-\t78\thomebrew.mxcl.redis\n-\t-15\tsh.brew.x\n-\t0\tcom.apple.foo\n",
         );
-        assert_eq!(jobs.labels["sh.brew.postgresql@17"], (Some(1687), Some(0)));
+        assert_eq!(jobs.labels["sh.brew.postgresql@17"], (Some(1687), None));
         assert_eq!(jobs.labels["homebrew.mxcl.redis"], (None, Some(78)));
         assert_eq!(jobs.labels["sh.brew.x"], (None, None));
         assert_eq!(

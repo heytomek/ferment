@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, bail};
 use ferment_core::api::FormulaRecord;
 use ferment_core::cellar;
 use ferment_core::index::{self, Index};
-use ferment_core::services::{Jobs, Manager, Service, ServiceSpec, Status, System, plist_label};
+use ferment_core::services::{Jobs, Manager, Service, ServiceSpec, System, plist_label};
 use ferment_core::ui;
 use serde_json::Value;
 use std::io::IsTerminal as _;
@@ -352,11 +352,7 @@ fn info(targets: &[Service<'_>], json: bool, verbose: bool) -> Result<()> {
             if status.loaded
                 && let Some(printed) = service.print_status(&status.label)
             {
-                status = Status {
-                    exit_code: printed.exit_code.or(status.exit_code),
-                    pid: printed.pid.or(status.pid),
-                    ..printed
-                };
+                status = printed;
             }
             service.to_json(&status)
         })
