@@ -48,9 +48,18 @@ Commands, flags, output formats, exit codes and `HOMEBREW_*` environment variabl
   of running `codesign` (about 38 ms per file).
 - **No database.** The Cellar is the state, exactly as for brew.
 
-Measured so far (see `.github` CI and `scripts/linux/interop.sh`): `jq` on Linux installs cold in about
-0.5 s and warm in 25–90 ms with ferment, against 2.8 s and 2.2 s or more with brew; a warm install of
-`sdl2_image` with 23 kegs takes about 0.3 s on an Apple Silicon Mac.
+Measured (details and method in the performance plan; brew 7.0.21):
+
+| Workload | brew | ferment |
+|---|---|---|
+| Linux, `install jq`, cold / warm | 2.2 s / 1.6 s | 0.35 s / 0.01 s |
+| Linux, `install wget python@3.13` (22 kegs), cold / warm | 39.6 s / 32.0 s | 10.7 s / 3.9 s |
+| macOS, warm `install sdl2_image` (23 kegs) | n/a | 0.23–0.34 s |
+| Linux, `info jq` / `deps --tree jq` | 202 ms / 231 ms | 0.9 ms / 0.7 ms |
+| macOS, `info wget` / `outdated` / `deps --tree git` (141 kegs) | 981 / 721 / 360 ms | 31 / 14 / 8 ms |
+
+On Linux, the prefix layout after `fm install` is identical to brew's, and each tool can uninstall what
+the other installed.
 
 ## Works behind corporate proxies
 
