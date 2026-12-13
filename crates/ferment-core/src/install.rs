@@ -578,6 +578,7 @@ pub fn execute(
     };
 
     timing("relocated");
+    linux_global_setup(config)?;
     let mut failed: HashSet<String> = HashSet::new();
     let mut announced_deps: HashSet<String> = HashSet::new();
     for ((step, record), result) in plan.steps.iter().zip(&records).zip(relocated) {
@@ -634,12 +635,13 @@ pub fn execute(
                 ui::oh1(&format!("Installing {}", step.name));
             }
             if let Action::Upgrade { from } = &step.action
-                && step.named {
-                    ui::ohai(&format!(
-                        "Upgrading {} {from} -> {}",
-                        step.name, step.pkg_version
-                    ));
-                }
+                && step.named
+            {
+                ui::ohai(&format!(
+                    "Upgrading {} {from} -> {}",
+                    step.name, step.pkg_version
+                ));
+            }
             if let Some(file_name) = jobs
                 .iter()
                 .find(|job| job.name == step.name)
@@ -685,6 +687,7 @@ pub fn execute(
         }
     }
     drop(cleanup_staging);
+    linux_global_setup(config)?;
     timing("poured and linked");
     Ok(outcome)
 }
@@ -759,7 +762,8 @@ fn pour_step(
         install_etc_var(config, &keg)?;
         link::optlink(paths, &keg, &record.aliases)?;
         let keg_only = record.is_keg_only_on(&config.platform);
-        if !options.skip_link && !keg_only
+        if !options.skip_link
+            && !keg_only
             && let Err(error) = link::link(
                 paths,
                 &keg,
@@ -767,19 +771,22 @@ fn pour_step(
                     overwrite: options.overwrite,
                     dry_run: false,
                 },
-            ) {
-                ui::error(&format!(
-                    "The `fm link` step did not complete successfully\nThe formula built, but is not symlinked into {}\n{error:#}",
-                    paths.prefix.display()
-                ));
-            }
-        if !options.skip_post_install && !record.post_install_steps.is_empty()
-            && let Err(error) = crate::post_install::run(config, &keg, record) {
-                ui::warn(&format!(
-                    "The post-install step did not complete successfully\n{error:#}\nYou can try again using:\n  fm postinstall {}",
-                    step.name
-                ));
-            }
+            )
+        {
+            ui::error(&format!(
+                "The `fm link` step did not complete successfully\nThe formula built, but is not symlinked into {}\n{error:#}",
+                paths.prefix.display()
+            ));
+        }
+        if !options.skip_post_install
+            && !record.post_install_steps.is_empty()
+            && let Err(error) = crate::post_install::run(config, &keg, record)
+        {
+            ui::warn(&format!(
+                "The post-install step did not complete successfully\n{error:#}\nYou can try again using:\n  fm postinstall {}",
+                step.name
+            ));
+        }
         Ok(())
     })();
     match result {
@@ -951,4 +958,79 @@ pub fn outdated_names(config: &Config, index: &Index) -> Vec<String> {
             })
         })
         .collect()
+}
+
+/// Linux only: brew's `symlink_ld_so` and `setup_preferred_gcc_libs`.
+/// Linux bottles use `<prefix>/lib/ld.so` as their ELF interpreter, so it
+/// must point at the brewed glibc loader or the system one, and the
+/// preferred GCC runtime libraries are linked into `<prefix>/lib`.
+pub fn linux_global_setup(config: &Config) -> Result<()> {
+    if config.platform.is_macos() {
+        return Ok(());
+    }
+    let prefix = &config.paths.prefix;
+    let lib = prefix.join("lib");
+    let brewed_loader = prefix.join("opt/glibc/bin/ld.so");
+    let glibc_installed = brewed_loader.exists();
+    let candidates: &[&str] = match config.platform.arch {
+        crate::config::Arch::Arm64 => &["/lib/ld-linux-aarch64.so.1", "/system/bin/linker64"],
+        crate::config::Arch::X86_64 => {
+            &["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-x86-64.so.2"]
+        }
+    };
+    let loader = if glibc_installed {
+        Some(brewed_loader)
+    } else {
+        candidates
+            .iter()
+            .map(PathBuf::from)
+            .find(|path| path.exists())
+    };
+    let link = lib.join("ld.so");
+    match loader {
+        Some(loader) if std::fs::read_link(&link).ok().as_deref() != Some(loader.as_path()) => {
+            std::fs::create_dir_all(&lib).with_context(|| format!("create {}", lib.display()))?;
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&loader, &link)
+                .with_context(|| format!("create {}", link.display()))?;
+        }
+        Some(_) => {}
+        None if !link.exists() => bail!(
+            "Unable to locate the system's dynamic linker (looked for {}). Install glibc with your system package manager",
+            candidates.join(", ")
+        ),
+        None => {}
+    }
+    let gcc = prefix.join("opt/gcc/lib/gcc/current");
+    if gcc.is_dir() && !glibc_installed {
+        for library in [
+            "libatomic.so.1",
+            "libgcc_s.so.1",
+            "libgomp.so.1",
+            "libstdc++.so.6",
+        ] {
+            let target = gcc.join(library);
+            let link = lib.join(library);
+            if target.exists()
+                && std::fs::read_link(&link).ok().as_deref() != Some(target.as_path())
+            {
+                let _ = std::fs::remove_file(&link);
+                let _ = std::os::unix::fs::symlink(&target, &link);
+            }
+        }
+    } else if gcc.is_dir() {
+        let conf_dir = prefix.join("etc/ld.so.conf.d");
+        let conf = conf_dir.join("50-homebrew-preferred-gcc.conf");
+        let content = format!(
+            "# This file is generated by Homebrew. Do not modify.\n{}/opt/gcc/lib/gcc/current\n",
+            prefix.display()
+        );
+        if std::fs::read_to_string(&conf).ok().as_deref() != Some(content.as_str()) {
+            std::fs::create_dir_all(&conf_dir)?;
+            crate::store::write_atomic(&conf, content.as_bytes())?;
+            let _ = std::fs::remove_file(prefix.join("etc/ld.so.cache"));
+            let _ = std::process::Command::new(prefix.join("opt/glibc/sbin/ldconfig")).status();
+        }
+    }
+    Ok(())
 }

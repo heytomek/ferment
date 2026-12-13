@@ -575,6 +575,14 @@ pub fn install_formula(
             paths.prefix.display()
         ));
     }
+    if formula.def.has_post_install()
+        && let Err(error) = formula.def.run_post_install(&context)
+    {
+        ui::warn(&format!(
+            "The post-install step did not complete successfully\n{error}\nYou can try again using:\n  fm postinstall {}",
+            formula.name
+        ));
+    }
     if !quiet {
         let badge = if ui::emoji() { "🍺  " } else { "" };
         println!("{badge}{}: {}", keg.path.display(), cellar::abv(&keg.path));
