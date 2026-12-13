@@ -47,7 +47,7 @@ struct Options {
 
 /// The package index, only when it is already cached: listing services must
 /// never start a download.
-fn cached_index(ctx: &mut Ctx) -> Option<&Index> {
+pub(super) fn cached_index(ctx: &mut Ctx) -> Option<&Index> {
     let api = ctx.config.paths.api_cache();
     let tag = ctx.config.platform.bottle_tag();
     if !index::jws_path(&api, &tag).exists() {

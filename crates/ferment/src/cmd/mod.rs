@@ -9,11 +9,13 @@ use ferment_core::index::Index;
 mod bundle;
 mod cask;
 mod deps;
+mod doctor;
 mod info;
 mod install;
 mod link;
 mod list;
 mod maintenance;
+mod misc;
 mod outdated;
 mod paths;
 mod search;
@@ -123,6 +125,12 @@ const COMMANDS: &[(&str, Command)] = &[
     ("post_install", install::postinstall),
     ("services", services::services),
     ("vulns", vulns::vulns),
+    ("doctor", doctor::doctor),
+    ("dr", doctor::doctor),
+    ("tab", misc::tab),
+    ("which-formula", misc::which_formula),
+    ("analytics", misc::analytics),
+    ("docs", misc::docs),
 ];
 
 pub fn command_names() -> impl Iterator<Item = &'static str> {
