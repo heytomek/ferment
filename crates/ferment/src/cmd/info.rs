@@ -1228,6 +1228,55 @@ pub fn info(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
     }
     let named = args.named()?;
+    // `user/repo/name` from a third-party tap: evaluate its Ruby file.
+    let (taps, named): (Vec<String>, Vec<String>) = named.into_iter().partition(|name| {
+        ferment_core::tap::split_full_name(name).is_some_and(|(tap, _)| !tap.is_official())
+    });
+    for full in &taps {
+        let formula = ferment_core::tap::load_formula(&ctx.config, full, true)?;
+        let record = &formula.record;
+        let text = |key: &str| {
+            record
+                .get(key)
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+        };
+        let version = formula.def.version().unwrap_or("");
+        ferment_core::ui::ohai(&format!("{full}: stable {version}"));
+        for line in [text("desc"), text("homepage")] {
+            if !line.is_empty() {
+                println!("{line}");
+            }
+        }
+        let kegs = ferment_core::cellar::kegs(&ctx.config.paths, &formula.name);
+        if kegs.is_empty() {
+            println!("Not installed");
+        } else {
+            for keg in kegs {
+                println!(
+                    "{} ({})",
+                    keg.path.display(),
+                    ferment_core::cellar::abv(&keg.path)
+                );
+            }
+        }
+        println!("From: {}", formula.file.display());
+        if let Some(license) = record
+            .get("license")
+            .map(ferment_core::api::license_to_string)
+            .filter(|text| !text.is_empty())
+        {
+            println!("License: {license}");
+        }
+        let deps = ferment_core::tap::runtime_dependency_names(record);
+        if !deps.is_empty() {
+            ferment_core::ui::ohai("Dependencies");
+            println!("Required: {}", deps.join(", "));
+        }
+    }
+    if named.is_empty() && !taps.is_empty() {
+        return Ok(0);
+    }
     match json.as_deref() {
         Some(version) => print_json(ctx, version, &named, installed_flag, only),
         None => human::print(ctx, &named, installed_flag, only),
