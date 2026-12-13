@@ -53,7 +53,8 @@ Measured (details and method in the performance plan; brew 7.0.21):
 | Workload | brew | ferment |
 |---|---|---|
 | Linux, `install jq`, cold / warm | 2.2 s / 1.6 s | 0.35 s / 0.01 s |
-| Linux, `install wget python@3.13` (22 kegs), cold / warm, single runs (provisional) | 39.6 s / 32.0 s | 10.7 s / 3.9 s |
+| Linux, `install wget` (cold / warm) | 15.2 s / 16.6 s | 3.4 s / 0.32 s |
+| Linux, `install python@3.13` (cold / warm) | 17.5 s / 14.6 s | 4.2 s / 0.38 s |
 | macOS, `install jq`, cold / warm | n/a | 0.37 s / 0.03 s |
 | macOS, `install sdl2_image` (23 kegs, 36 MB), cold / warm | n/a | 3.4 s (link speed) / 0.24 s |
 | Linux, `info jq` / `deps --tree jq` | 202 ms / 231 ms | 0.9 ms / 0.7 ms |
@@ -61,6 +62,20 @@ Measured (details and method in the performance plan; brew 7.0.21):
 
 On Linux, the prefix layout after `fm install` is identical to brew's, and each tool can uninstall what
 the other installed.
+
+Against [zerobrew](https://github.com/zerobrewhq/zerobrew) 0.4.2 (macOS, both in scratch prefixes, zerobrew's
+own cold/warm method, its index refresh turned off, hyperfine means):
+
+| Workload | zerobrew | ferment |
+|---|---|---|
+| `install jq`, cold / warm | 604 ms / 113 ms | 376 ms / 18 ms |
+| `install libheif` (13 kegs), cold / warm | 2.42 s / 213 ms | 2.54 s / 180 ms |
+| `install sdl2_image` (23 kegs), cold / warm | 3.80 s / 197 ms | 3.64 s / 210 ms |
+| `list` / `info libheif` / `outdated` | 106 / 101 / 108 ms | 5.0 / 5.6 / 7.3 ms |
+
+Large cold installs are network-bound for both. zerobrew keeps an unpacked, relocated copy of every bottle and
+clones it on reinstall, so it uses more disk; ferment unpacks the cached bottle again, which peaks at more
+memory (170 MB against 18 MB for sdl2_image).
 
 ## Works behind corporate proxies
 
