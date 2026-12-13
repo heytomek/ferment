@@ -23,3 +23,4 @@ pub mod outdated;
 pub mod query;
 pub mod download;
 pub mod unpack;
+pub mod link;
