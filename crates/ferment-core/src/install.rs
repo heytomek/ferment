@@ -32,6 +32,8 @@ pub struct InstallOptions {
     pub as_dependency: bool,
     pub verbose: bool,
     pub quiet: bool,
+    /// Print per-phase timings to standard error (`--debug`).
+    pub timings: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -483,6 +485,12 @@ pub fn execute(
     })?;
     let cleanup_staging = scopeguard(staging.clone());
 
+    let started = std::time::Instant::now();
+    let timing = |phase: &str| {
+        if options.timings {
+            eprintln!("==> {phase}: {:.1?}", started.elapsed());
+        }
+    };
     let runtime = crate::runtime()?;
     let quiet = options.quiet;
     let results = runtime.block_on(download::fetch_all(
@@ -506,6 +514,7 @@ pub fn execute(
         },
     ))?;
     drop(runtime);
+    timing("downloaded and unpacked");
 
     // Relocate every successfully staged keg in parallel.
     let dep_names: Vec<Vec<String>> = plan
@@ -536,10 +545,22 @@ pub fn execute(
                 let build_prefix = record
                     .bottle_cellar
                     .as_deref()
-                    .filter(|cellar| cellar.starts_with('/') && Path::new(cellar) != config.paths.cellar)
+                    .filter(|cellar| {
+                        cellar.starts_with('/') && Path::new(cellar) != config.paths.cellar
+                    })
                     .and_then(|cellar| Path::new(cellar).parent())
-                    .map(|built| (built.to_string_lossy().into_owned(), config.paths.prefix.to_string_lossy().into_owned()));
-                let name = staged.keg_dir.parent().and_then(|rack| rack.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                    .map(|built| {
+                        (
+                            built.to_string_lossy().into_owned(),
+                            config.paths.prefix.to_string_lossy().into_owned(),
+                        )
+                    });
+                let name = staged
+                    .keg_dir
+                    .parent()
+                    .and_then(|rack| rack.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let changed = relocate::relocate(
                     config,
                     &KegRelocation {
@@ -556,6 +577,7 @@ pub fn execute(
             .collect()
     };
 
+    timing("relocated");
     let mut failed: HashSet<String> = HashSet::new();
     let mut announced_deps: HashSet<String> = HashSet::new();
     for ((step, record), result) in plan.steps.iter().zip(&records).zip(relocated) {
@@ -664,6 +686,7 @@ pub fn execute(
         }
     }
     drop(cleanup_staging);
+    timing("poured and linked");
     Ok(outcome)
 }
 

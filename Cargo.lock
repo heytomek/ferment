@@ -320,6 +320,7 @@ version = "0.1.0"
 dependencies = [
  "memchr",
  "rayon",
+ "sha2",
  "tempfile",
 ]
 

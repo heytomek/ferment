@@ -19,12 +19,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use memchr::memmem;
 use rayon::prelude::*;
 
+mod adhoc;
 mod elf;
 mod macho;
 mod prefix;
 mod sign;
 mod text;
 
+pub use adhoc::rehash_in_place;
 pub use elf::relocate_elf_file;
 pub use macho::{MachOOutcome, relocate_macho_file};
 pub use prefix::patch_build_prefix;
@@ -282,18 +284,25 @@ pub fn relocate_keg(
 
     let mut report = KegReport::default();
     if opts.sign && cfg!(target_os = "macos") {
-        let to_sign: Vec<PathBuf> = groups
-            .par_iter()
+        // Re-hash existing ad-hoc signatures in place; only files that have
+        // no usable ad-hoc signature go to the `codesign` subprocess.
+        let needs_sign: Vec<&PathBuf> = groups
+            .iter()
             .zip(&done)
             .filter(|(_, d)| d.sign)
+            .map(|(group, _)| &group[0])
+            .collect();
+        let to_sign: Vec<PathBuf> = needs_sign
+            .par_iter()
+            .map(|path| rehash_in_place(path).map(|ok| (!ok).then(|| (*path).clone())))
+            .collect::<io::Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
             // Intel Macs run unsigned code: only repair signatures the edit broke.
-            .filter(|(group, _)| {
-                cfg!(target_arch = "aarch64") || sign::signature_invalid(&group[0])
-            })
-            .map(|(group, _)| group[0].clone())
+            .filter(|path| cfg!(target_arch = "aarch64") || sign::signature_invalid(path))
             .collect();
         codesign_adhoc(&to_sign)?;
-        report.signed = to_sign.len();
+        report.signed = needs_sign.len();
     }
     for (group, d) in groups.iter().zip(done) {
         if let Some(reason) = d.skipped {

@@ -19,6 +19,7 @@ fn options(ctx: &Ctx, args: &mut Args) -> InstallOptions {
         as_dependency: args.flag(&["--as-dependency"]),
         verbose: ctx.verbose,
         quiet: ctx.quiet,
+        timings: ctx.debug,
     };
     // Flags brew accepts that change nothing for a bottle install.
     args.flag(&[
