@@ -241,14 +241,21 @@ impl Parsed {
     fn new(block: &[u8]) -> Result<Self> {
         let text = block.strip_suffix(b"\n").unwrap_or(block);
         let lines: Vec<&[u8]> = text.split(|&byte| byte == b'\n').collect();
+        // Body lines are 64 characters, the last one 1 to 64, as every PEM
+        // writer produces; other wrappings are left to the script's openssl.
+        let body_end = lines.len().saturating_sub(1);
         let plain = lines.len() >= 3
             && lines[0] == BEGIN
-            && lines[lines.len() - 1] == END
-            && lines[1..lines.len() - 1].iter().all(|line| {
-                (1..=64).contains(&line.len())
-                    && line
-                        .iter()
-                        .all(|&byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
+            && lines[body_end] == END
+            && lines[1..body_end].iter().enumerate().all(|(index, line)| {
+                let last = index + 2 == body_end;
+                (if last {
+                    (1..=64).contains(&line.len())
+                } else {
+                    line.len() == 64
+                }) && line
+                    .iter()
+                    .all(|&byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
             });
         ensure!(
             plain,
@@ -638,9 +645,16 @@ mod tests {
         let mut joined = lines.clone();
         joined.splice(1..3, [long.as_str()]);
         let joined = joined.join("\n") + "\n";
+        let body: String = lines[1..lines.len() - 1].concat();
+        let rewrapped = body
+            .as_bytes()
+            .chunks(60)
+            .map(|chunk| String::from_utf8_lossy(chunk) + "\n")
+            .collect::<String>();
+        let narrow = format!("{}\n{rewrapped}{}\n", lines[0], lines[lines.len() - 1]);
         lines.remove(2);
         let short = lines.join("\n") + "\n";
-        for variant in [crlf, header, joined, short] {
+        for variant in [crlf, header, joined, narrow, short] {
             let blocks = split_certificates(variant.as_bytes()).unwrap();
             assert_eq!(blocks.len(), 1);
             assert!(Parsed::new(&blocks[0]).is_err(), "accepted:\n{variant}");
@@ -741,6 +755,8 @@ mod tests {
                 .status
                 .success()
         };
+        // Certificates verify-cert rejects, to show both answers were compared.
+        let untrusted = std::sync::atomic::AtomicUsize::new(0);
         let mismatches: Vec<String> = corpus
             .par_iter()
             .enumerate()
@@ -777,7 +793,11 @@ mod tests {
                         mismatches.push(format!("{index}: purpose differs"));
                     }
                     let verify = r#"/usr/bin/security verify-cert -l -L -c "$2" -p basic -R offline &>/dev/null"#;
-                    if verify_basic(&parsed.der).unwrap() != shell(verify, &file) {
+                    let trusted = verify_basic(&parsed.der).unwrap();
+                    if !trusted {
+                        untrusted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    if trusted != shell(verify, &file) {
                         mismatches.push(format!("{index}: verify-cert basic differs"));
                     }
                     let filters = format!(
@@ -790,7 +810,11 @@ mod tests {
                 mismatches
             })
             .collect();
-        eprintln!("{} certificates compared", corpus.len());
+        eprintln!(
+            "{} certificates compared, {} rejected by verify-cert",
+            corpus.len(),
+            untrusted.into_inner()
+        );
         assert!(mismatches.is_empty(), "{mismatches:#?}");
     }
 }
