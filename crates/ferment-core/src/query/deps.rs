@@ -167,6 +167,23 @@ impl<'a> Recursive<'a> {
     }
 }
 
+/// `depends_on formula:` and `depends_on cask:` of a cask record.
+pub fn cask_depends_on(index: &Index, id: crate::index::CaskId) -> (Vec<String>, Vec<String>) {
+    let Ok(bytes) = index.cask_json(id) else { return (Vec::new(), Vec::new()) };
+    if memchr::memmem::find(&bytes, b"\":formula\"").is_none() && memchr::memmem::find(&bytes, b"\":cask\"").is_none() {
+        return (Vec::new(), Vec::new());
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return (Vec::new(), Vec::new()) };
+    let list = |key: &str| -> Vec<String> {
+        match value.pointer(&format!("/depends_on_args/{key}")) {
+            Some(serde_json::Value::Array(items)) => items.iter().filter_map(|v| v.as_str()).map(str::to_owned).collect(),
+            Some(serde_json::Value::String(one)) => vec![one.clone()],
+            _ => Vec::new(),
+        }
+    };
+    (list(":formula"), list(":cask"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

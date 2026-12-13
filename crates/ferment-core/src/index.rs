@@ -914,3 +914,17 @@ mod tests {
         assert_eq!(names, ["zlib"]);
     }
 }
+
+impl Index {
+    /// Every `(alias, formula name)` pair of the alias table, sorted by alias.
+    pub fn formula_alias_pairs(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        let table = self.section(Section::Aliases);
+        (0..table.len() / PAIR_STRIDE).map(move |slot| {
+            let at = slot * PAIR_STRIDE;
+            (
+                self.string(u32_at(table, at), u32_at(table, at + 4)),
+                self.string(u32_at(table, at + 8), u32_at(table, at + 12)),
+            )
+        })
+    }
+}

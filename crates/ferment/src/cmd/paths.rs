@@ -381,29 +381,10 @@ pub fn commands(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     Ok(0)
 }
 
-/// Trusted third-party items from brew's trust store (`trust.json`).
-fn trusted(key: &str) -> (Vec<String>, Vec<String>) {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let config_home = std::env::var("HOMEBREW_USER_CONFIG_HOME").ok().filter(|dir| !dir.is_empty()).unwrap_or_else(|| {
-        let xdg = std::env::var("XDG_CONFIG_HOME").ok().filter(|dir| !dir.is_empty()).map(|dir| format!("{dir}/homebrew"));
-        xdg.filter(|dir| std::path::Path::new(dir).is_dir()).unwrap_or_else(|| format!("{home}/.homebrew"))
-    });
-    let store: serde_json::Value = std::fs::read(format!("{config_home}/trust.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    let list = |name: &str| -> Vec<String> {
-        store.get(name).and_then(|v| v.as_array()).map_or_else(Vec::new, |items| {
-            items.iter().filter_map(|item| item.as_str()).map(str::to_owned).collect()
-        })
-    };
-    (list("trustedtaps"), list(key))
-}
-
 /// Full names of the third-party tap items the trust store allows. Like
 /// brew, warn once per tap that has items the store does not trust.
 fn trusted_tap_items(paths: &ferment_core::config::Paths, casks: bool, key: &str) -> Vec<String> {
-    let (taps, items) = trusted(key);
+    let (taps, items) = names::trust_store(key);
     let mut trusted_names = Vec::new();
     let mut untrusted_taps = Vec::new();
     for item in names::tap_items(paths, casks) {
