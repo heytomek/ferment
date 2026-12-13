@@ -512,6 +512,11 @@ pub fn execute(
     drop(runtime);
     timing("downloaded and unpacked");
 
+    // `<prefix>/lib/ld.so` must exist before relocation: the ELF relocator
+    // uses it as the interpreter only when it is present (as brew does), so
+    // a first install into a fresh Linux prefix would otherwise keep the
+    // system loader.
+    linux_global_setup(config)?;
     // Relocate every successfully staged keg in parallel.
     let dep_names: Vec<Vec<String>> = plan
         .steps
@@ -574,7 +579,6 @@ pub fn execute(
     };
 
     timing("relocated");
-    linux_global_setup(config)?;
     let mut failed: HashSet<String> = HashSet::new();
     let mut announced_deps: HashSet<String> = HashSet::new();
     for ((step, record), result) in plan.steps.iter().zip(&records).zip(relocated) {
