@@ -297,7 +297,13 @@ pub fn relocate_keg(
     }
     for (group, d) in groups.iter().zip(done) {
         if let Some(reason) = d.skipped {
-            report.skipped.push((relative(keg, &group[0]), reason));
+            report.skipped.push((
+                group[0]
+                    .strip_prefix(keg)
+                    .unwrap_or(&group[0])
+                    .to_path_buf(),
+                reason,
+            ));
         }
         if !d.changed {
             continue;
@@ -313,17 +319,15 @@ pub fn relocate_keg(
                 }
             }
         }
-        report
-            .changed_files
-            .extend(group.iter().map(|path| relative(keg, path)));
+        report.changed_files.extend(
+            group
+                .iter()
+                .map(|path| path.strip_prefix(keg).unwrap_or(path).to_path_buf()),
+        );
     }
     report.changed_files.sort();
     report.skipped.sort();
     Ok(report)
-}
-
-fn relative(keg: &Path, path: &Path) -> PathBuf {
-    path.strip_prefix(keg).unwrap_or(path).to_path_buf()
 }
 
 /// Error for a binary whose headers do not parse; [`relocate_keg`] skips such files.

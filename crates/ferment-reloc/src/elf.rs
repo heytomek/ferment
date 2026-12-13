@@ -134,6 +134,10 @@ pub fn relocate_elf_file(
     let (phoff, shoff) = (header(phoff_at, w)?, header(shoff_at, w)?);
     let (phentsize, phnum) = (header(phent_at, 2)?, header(phent_at + 2, 2)?);
     let (shentsize, shnum) = (header(phent_at + 4, 2)?, header(phent_at + 6, 2)?);
+    // Relocatable objects (`.o`, ET_REL) have no program headers and nothing to relocate.
+    if phnum == 0 {
+        return Ok(false);
+    }
     if phentsize != if class.is64 { 56 } else { 32 } {
         return Err(bad("unexpected program header size"));
     }
@@ -737,6 +741,11 @@ mod tests {
         static_elf[64..68].copy_from_slice(&0u32.to_le_bytes()); // PT_LOAD -> PT_NULL
         static_elf[64 + 56..64 + 60].copy_from_slice(&0u32.to_le_bytes()); // PT_DYNAMIC -> PT_NULL
         fs::write(&path, &static_elf).unwrap();
+        assert!(!relocate_elf_file(&path, Path::new("/p"), &repl, false).unwrap());
+
+        let mut object = image(false, DT_RPATH);
+        object[54..58].copy_from_slice(&[0; 4]); // e_phentsize = e_phnum = 0, like a `.o`
+        fs::write(&path, &object).unwrap();
         assert!(!relocate_elf_file(&path, Path::new("/p"), &repl, false).unwrap());
 
         let mut bad = image(true, DT_RPATH);

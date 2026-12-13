@@ -11,6 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
 use ferment_reloc::{KegOptions, Replacements, relocate_keg, relocate_macho_file};
 
 /// A directory name long enough that every relocated path is longer than its placeholder
@@ -195,17 +197,50 @@ fn header_padding_limit_falls_back_to_install_name_tool() {
     let repl =
         |prefix: &str| Replacements::new(vec![("@@HOMEBREW_PREFIX@@".into(), prefix.into())]);
 
-    // 16 more bytes fit in the 32 bytes of padding: grown natively.
-    let outcome =
-        relocate_macho_file(&lib, &repl("/a-forty-byte-prefix-that-grows-by-16-b")).unwrap();
-    assert!(
-        outcome.changed && !outcome.used_install_name_tool,
-        "{outcome:?}"
+    // A hard-linked, read-only dylib in a keg: 16 more bytes fit in the 32 bytes of padding,
+    // so it grows natively, is signed once, and both names keep sharing the signed inode.
+    let keg = work.join("keg");
+    fs::create_dir_all(keg.join("lib")).unwrap();
+    fs::copy(&lib, keg.join("lib/libt.dylib")).unwrap();
+    fs::hard_link(keg.join("lib/libt.dylib"), keg.join("lib/libt.1.dylib")).unwrap();
+    fs::set_permissions(keg.join("lib/libt.dylib"), PermissionsExt::from_mode(0o444)).unwrap();
+    let names = [
+        PathBuf::from("lib/libt.dylib"),
+        PathBuf::from("lib/libt.1.dylib"),
+    ];
+    let opts = KegOptions {
+        sign: true,
+        ..KegOptions::default()
+    };
+    let report = relocate_keg(
+        &keg,
+        &names,
+        &repl("/a-forty-byte-prefix-that-grows-by-16-b"),
+        &opts,
+    )
+    .unwrap();
+    assert_eq!(report.signed, 1);
+    assert_eq!(
+        report.changed_files,
+        [
+            PathBuf::from("lib/libt.1.dylib"),
+            PathBuf::from("lib/libt.dylib")
+        ]
     );
-    run(Command::new("/usr/bin/codesign")
-        .args(["--sign", "-", "--force"])
-        .arg(&lib));
-    run(Command::new("/usr/bin/codesign").arg("--verify").arg(&lib));
+    let inode = |name: &str| fs::metadata(keg.join(name)).unwrap().ino();
+    assert_eq!(inode("lib/libt.dylib"), inode("lib/libt.1.dylib"));
+    for name in &names {
+        run(Command::new("/usr/bin/codesign")
+            .arg("--verify")
+            .arg(keg.join(name)));
+    }
+    let id = run(Command::new("otool")
+        .arg("-D")
+        .arg(keg.join("lib/libt.dylib")));
+    assert!(
+        id.contains("/a-forty-byte-prefix-that-grows-by-16-b/lib/libt.dylib"),
+        "{id}"
+    );
 
     // Far too long: native growth refuses, install_name_tool hits the same limit.
     let long = format!("/{}", "x".repeat(150));
