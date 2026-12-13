@@ -38,6 +38,7 @@ mkdir -p "$ZEROBREW_ROOT" "$ZEROBREW_PREFIX"
 # measure <label> <prepare command> <command...>: RUNS runs, prints medians.
 measure() {
   local label=$1 prepare=$2; shift 2
+  [[ "$label" =~ ${ONLY:-.} ]] || return 0
   local times=() rss=() i
   for ((i = 0; i < runs; i++)); do
     bash -c "$prepare" >/dev/null 2>&1
@@ -45,12 +46,12 @@ measure() {
       echo "$label: FAILED"; tail -3 /tmp/out; return
     fi
     read -r secs kb < <(tail -1 /tmp/gtime)
-    times+=("$secs"); rss+=("$((kb / 1024))")
+    times+=("$secs"); rss+=("$kb")
   done
   local t r
   t=$(printf '%s\n' "${times[@]}" | sort -n | sed -n "$(((runs + 1) / 2))p")
   r=$(printf '%s\n' "${rss[@]}" | sort -n | sed -n "$(((runs + 1) / 2))p")
-  printf '%-34s %8.2f s %6d MB   (time %s; MB %s)\n' "$label" "$t" "$r" "${times[*]}" "${rss[*]}"
+  printf '%-34s %8.2f s %7.1f MB   (time %s; KB %s)\n' "$label" "$t" "$(awk -v kb="$r" 'BEGIN { print kb / 1024 }')" "${times[*]}" "${rss[*]}"
 }
 
 store=$(brew --prefix)/var/ferment/kegs
@@ -75,9 +76,9 @@ for f in "${formulae[@]}"; do
 done
 
 echo "==> brew with a populated fm keg store"
-"$fm" install -q "${formulae[0]}" >/dev/null 2>&1
+FERMENT_KEG_STORE=1 "$fm" install -q "${formulae[0]}" >/dev/null 2>&1
 brew uninstall --force --ignore-dependencies "${formulae[0]}" >/dev/null 2>&1
-ls "$store" | head -3
+echo "store entries: $(ls "$store" | wc -l)"
 brew cleanup -n 2>&1 | grep -i ferment || echo "brew cleanup -n: does not touch the store"
 brew doctor 2>&1 | grep -iA3 ferment || echo "brew doctor: no warning about the store"
 ls "$store" >/dev/null 2>&1 && echo "store still present after brew cleanup -n and brew doctor"

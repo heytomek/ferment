@@ -238,7 +238,9 @@ pub fn untar(
         (first && with_magic && is_binary_magic(data))
             || finders.iter().any(|finder| finder.find(data).is_some())
     };
-    let writers = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
+    // Two writers keep file creation ahead of one inflating reader; more
+    // only add thread memory (measured on Linux: 0.4-1 MB per install).
+    let writers = std::thread::available_parallelism().map_or(2, |n| n.get().min(2));
     let (sender, receiver) = std::sync::mpsc::sync_channel::<WriteJob>(QUEUED_FILES);
     let receiver = std::sync::Mutex::new(receiver);
     let failed = std::sync::atomic::AtomicBool::new(false);

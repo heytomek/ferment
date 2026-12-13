@@ -539,6 +539,7 @@ pub fn execute(
             eprintln!("==> {phase}: {:.1?}{peak}", started.elapsed());
         }
     };
+    timing("planned");
     let quiet = options.quiet;
     let results =
         download::fetch_all_cached_first(config, jobs.clone(), &staging, |job, result| {
