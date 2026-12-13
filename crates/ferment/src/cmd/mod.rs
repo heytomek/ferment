@@ -2,7 +2,7 @@
 //! `fn(&mut Ctx, &mut Args) -> Result<u8>`, returning the process exit code.
 
 use crate::args::Args;
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use ferment_core::config::Config;
 use ferment_core::index::Index;
 
@@ -152,6 +152,21 @@ pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
     let started = std::time::Instant::now();
     let Some((_, run)) = COMMANDS.iter().find(|(name, _)| *name == args.command) else {
+        // Commands ferment does not implement (`edit`, `audit`, `livecheck`,
+        // `cat`, external `brew-*` commands, ...) run with the real brew of
+        // the same prefix when one is installed.
+        let brew = ctx.config.paths.prefix.join("bin/brew");
+        let ourselves = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+        if std::env::var_os("FERMENT_NO_BREW_FALLBACK").is_none()
+            && brew.is_file()
+            && std::fs::canonicalize(&brew).ok() != ourselves
+        {
+            let status = std::process::Command::new(&brew)
+                .args(std::env::args_os().skip(1))
+                .status()
+                .with_context(|| format!("run {} for `{}`", brew.display(), args.command))?;
+            return Ok(status.code().map_or(1, |code| code.clamp(0, 255) as u8));
+        }
         bail!(
             "Invalid usage: Unknown command: fm {}\nRun `fm commands` to list the commands ferment supports",
             args.command

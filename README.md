@@ -75,6 +75,10 @@ MDM profile or a TLS-inspecting proxy such as Netskope or Zscaler are trusted. E
   the common cargo-dist, GoReleaser and HashiCorp tap styles works; unsupported Ruby stops with the line
   number and a hint.
 - `fm self-update` updates ferment; `fm update` refreshes package data, as `brew update` does.
+- Developer commands (`edit`, `create`, `audit`, `livecheck`, `test`, `cat`, ...) and external `brew-*`
+  commands are handed to the real `brew` of the same prefix when it is installed
+  (`FERMENT_NO_BREW_FALLBACK=1` turns this off).
+- To make scripts use ferment, `alias brew=fm` (or put a `brew` symlink to `fm` early in `PATH`).
 
 ## Development
 
