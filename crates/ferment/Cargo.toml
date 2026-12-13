@@ -26,6 +26,7 @@ path = "src/bin/ferment.rs"
 [dependencies]
 anyhow.workspace = true
 ferment-core.workspace = true
+ferment-rb.workspace = true
 flate2.workspace = true
 mimalloc.workspace = true
 reqwest.workspace = true

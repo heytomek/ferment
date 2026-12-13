@@ -266,6 +266,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ferment-core",
+ "ferment-rb",
  "flate2",
  "mimalloc",
  "regex",

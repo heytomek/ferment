@@ -367,3 +367,14 @@ pub fn postinstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
     Ok(0)
 }
+
+/// Install or upgrade formulae (core or `user/repo/name`) as one plan; used
+/// by `bundle`.
+pub(super) fn install_names(
+    ctx: &mut Ctx,
+    names: &[String],
+    mode: Mode,
+    options: &InstallOptions,
+) -> Result<u8> {
+    run_formulae(ctx, names, mode, options)
+}

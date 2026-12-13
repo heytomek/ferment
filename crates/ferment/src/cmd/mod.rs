@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use ferment_core::config::Config;
 use ferment_core::index::Index;
 
+mod bundle;
 mod cask;
 mod deps;
 mod info;
@@ -111,6 +112,7 @@ const COMMANDS: &[(&str, Command)] = &[
     ("update-if-needed", maintenance::update_if_needed),
     ("cleanup", maintenance::cleanup),
     ("postinstall", install::postinstall),
+    ("bundle", bundle::bundle),
     ("tap", tap::tap),
     ("untap", tap::untap),
     ("tap-info", tap::tap_info),
