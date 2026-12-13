@@ -193,7 +193,7 @@ pub fn relocate_elf_file(
     let rpath_index = runpath_index.or(rpath_index);
     let loads: Vec<&Phdr> = phdrs.iter().filter(|ph| ph[TYPE] == PT_LOAD).collect();
 
-    let (mut strtab_off, mut strtab, mut old_rpath) = (0, Vec::new(), None);
+    let (mut strtab_off, mut strtab_len, mut old_rpath) = (0, 0, None);
     if let Some(index) = rpath_index {
         let ((_, strtab_vaddr), (_, strsz)) = strtab_slot
             .zip(strsz_slot)
@@ -203,14 +203,33 @@ pub fn relocate_elf_file(
             .find(|ph| ph[VADDR] <= strtab_vaddr && strtab_vaddr - ph[VADDR] < ph[FILESZ])
             .map(|ph| ph[OFFSET] + (strtab_vaddr - ph[VADDR]))
             .ok_or_else(|| bad("DT_STRTAB outside every PT_LOAD"))?;
-        strtab = read(strtab_off, strsz, "string table outside the file")?;
-        let tail = usize::try_from(index)
-            .ok()
-            .and_then(|i| strtab.get(i..))
-            .ok_or_else(|| bad("RPATH outside DT_STRTAB"))?;
-        old_rpath = Some(
-            tail[..memchr::memchr(0, tail).ok_or_else(|| bad("unterminated RPATH"))?].to_vec(),
-        );
+        if strtab_off
+            .checked_add(strsz)
+            .is_none_or(|end| end > file_len)
+        {
+            return Err(bad("string table outside the file"));
+        }
+        if index > strsz {
+            return Err(bad("RPATH outside DT_STRTAB"));
+        }
+        strtab_len = strsz;
+        // Only the RPATH string, read up to its NUL: the whole table of a large library
+        // can be megabytes.
+        let mut rpath = Vec::new();
+        let mut at = index;
+        loop {
+            if at == strsz {
+                return Err(bad("unterminated RPATH"));
+            }
+            let piece = read(strtab_off + at, (strsz - at).min(4096), "string table")?;
+            if let Some(nul) = memchr::memchr(0, &piece) {
+                rpath.extend_from_slice(&piece[..nul]);
+                break;
+            }
+            rpath.extend_from_slice(&piece);
+            at += piece.len() as u64;
+        }
+        old_rpath = Some(rpath);
     }
     let interp = phdrs.iter().position(|ph| ph[TYPE] == PT_INTERP);
     let old_interp = match interp {
@@ -294,6 +313,11 @@ pub fn relocate_elf_file(
     let mut new_ehdr = ehdr.clone();
     let mut shdr_edit = None;
     if grow_rpath.is_some() || grow_interp.is_some() {
+        // The new segment holds a copy of the string table with the longer RPATH appended.
+        let strtab = match grow_rpath {
+            Some(_) => read(strtab_off, strtab_len, "string table outside the file")?,
+            None => Vec::new(),
+        };
         let first = loads.first().ok_or_else(|| bad("no PT_LOAD segment"))?;
         let align = loads
             .iter()

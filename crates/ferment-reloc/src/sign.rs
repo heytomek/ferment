@@ -41,8 +41,9 @@ pub fn codesign_adhoc(paths: &[PathBuf]) -> io::Result<()> {
             if codesign(std::slice::from_ref(path))?.status.success() {
                 continue;
             }
-            let data = fs::read(path)?;
-            crate::atomic_write(path, &data)?;
+            // Stream the copy: the file can be hundreds of megabytes.
+            let mut original = fs::File::open(path)?;
+            crate::atomic_write(path, |copy| io::copy(&mut original, copy).map(|_| true))?;
             let retry = codesign(std::slice::from_ref(path))?;
             if !retry.status.success() {
                 return Err(io::Error::other(format!(

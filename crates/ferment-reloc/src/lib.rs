@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -429,9 +429,14 @@ pub(crate) fn temp_path(path: &Path) -> PathBuf {
     ))
 }
 
-/// Replaces `path` with `data` through a temporary file in the same directory and a rename,
-/// keeping the permissions. The file gets a new inode (hard links must be re-linked).
-pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
+/// Replaces `path` with what `write` puts into a temporary file in the same directory, then
+/// renames it over `path`, keeping the permissions. When `write` returns `false` the
+/// temporary file is removed and `path` is left alone. A replaced file gets a new inode
+/// (hard links must be re-linked). Returns whether `path` was replaced.
+pub(crate) fn atomic_write(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<bool>,
+) -> io::Result<bool> {
     let perms = fs::metadata(path)?.permissions();
     let tmp = temp_path(path);
     let result = OpenOptions::new()
@@ -439,10 +444,15 @@ pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(&tmp)
-        .and_then(|mut file| file.write_all(data))
-        .and_then(|()| fs::set_permissions(&tmp, perms))
-        .and_then(|()| fs::rename(&tmp, path));
-    if result.is_err() {
+        .and_then(|mut file| write(&mut file))
+        .and_then(|keep| {
+            if keep {
+                fs::set_permissions(&tmp, perms)?;
+                fs::rename(&tmp, path)?;
+            }
+            Ok(keep)
+        });
+    if !matches!(result, Ok(true)) {
         let _ = fs::remove_file(&tmp);
     }
     result
