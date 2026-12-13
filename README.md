@@ -53,8 +53,9 @@ Measured (details and method in the performance plan; brew 7.0.21):
 | Workload | brew | ferment |
 |---|---|---|
 | Linux, `install jq`, cold / warm | 2.2 s / 1.6 s | 0.35 s / 0.01 s |
-| Linux, `install wget python@3.13` (22 kegs), cold / warm | 39.6 s / 32.0 s | 10.7 s / 3.9 s |
-| macOS, warm `install sdl2_image` (23 kegs) | n/a | 0.23–0.34 s |
+| Linux, `install wget python@3.13` (22 kegs), cold / warm, single runs (provisional) | 39.6 s / 32.0 s | 10.7 s / 3.9 s |
+| macOS, `install jq`, cold / warm | n/a | 0.37 s / 0.03 s |
+| macOS, `install sdl2_image` (23 kegs, 36 MB), cold / warm | n/a | 3.4 s (link speed) / 0.24 s |
 | Linux, `info jq` / `deps --tree jq` | 202 ms / 231 ms | 0.9 ms / 0.7 ms |
 | macOS, `info wget` / `outdated` / `deps --tree git` (141 kegs) | 981 / 721 / 360 ms | 31 / 14 / 8 ms |
 
