@@ -1,0 +1,883 @@
+//! `class Name < Formula` files: stanza recording, the API record, path
+//! helpers and the install-time functions.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use serde_json::{Map, Value as Json, json};
+
+use crate::ast::Node;
+use crate::interp::{Args, BlockArg, Collector, Dsl, Flow, Interp, Method, R, invalid, unsupported};
+use crate::parser::parse;
+use crate::value::{Closure, MACOS_RELEASES, Scope, Shared, Value, compact_blank, compare_macos, escape_api_string, version_from_url};
+use crate::{Error, ErrorKind, Host, InstallContext, Os};
+
+#[derive(Default)]
+pub(crate) struct FormulaState<'a> {
+    pub class_name: Option<String>,
+    desc: Option<String>,
+    homepage: Option<String>,
+    version: Option<String>,
+    url: Option<(String, Json)>,
+    sha256: Option<String>,
+    head: Option<Json>,
+    license: Option<Json>,
+    revision: i64,
+    version_scheme: i64,
+    compatibility_version: Option<i64>,
+    deps_plain: Vec<Json>,
+    deps_tagged: Vec<Json>,
+    requirements: Vec<Json>,
+    uses_from_macos: Vec<Json>,
+    conflicts: Vec<Json>,
+    keg_only: Option<Json>,
+    deprecate: Option<Json>,
+    disable: Option<Json>,
+    link_overwrite: Vec<Json>,
+    pour_bottle: Option<Json>,
+    bottle: Option<BottleState>,
+    service: Option<Rc<Closure<'a>>>,
+    incompatible: Vec<String>,
+    patches: usize,
+    resources: Vec<String>,
+    in_head: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct BottleState {
+    root_url: Option<String>,
+    rebuild: i64,
+    cellar: Option<Json>,
+    /// `(tag, sha256, cellar)` per `sha256` line.
+    specs: Vec<(String, String, Option<Json>)>,
+}
+
+#[derive(Default)]
+pub(crate) struct ServiceState {
+    run: Option<Json>,
+    run_kwargs: Option<Json>,
+    name: Option<Json>,
+    fields: Vec<(&'static str, Json)>,
+}
+
+/// Service keys in the order `Homebrew::Service.from_hash` emits them.
+const SERVICE_KEYS: &[&str] = &[
+    "environment_variables", "run_type", "process_type", "working_dir", "root_dir", "input_path", "log_path",
+    "error_log_path", "interval", "cron", "launch_only_once", "require_root", "restart_delay", "throttle_interval",
+    "stop_timeout", "nice", "macos_legacy_timers", "sockets", "keep_alive",
+];
+
+const DEP_TAG_ORDER: &[&str] = &["build", "test", "recommended", "optional", "no_linkage"];
+
+/// A loaded formula. It keeps the parsed file so that `run_install` and
+/// `caveats` can evaluate `def install` and `def caveats` later.
+pub struct FormulaDef {
+    program: Vec<Node>,
+    name: String,
+    host: Host,
+    record: Json,
+    url: Option<String>,
+    sha256: Option<String>,
+    version: Option<String>,
+    has_install: bool,
+    patches: usize,
+    resources: Vec<String>,
+}
+
+impl std::fmt::Debug for FormulaDef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FormulaDef").field("name", &self.name).field("record", &self.record).finish_non_exhaustive()
+    }
+}
+
+/// Evaluate a formula file for `host`. `name` is the formula name (the file
+/// name without `.rb`), used by `pkgshare`, `doc`, `opt_prefix` and friends.
+pub fn load_formula(source: &str, name: &str, host: &Host) -> Result<FormulaDef, Error> {
+    let program = parse(source)?;
+    let mut it = Interp::new(host, name, Dsl::Formula(Box::default()), None);
+    let scope = Scope::root();
+    it.eval_body(&program, &scope).map_err(|f| f.into_error(0))?;
+    let Dsl::Formula(st) = &mut it.dsl else { unreachable!("formula DSL") };
+    if st.class_name.is_none() {
+        return Err(Error::new(
+            ErrorKind::Invalid,
+            0,
+            "the file defines no `class Name < Formula`; a formula file must define exactly one",
+        ));
+    }
+    let service = st.service.take();
+    let service_json = match service {
+        Some(c) => {
+            it.collector = Collector::Service(ServiceState::default());
+            it.service_paths = true;
+            let r = it.yield_block(&BlockArg::Closure(c.clone()), Vec::new(), c.line);
+            it.service_paths = false;
+            let Collector::Service(s) = std::mem::replace(&mut it.collector, Collector::None) else {
+                unreachable!("service collector")
+            };
+            r.map_err(|f| f.into_error(c.line))?;
+            Some(s)
+        }
+        None => None,
+    };
+    // Static caveats: evaluated with placeholder paths, omitted if they need install-time state.
+    let caveats = match it.methods.get("caveats").cloned() {
+        Some(m) => it.call_user("caveats", m, Args::default(), 0).ok().map(|v| v.to_s()).filter(|s| !s.is_empty()),
+        None => None,
+    };
+    let has_install = it.methods.contains_key("install");
+    let version = it.current_version();
+    let Dsl::Formula(st) = &mut it.dsl else { unreachable!("formula DSL") };
+    let record = build_record(st, host, &version, caveats, service_json);
+    Ok(FormulaDef {
+        name: name.to_string(),
+        host: host.clone(),
+        url: st.url.as_ref().map(|(u, _)| u.clone()),
+        sha256: st.sha256.clone(),
+        version: (!version.is_empty()).then_some(version),
+        has_install,
+        patches: st.patches,
+        resources: st.resources.clone(),
+        record,
+        program,
+    })
+}
+
+fn build_record(st: &FormulaState<'_>, host: &Host, version: &str, caveats: Option<String>, service: Option<ServiceState>) -> Json {
+    let mut rec = Map::new();
+    let mut put = |k: &str, v: Json| {
+        if let Some(v) = compact_blank(v, false) {
+            rec.insert(k.to_string(), v);
+        }
+    };
+    put("desc", json!(st.desc));
+    put("homepage", json!(st.homepage));
+    put("license", st.license.clone().unwrap_or(Json::Null));
+    put("stable_version", json!(version));
+    put("revision", json!(st.revision));
+    put("version_scheme", json!(st.version_scheme));
+    put("compatibility_version", json!(st.compatibility_version));
+    if let Some((url, specs)) = &st.url {
+        let mut args = vec![json!(url)];
+        if let Some(specs) = compact_blank(specs.clone(), false) {
+            args.push(specs);
+        }
+        put("stable_url_args", Json::Array(args));
+    }
+    put("stable_checksum", json!(st.sha256));
+    put("head_url_args", st.head.clone().unwrap_or(Json::Null));
+    let deps: Vec<Json> = st.deps_plain.iter().chain(&st.deps_tagged).chain(&st.requirements).cloned().collect();
+    put("stable_dependencies", Json::Array(deps));
+    put("stable_uses_from_macos", Json::Array(st.uses_from_macos.clone()));
+    put("conflicts", Json::Array(st.conflicts.clone()));
+    put("keg_only_args", st.keg_only.clone().unwrap_or(Json::Null));
+    put("deprecate_args", st.deprecate.clone().unwrap_or(Json::Null));
+    put("link_overwrite_paths", Json::Array(st.link_overwrite.clone()));
+    put("pour_bottle_args", st.pour_bottle.clone().unwrap_or(Json::Null));
+    put("caveats", json!(caveats));
+    if let Some(s) = service {
+        let run = s.run.map(|r| json!([r])).unwrap_or(Json::Null);
+        put("service_run_args", run);
+        put("service_run_kwargs", s.run_kwargs.unwrap_or(Json::Null));
+        put("service_name_args", s.name.unwrap_or(Json::Null));
+        let mut args = Vec::new();
+        for key in SERVICE_KEYS {
+            let value = match (*key, s.fields.iter().find(|(k, _)| k == key)) {
+                (_, Some((_, v))) => v.clone(),
+                ("run_type", None) => json!(":immediate"),
+                _ => continue,
+            };
+            args.push(json!([format!(":{key}"), value]));
+        }
+        // `service_args` keeps false and 0 values.
+        if let Some(v) = compact_blank(Json::Array(args), true) {
+            rec.insert("service_args".into(), v);
+        }
+    }
+    if let Some(b) = &st.bottle {
+        bottle_fields(b, host, &mut rec);
+    }
+    if let Some(d) = &st.disable {
+        rec.insert("disable_args".into(), d.clone());
+    }
+    if !st.incompatible.is_empty() {
+        rec.insert("incompatible".into(), json!(true));
+    }
+    Json::Object(rec)
+}
+
+/// The bottle tag for `host` (`arm64_sonoma`, `sonoma`, `x86_64_linux`).
+fn host_bottle_tag(host: &Host) -> Option<String> {
+    match host.os {
+        Os::Linux => Some(if host.arch == crate::Arch::Arm64 { "arm64_linux" } else { "x86_64_linux" }.to_string()),
+        Os::Macos => {
+            let v = host.macos_version?;
+            let name = MACOS_RELEASES.iter().find(|(_, a, b)| compare_macos(v, (*a, *b)).is_eq())?.0;
+            Some(if host.arch == crate::Arch::Arm64 { format!("arm64_{name}") } else { name.to_string() })
+        }
+    }
+}
+
+fn bottle_fields(b: &BottleState, host: &Host, rec: &mut Map<String, Json>) {
+    let exact = host_bottle_tag(host);
+    let pick = b
+        .specs
+        .iter()
+        .find(|(t, _, _)| Some(t) == exact.as_ref())
+        .or_else(|| b.specs.iter().find(|(t, _, _)| t == "all"))
+        .or_else(|| {
+            // Older macOS bottles of the same architecture run on newer macOS.
+            let current = host.macos_version?;
+            if host.os != Os::Macos {
+                return None;
+            }
+            b.specs
+                .iter()
+                .filter_map(|spec| {
+                    let release = if host.arch == crate::Arch::Arm64 { spec.0.strip_prefix("arm64_")? } else { spec.0.as_str() };
+                    let v = MACOS_RELEASES.iter().find(|(n, _, _)| *n == release).map(|(_, a, b)| (*a, *b))?;
+                    compare_macos(v, current).is_le().then_some((v, spec))
+                })
+                .max_by(|a, b| compare_macos(a.0, b.0))
+                .map(|(_, spec)| spec)
+        });
+    let Some((tag, sha, cellar)) = pick else { return };
+    rec.insert("bottle_checksum".into(), json!(sha));
+    let cellar = cellar.clone().or_else(|| b.cellar.clone());
+    if let Some(c) = cellar.filter(|c| c != ":any_skip_relocation") {
+        rec.insert("bottle_cellar".into(), c);
+    }
+    if b.rebuild > 0 {
+        rec.insert("bottle_rebuild".into(), json!(b.rebuild));
+    }
+    if let Some(u) = &b.root_url {
+        rec.insert("bottle_root_url".into(), json!(u));
+    }
+    if Some(tag) != exact.as_ref() {
+        rec.insert("bottle_tag".into(), json!(format!(":{tag}")));
+    }
+}
+
+impl FormulaDef {
+    /// The formula as a record in the shape of Homebrew's internal API
+    /// (`desc`, `stable_version`, `stable_url_args`, `stable_dependencies`,
+    /// `service_args`, `bottle_checksum`, ...). Paths use `$HOMEBREW_PREFIX`
+    /// and `$HOMEBREW_CELLAR` placeholders. Two keys are extra: `bottle_root_url`
+    /// (from `bottle do root_url ...`) and `incompatible` (a `depends_on` the host
+    /// does not satisfy).
+    pub fn to_api_record(&self) -> Json {
+        self.record.clone()
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn source_url(&self) -> Option<&str> {
+        self.url.as_deref()
+    }
+
+    pub fn source_sha256(&self) -> Option<&str> {
+        self.sha256.as_deref()
+    }
+
+    /// The `version` stanza, or the version detected from the URL.
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
+    pub fn has_install(&self) -> bool {
+        self.has_install
+    }
+
+    fn interp<'a>(&'a self, ctx: &'a InstallContext) -> Result<Interp<'a>, Error> {
+        let mut it = Interp::new(&self.host, &ctx.name, Dsl::Formula(Box::default()), Some(ctx));
+        let scope = Scope::root();
+        it.eval_body(&self.program, &scope).map_err(|f| f.into_error(0))?;
+        Ok(it)
+    }
+
+    /// Run `def install` with `ctx.build_dir` as the working directory.
+    pub fn run_install(&self, ctx: &InstallContext) -> Result<(), Error> {
+        if self.patches > 0 {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                0,
+                format!("`{}` applies {} source patch(es); ferment cannot apply patches. {}", self.name, self.patches, "Install this package with brew, or report the construct"),
+            ));
+        }
+        let mut it = self.interp(ctx)?;
+        let Some(m) = it.methods.get("install").cloned() else {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                0,
+                format!("`{}` defines no `install` method for this platform, so there is nothing to install", self.name),
+            ));
+        };
+        let line = match &m {
+            Method::Proc(c) => c.line,
+            Method::Def(..) => 0,
+        };
+        it.call_user("install", m, Args::default(), line).map(|_| ()).map_err(|f| f.into_error(line))
+    }
+
+    /// Evaluate `def caveats` with real paths. `None` when the formula has none.
+    pub fn caveats(&self, ctx: &InstallContext) -> Result<Option<String>, Error> {
+        let mut it = self.interp(ctx)?;
+        let Some(m) = it.methods.get("caveats").cloned() else { return Ok(None) };
+        let v = it.call_user("caveats", m, Args::default(), 0).map_err(|f| f.into_error(0))?;
+        let s = v.to_s();
+        Ok((!s.is_empty()).then_some(s))
+    }
+
+    /// Names of `resource` blocks (extra downloads that ferment does not stage).
+    pub fn resources(&self) -> &[String] {
+        &self.resources
+    }
+}
+
+fn kw_json<'a>(args: &Args<'a>) -> Json {
+    args.kw.as_ref().map_or_else(|| json!({}), Value::to_json)
+}
+
+fn tags_json(v: &Value<'_>) -> Vec<String> {
+    match v {
+        Value::Sym(s) => vec![s.to_string()],
+        Value::Array(a) => a.borrow().iter().map(Value::to_s).collect(),
+        other => vec![other.to_s()],
+    }
+}
+
+fn sorted_tags(mut tags: Vec<String>) -> Json {
+    tags.sort_by_key(|t| DEP_TAG_ORDER.iter().position(|o| o == t).unwrap_or(DEP_TAG_ORDER.len()));
+    let tags: Vec<Json> = tags.into_iter().map(|t| json!(format!(":{t}"))).collect();
+    if tags.len() == 1 { tags.into_iter().next().expect("one tag") } else { Json::Array(tags) }
+}
+
+impl<'a> Interp<'a> {
+    fn fstate(&mut self) -> &mut FormulaState<'a> {
+        match &mut self.dsl {
+            Dsl::Formula(s) => s,
+            _ => unreachable!("formula state outside a formula"),
+        }
+    }
+
+    /// `version` (without revision) as the formula currently sees it.
+    pub(crate) fn current_version(&self) -> String {
+        if let Some(ctx) = self.install {
+            return ctx.version.clone();
+        }
+        let Dsl::Formula(st) = &self.dsl else { return String::new() };
+        st.version.clone().or_else(|| st.url.as_ref().and_then(|(u, _)| version_from_url(u))).unwrap_or_default()
+    }
+
+    fn keg_root(&self) -> PathBuf {
+        if self.service_paths {
+            return self.prefix.join("opt").join(&self.name);
+        }
+        match self.install {
+            Some(ctx) => ctx.keg.clone(),
+            None => {
+                let revision = match &self.dsl {
+                    Dsl::Formula(st) => st.revision,
+                    _ => 0,
+                };
+                let v = self.current_version();
+                let pkg = if revision > 0 { format!("{v}_{revision}") } else { v };
+                self.cellar.join(&self.name).join(pkg)
+            }
+        }
+    }
+
+    fn formula_path(&self, name: &str) -> Option<PathBuf> {
+        let opt = self.prefix.join("opt").join(&self.name);
+        let keg = || self.keg_root();
+        Some(match name {
+            "prefix" => keg(),
+            "bin" | "sbin" | "lib" | "libexec" | "include" | "share" => keg().join(name),
+            "frameworks" => keg().join("Frameworks"),
+            "kext_prefix" => keg().join("Library/Extensions"),
+            "pkgshare" => keg().join("share").join(&self.name),
+            "doc" => keg().join("share/doc").join(&self.name),
+            "info" => keg().join("share/info"),
+            "man" => keg().join("share/man"),
+            "man1" | "man2" | "man3" | "man4" | "man5" | "man6" | "man7" | "man8" => keg().join("share/man").join(name),
+            "elisp" => keg().join("share/emacs/site-lisp").join(&self.name),
+            "bash_completion" => keg().join("etc/bash_completion.d"),
+            "zsh_completion" | "zsh_function" => keg().join("share/zsh/site-functions"),
+            "fish_completion" => keg().join("share/fish/vendor_completions.d"),
+            "fish_function" => keg().join("share/fish/vendor_functions.d"),
+            "pwsh_completion" => keg().join("share/pwsh/completions"),
+            "etc" => self.prefix.join("etc"),
+            "pkgetc" => self.prefix.join("etc").join(&self.name),
+            "var" => self.prefix.join("var"),
+            "opt_prefix" => opt,
+            "opt_bin" | "opt_sbin" | "opt_lib" | "opt_libexec" | "opt_include" | "opt_share" => opt.join(&name[4..]),
+            "opt_pkgshare" => opt.join("share").join(&self.name),
+            "opt_elisp" => opt.join("share/emacs/site-lisp").join(&self.name),
+            "opt_frameworks" => opt.join("Frameworks"),
+            "buildpath" if self.install.is_some() => self.install.map(|c| c.build_dir.clone())?,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn formula_fn(&mut self, name: &str, args: &mut Args<'a>, line: usize, _scope: &Shared<Scope<'a>>) -> Option<R<'a>> {
+        if matches!(self.collector, Collector::Service(_))
+            && let Some(r) = self.service_fn(name, args, line)
+        {
+            return Some(r);
+        }
+        if matches!(self.collector, Collector::Bottle(_)) {
+            return Some(self.bottle_fn(name, args, line));
+        }
+        if let Some(p) = self.formula_path(name) {
+            return Some(Ok(Value::path(p)));
+        }
+        if let Some(r) = self.formula_stanza(name, args, line) {
+            return Some(r);
+        }
+        self.install_fn(name, args, line)
+    }
+
+    fn formula_stanza(&mut self, name: &str, args: &mut Args<'a>, line: usize) -> Option<R<'a>> {
+        let arg0 = args.pos.first().cloned();
+        let text0 = |me: &Self| -> Result<String, Flow<'a>> {
+            match &arg0 {
+                Some(v) => me.text(v, line, &format!("the argument of `{name}`")),
+                None => Err(invalid(line, format!("`{name}` needs an argument"))),
+            }
+        };
+        let r: Result<Option<Value<'a>>, Flow<'a>> = (|| {
+            match name {
+                "desc" | "homepage" => {
+                    if arg0.is_none() {
+                        let st = self.fstate();
+                        let v = if name == "desc" { st.desc.clone() } else { st.homepage.clone() };
+                        return Ok(Some(v.map_or(Value::Nil, Value::str)));
+                    }
+                    let t = text0(self)?;
+                    let st = self.fstate();
+                    if name == "desc" { st.desc = Some(t) } else { st.homepage = Some(t) }
+                }
+                "version" => {
+                    if arg0.is_none() {
+                        return Ok(Some(Value::Version(Rc::from(self.current_version().as_str()))));
+                    }
+                    let t = text0(self)?;
+                    if !self.fstate().in_head {
+                        self.fstate().version = Some(t);
+                    }
+                }
+                "url" => {
+                    let u = text0(self)?;
+                    let mut specs = Map::new();
+                    for (k, v) in args.kw_pairs() {
+                        specs.insert(format!(":{}", k.to_s()), v.to_json());
+                    }
+                    let st = self.fstate();
+                    if st.in_head {
+                        st.head = Some(if specs.is_empty() { json!([u]) } else { json!([u, specs]) });
+                    } else {
+                        st.url = Some((u, Json::Object(specs)));
+                    }
+                }
+                "sha256" => {
+                    let t = text0(self)?;
+                    let st = self.fstate();
+                    if !st.in_head {
+                        st.sha256 = Some(t);
+                    }
+                }
+                "mirror" => {}
+                "head" => {
+                    if let Some(blk) = args.block.take() {
+                        self.fstate().in_head = true;
+                        let r = self.yield_block(&blk, Vec::new(), line);
+                        self.fstate().in_head = false;
+                        r?;
+                    } else {
+                        let u = text0(self)?;
+                        let mut specs = Map::new();
+                        for (k, v) in args.kw_pairs() {
+                            specs.insert(format!(":{}", k.to_s()), v.to_json());
+                        }
+                        self.fstate().head = Some(if specs.is_empty() { json!([u]) } else { json!([u, specs]) });
+                    }
+                }
+                "stable" => {
+                    if let Some(blk) = args.block.take() {
+                        self.yield_block(&blk, Vec::new(), line)?;
+                    }
+                }
+                "license" => {
+                    let v = match (&arg0, &args.kw) {
+                        (Some(v), _) => v.to_json(),
+                        (None, Some(kw)) => kw.to_json(),
+                        (None, None) => return Err(invalid(line, "`license` needs an SPDX identifier or `any_of:`/`all_of:`")),
+                    };
+                    self.fstate().license = Some(v);
+                }
+                "revision" | "version_scheme" | "compatibility_version" => {
+                    let Some(Value::Int(n)) = arg0 else {
+                        return Err(invalid(line, format!("`{name}` needs an integer")));
+                    };
+                    let st = self.fstate();
+                    match name {
+                        "revision" => st.revision = n,
+                        "version_scheme" => st.version_scheme = n,
+                        _ => st.compatibility_version = Some(n),
+                    }
+                }
+                "depends_on" => self.depends_on(args, line)?,
+                "uses_from_macos" => {
+                    let mut entry: Vec<Json> = Vec::new();
+                    let since = args.kw("since").map(|v| v.to_json());
+                    match &arg0 {
+                        Some(v) => {
+                            let n = self.text(v, line, "the dependency of `uses_from_macos`")?;
+                            match since {
+                                Some(s) => entry.extend([json!(n), json!({":since": s})]),
+                                None => entry.push(json!(n)),
+                            }
+                        }
+                        None => {
+                            let mut obj = Map::new();
+                            for (k, v) in args.kw_pairs() {
+                                if matches!(&k, Value::Sym(s) if &**s == "since") {
+                                    continue;
+                                }
+                                obj.insert(k.to_s(), sorted_tags(tags_json(&v)));
+                            }
+                            if let Some(s) = since {
+                                obj.insert(":since".into(), s);
+                            }
+                            entry.push(Json::Object(obj));
+                        }
+                    }
+                    self.fstate().uses_from_macos.push(Json::Array(entry));
+                }
+                "conflicts_with" => {
+                    let because = args.kw("because").map(|v| v.to_json());
+                    for v in &args.pos {
+                        let n = self.text(v, line, "a formula name in `conflicts_with`")?;
+                        let entry = match &because {
+                            Some(b) => json!([n, {":because": b}]),
+                            None => json!([n]),
+                        };
+                        self.fstate().conflicts.push(entry);
+                    }
+                }
+                "keg_only" => {
+                    let v = Json::Array(args.pos.iter().map(Value::to_json).collect());
+                    self.fstate().keg_only = Some(v);
+                }
+                "deprecate!" => {
+                    let v = kw_json(args);
+                    self.fstate().deprecate = Some(v);
+                }
+                "disable!" => {
+                    let v = kw_json(args);
+                    self.fstate().disable = Some(v);
+                }
+                "link_overwrite" => {
+                    let paths: Vec<Json> = args.pos.iter().map(Value::to_json).collect();
+                    self.fstate().link_overwrite.extend(paths);
+                }
+                "pour_bottle?" => {
+                    if args.kw.is_some() {
+                        let v = kw_json(args);
+                        self.fstate().pour_bottle = Some(v);
+                    }
+                }
+                "bottle" => {
+                    if let Some(blk) = args.block.take() {
+                        let saved = std::mem::replace(&mut self.collector, Collector::Bottle(BottleState::default()));
+                        let r = self.yield_block(&blk, Vec::new(), line);
+                        let Collector::Bottle(b) = std::mem::replace(&mut self.collector, saved) else {
+                            unreachable!("bottle collector")
+                        };
+                        r?;
+                        self.fstate().bottle = Some(b);
+                    }
+                }
+                "service" => match args.block.take() {
+                    Some(BlockArg::Closure(c)) => self.fstate().service = Some(c),
+                    _ => return Err(invalid(line, "`service` needs a `do ... end` block")),
+                },
+                "resource" => {
+                    if args.block.is_none() {
+                        return Err(unsupported(line, "staging a `resource` during install", "prebuilt downloads without resources"));
+                    }
+                    let n = text0(self)?;
+                    self.fstate().resources.push(n);
+                }
+                "patch" => self.fstate().patches += 1,
+                "define_method" => {
+                    let n = text0(self)?;
+                    match args.block.take() {
+                        Some(BlockArg::Closure(c)) => {
+                            self.methods.insert(n, Method::Proc(c));
+                        }
+                        _ => return Err(invalid(line, "`define_method` needs a `do ... end` block")),
+                    }
+                }
+                "livecheck" | "test" | "plist_options" | "option" | "deprecated_option" | "fails_with" | "cxxstdlib_check"
+                | "env" | "skip_clean" | "no_autobump!" | "allow_network_access!" | "deny_network_access!" | "needs"
+                | "include" | "extend" | "private" | "protected" | "public" | "attr_reader" | "attr_accessor"
+                | "preserve_rpath" | "link_overwrite?" | "bottle_prefix" | "autobump?" => {}
+                "name" | "full_name" => return Ok(Some(Value::str(&self.name))),
+                "pkg_version" => {
+                    let rev = self.fstate().revision;
+                    let v = self.current_version();
+                    return Ok(Some(Value::str(if rev > 0 { format!("{v}_{rev}") } else { v })));
+                }
+                "caveats" => {}
+                _ => return Ok(None),
+            }
+            Ok(Some(Value::Nil))
+        })();
+        r.transpose()
+    }
+
+    fn depends_on(&mut self, args: &Args<'a>, line: usize) -> Result<(), Flow<'a>> {
+        for v in &args.pos {
+            match v {
+                Value::Str(n) => {
+                    let n = json!(n.to_string());
+                    if !self.fstate().deps_plain.contains(&n) {
+                        self.fstate().deps_plain.push(n);
+                    }
+                }
+                Value::Sym(s) => {
+                    match &**s {
+                        "linux" if self.is_mac() => self.fstate().incompatible.push("needs Linux".into()),
+                        "macos" if !self.is_mac() => self.fstate().incompatible.push("needs macOS".into()),
+                        _ => {}
+                    }
+                    self.fstate().requirements.push(json!(format!(":{s}")));
+                }
+                other => return Err(invalid(line, format!("`depends_on` needs a formula name or a requirement symbol, not {}", other.inspect()))),
+            }
+        }
+        for (k, v) in args.kw_pairs() {
+            match &k {
+                Value::Str(n) => {
+                    let entry = json!({ n.to_string(): sorted_tags(tags_json(&v)) });
+                    self.fstate().deps_tagged.push(entry);
+                }
+                Value::Sym(req) => {
+                    let mut values: Vec<Value<'a>> = match &v {
+                        Value::Array(a) => a.borrow().clone(),
+                        other => vec![other.clone()],
+                    };
+                    match &**req {
+                        "macos" | "maximum_macos" => {
+                            if let Some(Value::Sym(rel)) = values.first()
+                                && let Some(want) = crate::value::macos_release(rel)
+                                && self.is_mac()
+                            {
+                                let current = self.host.macos_version.unwrap_or((0, 0));
+                                let ok = if &**req == "macos" { compare_macos(current, want).is_ge() } else { compare_macos(current, want).is_le() };
+                                if !ok {
+                                    self.fstate().incompatible.push(format!("needs macOS {req} {rel}"));
+                                }
+                            }
+                        }
+                        "arch" => {
+                            let want = values.first().map(Value::to_s).unwrap_or_default();
+                            let have_arm = self.is_arm();
+                            let ok = match want.as_str() {
+                                "arm64" | "arm" => have_arm,
+                                "x86_64" | "intel" => !have_arm,
+                                _ => true,
+                            };
+                            if !ok {
+                                self.fstate().incompatible.push(format!("needs {want}"));
+                            }
+                        }
+                        _ => {}
+                    }
+                    let list: Vec<Json> = values.drain(..).map(|x| x.to_json()).collect();
+                    self.fstate().requirements.push(json!({ format!(":{req}"): list }));
+                }
+                other => return Err(invalid(line, format!("`depends_on` key {} is neither a formula name nor a requirement", other.inspect()))),
+            }
+        }
+        Ok(())
+    }
+
+    /// Install-time helpers callable without a receiver.
+    fn install_fn(&mut self, name: &str, args: &mut Args<'a>, line: usize) -> Option<R<'a>> {
+        const NAMES: &[&str] = &[
+            "system", "safe_system", "quiet_system", "inreplace", "generate_completions_from_executable", "with_env", "which",
+            "shell_output", "pipe_output", "testpath", "assert_match", "assert_predicate", "assert_equal", "assert_path_exists",
+        ];
+        let std_args = name.starts_with("std_") && name.ends_with("_args");
+        if !NAMES.contains(&name) && !std_args && !crate::fsops::FILEUTILS.contains(&name) {
+            return None;
+        }
+        let args = std::mem::take(args);
+        Some(match name {
+            "system" | "safe_system" | "quiet_system" => (|| {
+                let (_, ok) = self.run_command(&args.all(), &[], false, line)?;
+                if !ok && name != "quiet_system" {
+                    let shown: Vec<String> = args.pos.iter().filter(|v| !matches!(v, Value::Hash(_))).map(Value::to_s).collect();
+                    return Err(crate::interp::fail(ErrorKind::Command, line, format!("`{}` failed", shown.join(" "))));
+                }
+                Ok(Value::Bool(ok))
+            })(),
+            "inreplace" => self.inreplace(args, line),
+            "generate_completions_from_executable" => {
+                let dirs = ["bash_completion", "zsh_completion", "fish_completion", "pwsh_completion"]
+                    .map(|n| self.formula_path(n).expect("completion dir"));
+                let bins = ["bin", "sbin"].map(|n| self.formula_path(n).expect("bin dir"));
+                self.generate_completions(args, dirs, bins, line)
+            }
+            "mkdir" if args.block.is_some() => (|| {
+                let dir = args.pos.first().cloned().unwrap_or(Value::Nil);
+                self.fileutils("mkdir_p", Args { pos: vec![dir.clone()], ..Args::default() }, line).expect("mkdir_p")?;
+                self.fileutils("cd", Args { pos: vec![dir], block: args.block.clone(), ..Args::default() }, line).expect("cd")
+            })(),
+            "with_env" => (|| {
+                let Some(blk) = args.block.clone() else { return Err(invalid(line, "`with_env` needs a block")) };
+                let saved = self.env.clone();
+                for (k, v) in args.kw_pairs().into_iter().chain(match args.pos.first() {
+                    Some(Value::Hash(h)) => h.borrow().clone(),
+                    _ => Vec::new(),
+                }) {
+                    self.env_set(k.to_s(), v.to_s());
+                }
+                let r = self.yield_block(&blk, Vec::new(), line);
+                self.env = saved;
+                r
+            })(),
+            "which" => {
+                let prog = args.pos.first().map(Value::to_s).unwrap_or_default();
+                let path = self.env_get("PATH").unwrap_or_default();
+                Ok(path
+                    .split(':')
+                    .map(|d| PathBuf::from(d).join(&prog))
+                    .find(|p| p.is_file())
+                    .map_or(Value::Nil, Value::path))
+            }
+            "shell_output" | "pipe_output" => (|| {
+                let cmd = args.pos.first().map(Value::to_s).unwrap_or_default();
+                let (out, _) = self.run_command(&[Value::str(format!("{cmd} "))], &[], true, line)?;
+                Ok(Value::str(out))
+            })(),
+            "testpath" | "assert_match" | "assert_predicate" | "assert_equal" | "assert_path_exists" => {
+                Err(unsupported(line, &format!("`{name}` (a test helper) outside `test do`"), ""))
+            }
+            n if n.starts_with("std_") && n.ends_with("_args") => Err(unsupported(
+                line,
+                &format!("`{name}` (building from source with a build system)"),
+                "installing prebuilt files with `bin.install` and friends, `system`",
+            )),
+            _ => return self.fileutils(name, args, line),
+        })
+    }
+
+    fn service_fn(&mut self, name: &str, args: &Args<'a>, line: usize) -> Option<R<'a>> {
+        let arg0 = args.pos.first().cloned();
+        let value: Json = match name {
+            "run" => {
+                let Collector::Service(s) = &mut self.collector else { unreachable!() };
+                match arg0 {
+                    Some(v) => {
+                        s.run = Some(match &v {
+                            Value::Array(a) => Json::Array(a.borrow().iter().map(|x| json!(escape_api_string(&x.to_s()))).collect()),
+                            other => json!(escape_api_string(&other.to_s())),
+                        });
+                    }
+                    None => {
+                        let mut m = Map::new();
+                        for (k, v) in args.kw_pairs() {
+                            let cmd = match &v {
+                                Value::Array(a) => Json::Array(a.borrow().iter().map(|x| json!(x.to_s())).collect()),
+                                other => json!(other.to_s()),
+                            };
+                            m.insert(format!(":{}", k.to_s()), cmd);
+                        }
+                        s.run_kwargs = Some(Json::Object(m));
+                    }
+                }
+                return Some(Ok(Value::Nil));
+            }
+            "name" if args.kw.is_some() => {
+                let v = args.kw.as_ref().map(Value::to_json).unwrap_or(Json::Null);
+                let Collector::Service(s) = &mut self.collector else { unreachable!() };
+                s.name = Some(v);
+                return Some(Ok(Value::Nil));
+            }
+            "std_service_path_env" => {
+                let p = self.prefix.display();
+                return Some(Ok(Value::str(format!("{p}/bin:{p}/sbin:/usr/bin:/bin:/usr/sbin:/sbin"))));
+            }
+            "keep_alive" => match arg0 {
+                Some(Value::Bool(b)) => json!({":always": b}),
+                _ => match &args.kw {
+                    Some(kw) => kw.to_json(),
+                    None => return Some(Err(invalid(line, "`keep_alive` needs true, false or a hash such as `successful_exit: false`"))),
+                },
+            },
+            "environment_variables" => {
+                let mut m = Map::new();
+                for (k, v) in args.kw_pairs().into_iter().chain(match &arg0 {
+                    Some(Value::Hash(h)) => h.borrow().clone(),
+                    _ => Vec::new(),
+                }) {
+                    m.insert(format!(":{}", k.to_s()), json!(v.to_s()));
+                }
+                Json::Object(m)
+            }
+            "working_dir" | "root_dir" | "input_path" | "log_path" | "error_log_path" | "cron" => match &arg0 {
+                Some(v) => json!(escape_api_string(&v.to_s())),
+                None => return Some(Err(invalid(line, format!("`{name}` needs a path")))),
+            },
+            "run_type" | "process_type" | "interval" | "launch_only_once" | "require_root" | "restart_delay"
+            | "throttle_interval" | "stop_timeout" | "nice" | "macos_legacy_timers" | "sockets" => match (&arg0, &args.kw) {
+                (Some(v), _) => v.to_json(),
+                (None, Some(kw)) => kw.to_json(),
+                (None, None) => return Some(Err(invalid(line, format!("`{name}` needs a value")))),
+            },
+            _ => return None,
+        };
+        let key = SERVICE_KEYS.iter().find(|k| **k == name).copied().expect("service key");
+        let Collector::Service(s) = &mut self.collector else { unreachable!() };
+        s.fields.retain(|(k, _)| *k != key);
+        s.fields.push((key, value));
+        Some(Ok(Value::Nil))
+    }
+
+    fn bottle_fn(&mut self, name: &str, args: &Args<'a>, line: usize) -> R<'a> {
+        let Collector::Bottle(b) = &mut self.collector else { unreachable!() };
+        match name {
+            "root_url" => b.root_url = args.pos.first().map(Value::to_s),
+            "rebuild" | "revision" => {
+                b.rebuild = match args.pos.first() {
+                    Some(Value::Int(n)) => *n,
+                    _ => return Err(invalid(line, "`rebuild` needs an integer")),
+                }
+            }
+            "cellar" => b.cellar = args.pos.first().map(Value::to_json),
+            "prefix" => {}
+            "sha256" => {
+                let mut cellar = None;
+                let mut specs = Vec::new();
+                for (k, v) in args.kw_pairs() {
+                    match (&k, &v) {
+                        (Value::Sym(s), _) if &**s == "cellar" => cellar = Some(v.to_json()),
+                        (Value::Sym(s), _) if &**s == "manifest_sha256" => {}
+                        (Value::Sym(tag), Value::Str(sha)) => specs.push((tag.to_string(), sha.to_string())),
+                        // Old form: `sha256 "abc" => :sonoma`.
+                        (Value::Str(sha), Value::Sym(tag)) => specs.push((tag.to_string(), sha.to_string())),
+                        _ => {}
+                    }
+                }
+                b.specs.extend(specs.into_iter().map(|(t, s)| (t, s, cellar.clone())));
+            }
+            _ => return Err(unsupported(line, &format!("`{name}` inside `bottle do`"), "root_url, rebuild, sha256")),
+        }
+        Ok(Value::Nil)
+    }
+}

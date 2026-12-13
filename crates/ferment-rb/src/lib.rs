@@ -1,1 +1,125 @@
-//! Placeholder; see the ExecPlan for the Ruby DSL subset.
+//! Evaluator for the subset of Ruby that Homebrew tap formulae, tap casks and
+//! Brewfiles use.
+//!
+//! Homebrew taps ship packages as Ruby source. Ferment has no Ruby VM, so this
+//! crate parses the files with a hand-written lexer and recursive-descent
+//! parser and runs them with a small tree-walking interpreter. Anything outside
+//! the supported subset fails with an [`Error`] that names the construct and the
+//! line, never with a silently wrong result.
+//!
+//! The entry points are [`load_formula`], [`load_cask`] and [`load_brewfile`].
+//! Formula and cask records use the same JSON shape as Homebrew's internal API
+//! (`stable_version`, `raw_artifacts`, ...). Paths in those records use the
+//! API placeholders `$HOMEBREW_PREFIX`, `$HOMEBREW_CELLAR` and `$APPDIR`.
+
+mod ast;
+mod brewfile;
+mod cask;
+mod formula;
+mod fsops;
+mod interp;
+mod lexer;
+mod parser;
+mod value;
+
+use std::fmt;
+use std::path::PathBuf;
+
+pub use brewfile::{BrewfileEntry, load_brewfile};
+pub use cask::{CaskDef, load_cask};
+pub use formula::{FormulaDef, load_formula};
+
+/// Operating system of the machine that evaluates a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    Macos,
+    Linux,
+}
+
+/// CPU architecture of the machine that evaluates a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arch {
+    Arm64,
+    X86_64,
+}
+
+/// The platform facts that `OS.mac?`, `Hardware::CPU.arm?`, `on_sonoma` and
+/// similar predicates read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Host {
+    pub os: Os,
+    pub arch: Arch,
+    /// `(major, minor)` of the running macOS, for example `(15, 1)`. `None` on
+    /// Linux, or when unknown (then version checks treat macOS as the oldest).
+    pub macos_version: Option<(u32, u32)>,
+    pub avx2: bool,
+    pub rosetta: bool,
+}
+
+/// What kind of failure an [`Error`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The file is not valid Ruby (or uses syntax the lexer does not know).
+    Syntax,
+    /// The file is valid Ruby but uses a construct outside the subset.
+    Unsupported,
+    /// The file uses a supported construct with arguments it cannot accept.
+    Invalid,
+    /// The file stopped itself (`odie`, `raise`, `abort`).
+    Abort,
+    /// A file system operation during install failed.
+    Io,
+    /// A command run by `system`, `safe_popen_read` or completion generation failed.
+    Command,
+}
+
+/// An evaluation error. `Display` gives `line N: message`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub kind: ErrorKind,
+    /// 1-based source line; 0 when the error has no single line.
+    pub line: usize,
+    pub message: String,
+}
+
+impl Error {
+    pub(crate) fn new(kind: ErrorKind, line: usize, message: impl Into<String>) -> Self {
+        Error { kind, line, message: message.into() }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.line == 0 {
+            f.write_str(&self.message)
+        } else {
+            write!(f, "line {}: {}", self.line, self.message)
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Where `def install` runs and where its path helpers point.
+#[derive(Debug, Clone)]
+pub struct InstallContext {
+    /// Formula name, for example `kiss`.
+    pub name: String,
+    /// Formula version without revision, for example `0.0.48`.
+    pub version: String,
+    /// `Cellar/<name>/<version>`, created by the caller. `prefix`, `bin` and
+    /// friends point inside it.
+    pub keg: PathBuf,
+    /// Homebrew prefix, for example `/opt/homebrew`. `etc`, `var` and `opt_*`
+    /// point inside it.
+    pub homebrew_prefix: PathBuf,
+    pub cellar: PathBuf,
+    /// Unpacked source. It is the working directory of `install`; `Dir[]` and
+    /// relative paths resolve against it, and commands run in it.
+    pub build_dir: PathBuf,
+    /// Environment for commands that `install` runs, on top of the process
+    /// environment. `ENV[...] = ...` in the formula adds to it.
+    pub env: Vec<(String, String)>,
+    /// Print each command before it runs.
+    pub verbose: bool,
+}
