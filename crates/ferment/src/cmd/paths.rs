@@ -130,7 +130,7 @@ pub fn cache(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                     .flatten();
                 bottle.or_else(|| cache::source_path(&paths, &record))
             }
-            Package::Cask(id) => cache::cask_path(&paths, &index.cask_record(id)?),
+            Package::Cask(id) => cache::cask_path(&paths, &ferment_core::query::json::localized_cask(index, id)?),
             Package::Installed { full_name, .. } => bail!(
                 "{full_name} is a third-party tap formula and ferment cannot read tap formula files yet. Run `brew --cache {full_name}` instead"
             ),

@@ -703,6 +703,13 @@ fn localize(record: &mut Value) {
     }
 }
 
+/// A cask record with the user's language variation applied, as brew loads it.
+pub fn localized_cask(index: &Index, id: crate::index::CaskId) -> anyhow::Result<crate::api::CaskRecord> {
+    let mut record: Value = serde_json::from_slice(&index.cask_json(id)?)?;
+    localize(&mut record);
+    Ok(serde_json::from_value(record)?)
+}
+
 /// The install rank brew sorts cask artifacts by.
 fn artifact_rank(key: &str) -> u8 {
     match key {
