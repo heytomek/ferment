@@ -457,6 +457,17 @@ mod tests {
         assert_eq!(detect(&image, None).unwrap(), Kind::Dmg);
         assert!(detect(&font, Some("rar")).is_err());
         assert_eq!(display_name(&zip), "fixture.zip");
+        // `--norsrc` writes no AppleDouble entries; a file with extended
+        // attributes archived with resources gets a `._` entry.
+        assert_eq!(zip_has_apple_double(&zip), Some(false));
+        let rich = dir.path().join("rich");
+        std::fs::create_dir_all(&rich).unwrap();
+        std::fs::write(rich.join("f"), b"x").unwrap();
+        xattr::set(rich.join("f"), "com.example.test", b"1").unwrap();
+        let with_rsrc = dir.path().join("rich.zip");
+        assert!(Command::new("/usr/bin/ditto").args(["-c", "-k"]).arg(&rich).arg(&with_rsrc).status().unwrap().success());
+        assert_eq!(zip_has_apple_double(&with_rsrc), Some(true));
+        assert_eq!(zip_has_apple_double(&font), None);
     }
 
     #[test]

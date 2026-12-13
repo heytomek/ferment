@@ -175,7 +175,7 @@ fn run_directive(env: &Env<'_>, directive: &str, value: &Value, quit: &mut Vec<S
             if paths.is_empty() {
                 return Ok(());
             }
-            ui::ohai("Removing files:");
+            ui::ohai(if dry_run { "Would remove files:" } else { "Removing files:" });
             for path in paths {
                 println!("{}", path.display());
                 if undeletable(&path, &env.home) {
@@ -203,7 +203,7 @@ fn run_directive(env: &Env<'_>, directive: &str, value: &Value, quit: &mut Vec<S
             if paths.is_empty() {
                 return Ok(());
             }
-            ui::ohai("Trashing files:");
+            ui::ohai(if dry_run { "Would trash files:" } else { "Trashing files:" });
             let mut failed = Vec::new();
             for path in paths {
                 println!("{}", path.display());
@@ -227,7 +227,7 @@ fn run_directive(env: &Env<'_>, directive: &str, value: &Value, quit: &mut Vec<S
             if dirs.is_empty() {
                 return Ok(());
             }
-            ui::ohai("Removing directories if empty:");
+            ui::ohai(if dry_run { "Would remove directories if empty:" } else { "Removing directories if empty:" });
             for dir in dirs {
                 let shown = dir.strip_prefix(&env.home).map(|rest| format!("~/{}", rest.display())).unwrap_or_else(|_| dir.display().to_string());
                 println!("{shown}");
