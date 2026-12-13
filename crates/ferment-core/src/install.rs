@@ -76,10 +76,6 @@ pub struct Plan {
     pub up_to_date: Vec<(String, String)>,
 }
 
-fn record_of(index: &Index, id: FormulaId) -> Result<FormulaRecord> {
-    index.formula_record(id)
-}
-
 /// Depth-first post-order expansion of runtime dependencies (leaves first),
 /// skipping build, test and optional edges like a bottle install does.
 pub fn runtime_closure(index: &Index, root: FormulaId) -> Result<Vec<(FormulaId, bool)>> {
@@ -172,7 +168,7 @@ pub fn plan(
         let latest = index.formula_pkg_version(id);
         let flags = index.formula_flags(id);
         if flags & formula_flags::DISABLED != 0 && !options.force {
-            let record = record_of(index, id)?;
+            let record = index.formula_record(id)?;
             let because = record
                 .disable_args
                 .as_ref()
@@ -458,7 +454,7 @@ pub fn execute(
     let records: Vec<FormulaRecord> = plan
         .steps
         .iter()
-        .map(|step| record_of(index, step.id))
+        .map(|step| index.formula_record(step.id))
         .collect::<Result<_>>()?;
     let jobs: Vec<BottleJob> = plan
         .steps
@@ -483,7 +479,7 @@ pub fn execute(
             config.paths.prefix.display()
         )
     })?;
-    let cleanup_staging = scopeguard(staging.clone());
+    let cleanup_staging = StagingGuard(staging.clone());
 
     let started = std::time::Instant::now();
     let timing = |phase: &str| {
@@ -650,6 +646,19 @@ pub fn execute(
                 ui::ohai(&format!("Pouring {file_name}"));
             }
         }
+        let lock_dir = config.paths.locks();
+        let _ = std::fs::create_dir_all(&lock_dir);
+        let lock = std::fs::File::create(lock_dir.join(format!("{}.formula.lock", step.name)));
+        if let Ok(file) = &lock
+            && file.try_lock().is_err()
+        {
+            failed.insert(step.name.clone());
+            outcome.failures.push((
+                step.name.clone(),
+                anyhow!("another brew or fm process is installing {} right now. Wait for it to finish, then try again", step.name),
+            ));
+            continue;
+        }
         let pour_started = std::time::Instant::now();
         let poured = pour_step(config, index, step, record, staged, changed, options);
         if options.timings {
@@ -697,15 +706,12 @@ pub fn execute(
     Ok(outcome)
 }
 
-/// Remove the staging directory when dropped.
+/// Removes the staging directory when dropped, whatever happens.
 struct StagingGuard(PathBuf);
 impl Drop for StagingGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-fn scopeguard(path: PathBuf) -> StagingGuard {
-    StagingGuard(path)
 }
 
 /// Move the staged keg into the Cellar, write its receipt, link it and run
@@ -729,7 +735,12 @@ fn pour_step(
     if let Some(old) = &previously_linked {
         link::unlink(paths, old, false)?;
     }
-    let aside = keg.path.with_extension("ferment-old");
+    let aside = paths.prefix.join("var/homebrew/tmp/.cellar").join(format!(
+        "ferment-old-{}-{}-{}",
+        std::process::id(),
+        step.name,
+        step.pkg_version
+    ));
     if keg.path.exists() {
         let _ = std::fs::remove_dir_all(&aside);
         std::fs::rename(&keg.path, &aside)
@@ -947,26 +958,14 @@ pub fn unneeded_dependencies(config: &Config, index: &Index) -> Vec<String> {
         .collect()
 }
 
-/// Installed formulae whose newest installed keg is older than the index
-/// version (brew's `outdated?` for the common case; pinned ones included).
+/// Installed core formulae that `fm outdated` reports (pinned ones included).
 pub fn outdated_names(config: &Config, index: &Index) -> Vec<String> {
-    cellar::installed_formulae(&config.paths)
+    crate::query::installed::racks(&config.paths)
         .into_iter()
-        .filter(|name| {
-            let Some(id) = index.formula_id(name) else {
-                return false;
-            };
-            if index.formula_flags(id) & formula_flags::DISABLED != 0 {
-                return false;
-            }
-            let latest = index.formula_pkg_version(id);
-            let scheme = index.formula_version_scheme(id);
-            !cellar::kegs(&config.paths, name).iter().any(|keg| {
-                let keg_scheme = keg.receipt().map_or(0, |receipt| receipt.version_scheme());
-                keg_scheme > scheme
-                    || (keg_scheme == scheme
-                        && compare_pkg_versions(&keg.version, &latest) != Ordering::Less)
-            })
+        .filter(|rack| rack.tap().is_none())
+        .filter_map(|rack| {
+            let id = index.formula_id(&rack.name)?;
+            crate::outdated::formula(index, &rack, id).map(|outdated| outdated.name)
         })
         .collect()
 }

@@ -217,7 +217,7 @@ fn install(ctx: &mut Ctx, path: &Path, no_upgrade: bool) -> Result<u8> {
         ..InstallOptions::default()
     };
     // Installed ones are upgraded only when outdated: the plan skips current kegs.
-    failures |= super::install::install_names(ctx, &formulae, Mode::Upgrade, &options)?;
+    failures |= super::install::run_formulae(ctx, &formulae, Mode::Upgrade, &options)?;
     if !casks.is_empty() {
         failures |= super::cask::install(ctx, &casks, &options, Mode::Install)?;
     }

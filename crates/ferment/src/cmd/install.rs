@@ -156,7 +156,7 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
     Ok(code)
 }
 
-fn run_formulae(
+pub(super) fn run_formulae(
     ctx: &mut Ctx,
     names: &[String],
     mode: Mode,
@@ -408,15 +408,4 @@ pub fn postinstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         ferment_core::post_install::run(&config, &keg, &record)?;
     }
     Ok(0)
-}
-
-/// Install or upgrade formulae (core or `user/repo/name`) as one plan; used
-/// by `bundle`.
-pub(super) fn install_names(
-    ctx: &mut Ctx,
-    names: &[String],
-    mode: Mode,
-    options: &InstallOptions,
-) -> Result<u8> {
-    run_formulae(ctx, names, mode, options)
 }
