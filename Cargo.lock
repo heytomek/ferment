@@ -288,6 +288,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
+ "ferment-reloc",
  "filetime",
  "flate2",
  "futures-util",

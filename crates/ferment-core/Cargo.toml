@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Core library of ferment, a fast Homebrew-compatible package manager"
 
 [lints]
@@ -21,6 +20,7 @@ flate2.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 libc.workspace = true
+ferment-reloc.workspace = true
 memchr.workspace = true
 rayon.workspace = true
 regex = "1"

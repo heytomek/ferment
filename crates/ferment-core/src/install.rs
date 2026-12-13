@@ -533,12 +533,24 @@ pub fn execute(
                 let candidates = keg_relative(&staged.unpacked.candidates);
                 let skip_linkage = record.bottle_cellar.is_none()
                     || record.bottle_cellar.as_deref() == Some(":any_skip_relocation");
-                let changed = relocate::relocate(&KegRelocation {
-                    keg: &staged.keg_dir,
-                    candidates: &candidates,
-                    pairs: &pairs,
-                    skip_linkage,
-                })?;
+                let build_prefix = record
+                    .bottle_cellar
+                    .as_deref()
+                    .filter(|cellar| cellar.starts_with('/') && Path::new(cellar) != config.paths.cellar)
+                    .and_then(|cellar| Path::new(cellar).parent())
+                    .map(|built| (built.to_string_lossy().into_owned(), config.paths.prefix.to_string_lossy().into_owned()));
+                let name = staged.keg_dir.parent().and_then(|rack| rack.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                let changed = relocate::relocate(
+                    config,
+                    &KegRelocation {
+                        keg: &staged.keg_dir,
+                        name: &name,
+                        candidates: &candidates,
+                        pairs: &pairs,
+                        skip_linkage,
+                        build_prefix,
+                    },
+                )?;
                 Ok((staged, changed))
             })
             .collect()
