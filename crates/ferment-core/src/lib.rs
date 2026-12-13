@@ -21,3 +21,5 @@ pub fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 pub mod cellar;
 pub mod outdated;
 pub mod query;
+pub mod download;
+pub mod unpack;

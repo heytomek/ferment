@@ -25,6 +25,7 @@ ferment-core = { path = "crates/ferment-core", version = "0.1.0" }
 ferment-rb = { path = "crates/ferment-rb", version = "0.1.0" }
 filetime = "0.2"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+bytes = "1"
 futures-util = "0.3"
 jiff = { version = "1", default-features = false, features = ["std"] }
 libc = "0.2"

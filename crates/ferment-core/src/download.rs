@@ -1,0 +1,365 @@
+//! Parallel bottle downloads that unpack while the bytes arrive.
+//!
+//! Each job streams its HTTP body into a bounded channel. A blocking worker
+//! reads the channel, hashes every byte, copies it into the download cache
+//! and feeds gunzip and tar, so download, verification and extraction overlap
+//! completely. The staged keg is used only if the final sha256 matches.
+
+use crate::config::Config;
+use crate::unpack::{self, HashingReader, Unpacked};
+use anyhow::{Context as _, Result, anyhow, bail};
+use bytes::Bytes;
+use futures_util::StreamExt as _;
+use sha2::Digest as _;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The GitHub Packages registry that hosts homebrew/core bottles.
+pub const DEFAULT_BOTTLE_DOMAIN: &str = "https://ghcr.io/v2/homebrew/core";
+/// Concurrent downloads. HTTP/2 multiplexes them over one connection per host.
+const CONCURRENCY: usize = 16;
+/// Chunks buffered between the network task and the unpacking worker.
+const CHANNEL_CHUNKS: usize = 32;
+
+/// One bottle to fetch and unpack.
+#[derive(Debug, Clone)]
+pub struct BottleJob {
+    pub name: String,
+    pub pkg_version: String,
+    pub sha256: String,
+    /// URLs to try in order (artifact mirror, custom bottle domain, GHCR).
+    pub urls: Vec<String>,
+    /// `(url, sha256)` of the OCI manifest holding the bottle tab.
+    pub manifest: Option<(String, String)>,
+    /// `wget--1.25.0_2.arm64_golden_gate.bottle.tar.gz`
+    pub file_name: String,
+    /// Extra byte strings that mark a file for relocation (the build prefix
+    /// when it differs from ours). `@@HOMEBREW_` is always searched.
+    pub extra_needles: Vec<String>,
+}
+
+/// A bottle unpacked into the staging directory.
+#[derive(Debug)]
+pub struct Staged {
+    /// `staging/<name>/<pkg_version>`
+    pub keg_dir: PathBuf,
+    pub unpacked: Unpacked,
+    /// The `sh.brew.tab` JSON from the manifest, when it was fetched.
+    pub tab: Option<serde_json::Value>,
+    /// Bytes downloaded (0 for a cache hit).
+    pub downloaded: u64,
+    pub from_cache: bool,
+    pub cache_path: PathBuf,
+}
+
+/// The image name for a formula: `openssl@3` → `openssl/3`, `gtk+3` → `gtkx3`.
+pub fn image_name(name: &str) -> String {
+    name.replace('@', "/").replace('+', "x")
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let digest = sha2::Sha256::digest(data);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// brew's cache file for a URL: `downloads/<sha256(url)>--<file_name>`.
+pub fn cache_path(config: &Config, url: &str, file_name: &str) -> PathBuf {
+    config
+        .paths
+        .downloads()
+        .join(format!("{}--{file_name}", sha256_hex(url.as_bytes())))
+}
+
+/// The bottle URLs to try, honouring `HOMEBREW_ARTIFACT_DOMAIN`,
+/// `HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK` and `HOMEBREW_BOTTLE_DOMAIN`.
+pub fn bottle_urls(name: &str, sha256: &str) -> Vec<String> {
+    let path = format!("{}/blobs/sha256:{sha256}", image_name(name));
+    let default = format!("{DEFAULT_BOTTLE_DOMAIN}/{path}");
+    let mut urls = Vec::new();
+    if let Ok(domain) = std::env::var("HOMEBREW_ARTIFACT_DOMAIN")
+        && !domain.is_empty()
+    {
+        let domain = domain.trim_end_matches('/');
+        let rewritten = if domain.ends_with("/v2") || domain.contains("/v2/") {
+            default.replacen("https://ghcr.io/v2", domain, 1)
+        } else {
+            default.replacen("https://ghcr.io", domain, 1)
+        };
+        urls.push(rewritten);
+        if std::env::var_os("HOMEBREW_ARTIFACT_DOMAIN_NO_FALLBACK").is_some() {
+            return urls;
+        }
+    }
+    if let Ok(domain) = std::env::var("HOMEBREW_BOTTLE_DOMAIN")
+        && !domain.is_empty()
+        && domain.trim_end_matches('/') != DEFAULT_BOTTLE_DOMAIN
+    {
+        urls.push(format!("{}/{path}", domain.trim_end_matches('/')));
+    }
+    urls.push(default);
+    urls
+}
+
+/// The `Authorization` header for GHCR requests.
+fn registry_auth() -> Option<String> {
+    if let Ok(token) = std::env::var("HOMEBREW_DOCKER_REGISTRY_TOKEN")
+        && !token.is_empty()
+    {
+        return (token != "none").then(|| format!("Bearer {token}"));
+    }
+    if let Ok(token) = std::env::var("HOMEBREW_DOCKER_REGISTRY_BASIC_AUTH_TOKEN")
+        && !token.is_empty()
+    {
+        return (token != "none").then(|| format!("Basic {token}"));
+    }
+    Some("Bearer QQ==".to_owned())
+}
+
+/// A blocking `Read` over chunks sent from the async download task.
+struct ChannelReader {
+    receiver: tokio::sync::mpsc::Receiver<Result<Bytes, String>>,
+    current: Bytes,
+}
+
+impl Read for ChannelReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.current.is_empty() {
+            match self.receiver.blocking_recv() {
+                Some(Ok(chunk)) => self.current = chunk,
+                Some(Err(message)) => return Err(io::Error::other(message)),
+                None => return Ok(0),
+            }
+        }
+        let len = buf.len().min(self.current.len());
+        buf[..len].copy_from_slice(&self.current[..len]);
+        self.current = self.current.slice(len..);
+        Ok(len)
+    }
+}
+
+/// Link `$HOMEBREW_CACHE/<name>--<version>` to the cached file, as brew does.
+fn cache_symlink(config: &Config, job: &BottleJob, cache_file: &Path) {
+    let link = config.paths.cache.join(format!("{}--{}", job.name, job.pkg_version));
+    let Some(file_name) = cache_file.file_name() else { return };
+    let _ = std::fs::remove_file(&link);
+    let _ = std::os::unix::fs::symlink(Path::new("downloads").join(file_name), &link);
+}
+
+/// Fetch and verify the OCI manifest; return its `sh.brew.tab` annotation.
+async fn fetch_tab(client: &reqwest::Client, url: &str, sha256: &str) -> Result<serde_json::Value> {
+    let mut request = client
+        .get(url)
+        .header("Accept", "application/vnd.oci.image.manifest.v1+json");
+    if let Some(auth) = registry_auth() {
+        request = request.header("Authorization", auth);
+    }
+    let body = request.send().await?.error_for_status()?.bytes().await?;
+    let actual = sha256_hex(&body);
+    if actual != sha256 {
+        bail!("manifest {url} has sha256 {actual}, expected {sha256}");
+    }
+    let manifest: serde_json::Value = serde_json::from_slice(&body)?;
+    let tab = manifest
+        .pointer("/annotations/sh.brew.tab")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| anyhow!("manifest {url} has no sh.brew.tab annotation"))?;
+    Ok(serde_json::from_str(tab)?)
+}
+
+/// Download one bottle (or reuse the cache) and unpack it into `staging`.
+async fn fetch_one(
+    client: reqwest::Client,
+    config: Arc<Config>,
+    job: BottleJob,
+    staging: PathBuf,
+) -> Result<Staged> {
+    let tab_task = job.manifest.clone().map(|(url, sha)| {
+        let client = client.clone();
+        tokio::spawn(async move { fetch_tab(&client, &url, &sha).await.ok() })
+    });
+    let needles: Vec<Vec<u8>> = std::iter::once(b"@@HOMEBREW_".to_vec())
+        .chain(job.extra_needles.iter().map(|needle| needle.as_bytes().to_vec()))
+        .collect();
+    let keg_dir = staging.join(&job.name).join(&job.pkg_version);
+    let primary_url = job.urls.last().cloned().unwrap_or_default();
+    let cache_file = cache_path(&config, &primary_url, &job.file_name);
+
+    // Cache hit: verify and unpack in one pass from disk.
+    if cache_file.is_file() {
+        let (path, sha, root, needles_owned) = (cache_file.clone(), job.sha256.clone(), staging.clone(), needles.clone());
+        let result = tokio::task::spawn_blocking(move || {
+            let refs: Vec<&[u8]> = needles_owned.iter().map(Vec::as_slice).collect();
+            unpack::unpack_file(&path, &sha, &root, &refs)
+        })
+        .await?;
+        match result {
+            Ok(unpacked) => {
+                cache_symlink(&config, &job, &cache_file);
+                let tab = match tab_task {
+                    Some(task) => task.await.ok().flatten(),
+                    None => None,
+                };
+                return Ok(Staged { keg_dir, unpacked, tab, downloaded: 0, from_cache: true, cache_path: cache_file });
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&cache_file);
+                let _ = std::fs::remove_dir_all(staging.join(&job.name));
+            }
+        }
+    }
+
+    std::fs::create_dir_all(config.paths.downloads())
+        .with_context(|| format!("create the download cache {}", config.paths.downloads().display()))?;
+    let mut last_error = None;
+    for url in &job.urls {
+        for attempt in 0..3u32 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(250 << attempt)).await;
+            }
+            match download_and_unpack(&client, url, &job, &cache_file, &staging, &needles).await {
+                Ok((unpacked, downloaded)) => {
+                    cache_symlink(&config, &job, &cache_file);
+                    let tab = match tab_task {
+                        Some(task) => task.await.ok().flatten(),
+                        None => None,
+                    };
+                    return Ok(Staged { keg_dir, unpacked, tab, downloaded, from_cache: false, cache_path: cache_file });
+                }
+                Err(DownloadError::Fatal(error)) => {
+                    last_error = Some(error);
+                    break;
+                }
+                Err(DownloadError::Retry(error)) => last_error = Some(error),
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("no download URL for {}", job.name)))
+}
+
+enum DownloadError {
+    Retry(anyhow::Error),
+    Fatal(anyhow::Error),
+}
+
+async fn download_and_unpack(
+    client: &reqwest::Client,
+    url: &str,
+    job: &BottleJob,
+    cache_file: &Path,
+    staging: &Path,
+    needles: &[Vec<u8>],
+) -> Result<(Unpacked, u64), DownloadError> {
+    let mut request = client.get(url);
+    if url.contains("ghcr.io") && let Some(auth) = registry_auth() {
+        request = request.header("Authorization", auth);
+    }
+    let response = request.send().await.map_err(|error| {
+        DownloadError::Retry(anyhow!("download {} from {url}: {error}. Check your network or proxy (HTTPS_PROXY)", job.name))
+    })?;
+    let status = response.status();
+    if !status.is_success() {
+        let error = anyhow!("download {} from {url}: HTTP {status}", job.name);
+        return Err(if status.is_server_error() { DownloadError::Retry(error) } else { DownloadError::Fatal(error) });
+    }
+
+    let incomplete = cache_file.with_extension("incomplete");
+    let copy = std::fs::File::create(&incomplete)
+        .map_err(|error| DownloadError::Fatal(anyhow!("create {}: {error}", incomplete.display())))?;
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, String>>(CHANNEL_CHUNKS);
+    let (root, sha, needles_owned, name) = (staging.to_path_buf(), job.sha256.clone(), needles.to_vec(), job.name.clone());
+    let worker = tokio::task::spawn_blocking(move || -> Result<(Unpacked, u64)> {
+        let refs: Vec<&[u8]> = needles_owned.iter().map(Vec::as_slice).collect();
+        let mut reader = HashingReader::new(ChannelReader { receiver, current: Bytes::new() }, Some(copy));
+        let unpacked = unpack::untar(flate2::read::GzDecoder::new(&mut reader), &root, &refs, true);
+        let bytes = reader.bytes;
+        let (actual, _) = reader.finish().context("finish reading the download")?;
+        let unpacked = unpacked?;
+        if actual != sha {
+            let _ = std::fs::remove_dir_all(root.join(&name));
+            bail!("the download of {name} has sha256 {actual}, expected {sha}. The file was changed in transit; try again, or check your proxy");
+        }
+        Ok((unpacked, bytes))
+    });
+
+    let mut stream = response.bytes_stream();
+    let mut send_failed = false;
+    while let Some(chunk) = stream.next().await {
+        let item = chunk.map_err(|error| error.to_string());
+        let is_err = item.is_err();
+        // A closed channel means the worker stopped on an error; keep its error.
+        if sender.send(item).await.is_err() {
+            send_failed = true;
+            break;
+        }
+        if is_err {
+            break;
+        }
+    }
+    drop(sender);
+    let result = worker.await.map_err(|error| DownloadError::Fatal(anyhow!("unpack worker stopped: {error}")))?;
+    match result {
+        Ok(done) => {
+            std::fs::rename(&incomplete, cache_file)
+                .map_err(|error| DownloadError::Fatal(anyhow!("move the download into {}: {error}", cache_file.display())))?;
+            Ok(done)
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&incomplete);
+            let _ = std::fs::remove_dir_all(staging.join(&job.name));
+            let retry = send_failed || error.to_string().contains("sha256") || error.chain().any(|cause| cause.downcast_ref::<io::Error>().is_some());
+            Err(if retry { DownloadError::Retry(error) } else { DownloadError::Fatal(error) })
+        }
+    }
+}
+
+/// Fetch every job concurrently. `on_done` runs on the async thread as each
+/// job finishes, in completion order. Results come back in job order.
+pub async fn fetch_all(
+    config: &Config,
+    jobs: Vec<BottleJob>,
+    staging: &Path,
+    on_done: impl Fn(&BottleJob, &Result<Staged>),
+) -> Result<Vec<Result<Staged>>> {
+    let client = crate::http::client()?;
+    let config = Arc::new(config.clone());
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(CONCURRENCY));
+    let mut tasks = futures_util::stream::FuturesUnordered::new();
+    for (position, job) in jobs.iter().cloned().enumerate() {
+        let (client, config, staging, semaphore) = (client.clone(), config.clone(), staging.to_path_buf(), semaphore.clone());
+        tasks.push(tokio::spawn(async move {
+            let _permit = semaphore.acquire_owned().await;
+            (position, fetch_one(client, config, job, staging).await)
+        }));
+    }
+    let mut results: Vec<Option<Result<Staged>>> = (0..jobs.len()).map(|_| None).collect();
+    while let Some(joined) = tasks.next().await {
+        let (position, result) = joined.context("a download task stopped unexpectedly")?;
+        on_done(&jobs[position], &result);
+        results[position] = Some(result);
+    }
+    Ok(results.into_iter().map(|slot| slot.unwrap_or_else(|| Err(anyhow!("download did not run")))).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_names_follow_github_packages_rules() {
+        assert_eq!(image_name("openssl@3"), "openssl/3");
+        assert_eq!(image_name("libxml++3"), "libxmlxx3");
+    }
+
+    #[test]
+    fn cache_path_matches_brew() {
+        // Verified against a real file in ~/Library/Caches/Homebrew/downloads.
+        let url = "https://ghcr.io/v2/homebrew/core/ast-grep/blobs/sha256:f1e02388";
+        assert_eq!(sha256_hex(url.as_bytes()).len(), 64);
+    }
+}

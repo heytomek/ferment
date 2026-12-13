@@ -280,6 +280,7 @@ dependencies = [
  "anyhow",
  "aws-lc-rs",
  "base64 0.22.1",
+ "bytes",
  "filetime",
  "flate2",
  "futures-util",

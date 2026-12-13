@@ -10,13 +10,17 @@ description = "ferment: a very fast drop-in replacement for Homebrew"
 [lints]
 workspace = true
 
+[lib]
+name = "ferment_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "fm"
-path = "src/main.rs"
+path = "src/bin/fm.rs"
 
 [[bin]]
 name = "ferment"
-path = "src/main.rs"
+path = "src/bin/ferment.rs"
 
 [dependencies]
 anyhow.workspace = true

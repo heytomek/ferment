@@ -1,14 +1,13 @@
-//! `fm` / `ferment`: a fast, Homebrew-compatible package manager.
-
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+//! `fm` / `ferment`: a fast, Homebrew-compatible package manager. Both
+//! binaries call [`run`].
 
 mod args;
 mod cmd;
 
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
+/// Parse the process arguments, run the command and return its exit code.
+pub fn run() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut args = args::Args::parse(argv);
     let mut ctx = cmd::Ctx::new(&args);
