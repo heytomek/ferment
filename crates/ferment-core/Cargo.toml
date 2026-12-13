@@ -34,6 +34,7 @@ tar.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 xattr.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

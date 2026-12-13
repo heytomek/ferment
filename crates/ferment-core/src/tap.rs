@@ -373,12 +373,13 @@ fn fetch_source(
 fn unpack_source(archive: &Path, dir: &Path) -> Result<PathBuf> {
     let name = archive.to_string_lossy();
     let status = if name.ends_with(".zip") {
-        Command::new("unzip")
-            .arg("-qq")
-            .arg(archive)
-            .arg("-d")
-            .arg(dir)
-            .status()
+        // Native, so Linux needs no `unzip` (brew installs one as a dependency).
+        let file =
+            std::fs::File::open(archive).with_context(|| format!("open {}", archive.display()))?;
+        zip::ZipArchive::new(file)
+            .and_then(|mut zip| zip.extract(dir))
+            .with_context(|| format!("extract the zip archive {}", archive.display()))?;
+        Ok(std::process::ExitStatus::default())
     } else if [".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar"]
         .iter()
         .any(|ext| name.ends_with(ext))
@@ -532,6 +533,27 @@ pub fn install_formula(
         &formula.file,
         keg.path.join(".brew").join(format!("{}.rb", formula.name)),
     )?;
+    // Same entry shape as core receipts, so brew's dependents checks read them.
+    let index = crate::store::open_index(config).ok();
+    let runtime_dependencies: Vec<Value> = runtime_dependency_names(&formula.record)
+        .into_iter()
+        .map(|dep| {
+            let found = index
+                .as_ref()
+                .and_then(|index| index.formula_id(&dep).map(|id| (index, id)));
+            let Some((index, id)) = found else {
+                return json!({"full_name": dep, "declared_directly": true});
+            };
+            json!({
+                "full_name": dep,
+                "version": index.formula_version(id),
+                "revision": index.formula_revision(id),
+                "bottle_rebuild": index.formula_rebuild(id),
+                "pkg_version": index.formula_pkg_version(id),
+                "declared_directly": true,
+            })
+        })
+        .collect();
     let receipt = json!({
         "homebrew_version": format!("ferment {}", env!("CARGO_PKG_VERSION")),
         "used_options": [],
@@ -546,10 +568,7 @@ pub fn install_formula(
         "source_modified_time": 0,
         "compiler": "clang",
         "aliases": [],
-        "runtime_dependencies": runtime_dependency_names(&formula.record)
-            .into_iter()
-            .map(|dep| json!({"full_name": dep, "declared_directly": true}))
-            .collect::<Vec<_>>(),
+        "runtime_dependencies": runtime_dependencies,
         "source": {
             "spec": "stable",
             "versions": {"stable": version, "head": null, "version_scheme": 0, "compatibility_version": null},
