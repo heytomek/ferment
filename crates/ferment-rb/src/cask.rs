@@ -106,15 +106,29 @@ impl CaskDef {
 /// Evaluate a cask file for `host`.
 pub fn load_cask(source: &str, token: &str, host: &Host) -> Result<CaskDef, Error> {
     let program = parse(source)?;
-    let state = CaskState { token: token.to_string(), ..CaskState::default() };
+    let state = CaskState {
+        token: token.to_string(),
+        ..CaskState::default()
+    };
     let mut it = Interp::new(host, token, Dsl::Cask(Box::new(state)), None);
     let scope = Scope::root();
-    it.eval_body(&program, &scope).map_err(|f| f.into_error(0))?;
-    let Dsl::Cask(st) = &mut it.dsl else { unreachable!("cask DSL") };
+    it.eval_body(&program, &scope)
+        .map_err(|f| f.into_error(0))?;
+    let Dsl::Cask(st) = &mut it.dsl else {
+        unreachable!("cask DSL")
+    };
     if !st.found {
-        return Err(Error::new(ErrorKind::Invalid, 0, format!("the file has no `cask \"{token}\" do ... end` block")));
+        return Err(Error::new(
+            ErrorKind::Invalid,
+            0,
+            format!("the file has no `cask \"{token}\" do ... end` block"),
+        ));
     }
-    Ok(CaskDef { token: token.to_string(), record: build_record(st), flight_blocks: st.flight_blocks.clone() })
+    Ok(CaskDef {
+        token: token.to_string(),
+        record: build_record(st),
+        flight_blocks: st.flight_blocks.clone(),
+    })
 }
 
 fn build_record(st: &mut CaskState) -> Json {
@@ -135,15 +149,33 @@ fn build_record(st: &mut CaskState) -> Json {
     put("homepage", json!(st.homepage));
     put("auto_updates", json!(st.auto_updates));
     put("depends_on_args", Json::Object(st.depends_on.clone()));
-    put("conflicts_with_args", Json::Object(st.conflicts_with.clone()));
+    put(
+        "conflicts_with_args",
+        Json::Object(st.conflicts_with.clone()),
+    );
     put("container_args", st.container.clone().unwrap_or(Json::Null));
     put("deprecate_args", st.deprecate.clone().unwrap_or(Json::Null));
     put("disable_args", st.disable.clone().unwrap_or(Json::Null));
-    put("raw_caveats", json!(if st.caveats.is_empty() { None } else { Some(st.caveats.join("\n")) }));
+    put(
+        "raw_caveats",
+        json!(if st.caveats.is_empty() {
+            None
+        } else {
+            Some(st.caveats.join("\n"))
+        }),
+    );
     put("caveats_rosetta", json!(st.caveats_rosetta));
     st.artifacts.sort_by_key(|(rank, _)| *rank);
-    rec.insert("raw_artifacts".into(), Json::Array(st.artifacts.iter().map(|(_, e)| e.clone()).collect()));
-    if st.incompatible || st.url.is_none() {
+    rec.insert(
+        "raw_artifacts".into(),
+        Json::Array(st.artifacts.iter().map(|(_, e)| e.clone()).collect()),
+    );
+    // Like `Cask#platform_supported?`: no version, url or sha256 for this host.
+    if st.incompatible
+        || st.url.is_none()
+        || st.sha256.as_ref().is_none_or(Json::is_null)
+        || st.version.is_none()
+    {
         rec.insert("incompatible".into(), json!(true));
     }
     Json::Object(rec)
@@ -175,7 +207,12 @@ impl<'a> Interp<'a> {
         }
     }
 
-    pub(crate) fn cask_fn(&mut self, name: &str, args: &mut Args<'a>, line: usize) -> Option<R<'a>> {
+    pub(crate) fn cask_fn(
+        &mut self,
+        name: &str,
+        args: &mut Args<'a>,
+        line: usize,
+    ) -> Option<R<'a>> {
         let r: Result<Option<Value<'a>>, Flow<'a>> = (|| {
             let arg0 = args.pos.first().cloned();
             let text0 = |me: &Self| -> Result<String, Flow<'a>> {
@@ -189,18 +226,35 @@ impl<'a> Interp<'a> {
                     let t = text0(self)?;
                     let st = self.cstate();
                     if st.found {
-                        return Err(invalid(line, "a cask file may contain only one `cask` block"));
+                        return Err(invalid(
+                            line,
+                            "a cask file may contain only one `cask` block",
+                        ));
                     }
                     if t != st.token {
-                        return Err(invalid(line, format!("the file defines the cask `{t}`, but it was loaded as `{}`. Rename the file to `{t}.rb`", st.token)));
+                        return Err(invalid(
+                            line,
+                            format!(
+                                "the file defines the cask `{t}`, but it was loaded as `{}`. Rename the file to `{t}.rb`",
+                                st.token
+                            ),
+                        ));
                     }
                     st.found = true;
-                    let Some(blk) = args.block.take() else { return Err(invalid(line, "`cask` needs a `do ... end` block")) };
+                    let Some(blk) = args.block.take() else {
+                        return Err(invalid(line, "`cask` needs a `do ... end` block"));
+                    };
                     self.yield_block(&blk, Vec::new(), line)?;
                 }
                 "version" => match &arg0 {
-                    None => return Ok(Some(Value::Version(Rc::from(self.cstate().version.clone().unwrap_or_default().as_str())))),
-                    Some(Value::Sym(s)) if &**s == "latest" => self.cstate().version = Some("latest".into()),
+                    None => {
+                        return Ok(Some(Value::Version(Rc::from(
+                            self.cstate().version.clone().unwrap_or_default().as_str(),
+                        ))));
+                    }
+                    Some(Value::Sym(s)) if &**s == "latest" => {
+                        self.cstate().version = Some("latest".into())
+                    }
                     Some(v) => {
                         let t = self.text(v, line, "`version`")?;
                         self.cstate().version = Some(t);
@@ -210,7 +264,13 @@ impl<'a> Interp<'a> {
                     let value = match &arg0 {
                         Some(Value::Sym(s)) if &**s == "no_check" => json!(":no_check"),
                         Some(v) => json!(self.text(v, line, "`sha256`")?),
-                        None if args.kw.is_none() => return Ok(Some(self.cstate().sha256.as_ref().map_or(Value::Nil, |s| Value::str(s.as_str().unwrap_or_default())))),
+                        None if args.kw.is_none() => {
+                            return Ok(Some(
+                                self.cstate().sha256.as_ref().map_or(Value::Nil, |s| {
+                                    Value::str(s.as_str().unwrap_or_default())
+                                }),
+                            ));
+                        }
                         None => {
                             let keys: &[&str] = match (self.is_mac(), self.is_arm()) {
                                 (true, true) => &["arm"],
@@ -240,7 +300,9 @@ impl<'a> Interp<'a> {
                 "name" => {
                     if arg0.is_none() {
                         let names = self.cstate().names.clone();
-                        return Ok(Some(Value::array(names.into_iter().map(Value::str).collect())));
+                        return Ok(Some(Value::array(
+                            names.into_iter().map(Value::str).collect(),
+                        )));
                     }
                     for v in &args.pos {
                         let n = self.text(v, line, "`name`")?;
@@ -250,17 +312,27 @@ impl<'a> Interp<'a> {
                 "desc" | "homepage" => {
                     let t = text0(self)?;
                     let st = self.cstate();
-                    if name == "desc" { st.desc = Some(t) } else { st.homepage = Some(t) }
+                    if name == "desc" {
+                        st.desc = Some(t)
+                    } else {
+                        st.homepage = Some(t)
+                    }
                 }
-                "auto_updates" => self.cstate().auto_updates = Some(arg0.is_some_and(|v| v.truthy())),
+                "auto_updates" => {
+                    self.cstate().auto_updates = Some(arg0.is_some_and(|v| v.truthy()))
+                }
                 "depends_on" => self.cask_depends_on(args, line)?,
                 "conflicts_with" => {
                     for (k, v) in args.kw_pairs() {
                         let list = match &v {
-                            Value::Array(a) => Json::Array(a.borrow().iter().map(Value::to_json).collect()),
+                            Value::Array(a) => {
+                                Json::Array(a.borrow().iter().map(Value::to_json).collect())
+                            }
                             other => json!([other.to_json()]),
                         };
-                        self.cstate().conflicts_with.insert(format!(":{}", k.to_s()), list);
+                        self.cstate()
+                            .conflicts_with
+                            .insert(format!(":{}", k.to_s()), list);
                     }
                 }
                 "container" => {
@@ -270,16 +342,36 @@ impl<'a> Interp<'a> {
                 "arch" | "os" => {
                     if args.kw.is_none() {
                         let st = self.cstate();
-                        let v = if name == "arch" { st.arch.clone() } else { st.os.clone() };
+                        let v = if name == "arch" {
+                            st.arch.clone()
+                        } else {
+                            st.os.clone()
+                        };
                         return Ok(Some(v.map_or(Value::Nil, Value::str)));
                     }
                     let key = match name {
-                        "arch" => if self.is_arm() { "arm" } else { "intel" },
-                        _ => if self.is_mac() { "macos" } else { "linux" },
+                        "arch" => {
+                            if self.is_arm() {
+                                "arm"
+                            } else {
+                                "intel"
+                            }
+                        }
+                        _ => {
+                            if self.is_mac() {
+                                "macos"
+                            } else {
+                                "linux"
+                            }
+                        }
                     };
                     let v = args.kw(key).map(|v| v.to_s());
                     let st = self.cstate();
-                    if name == "arch" { st.arch = v } else { st.os = v }
+                    if name == "arch" {
+                        st.arch = v
+                    } else {
+                        st.os = v
+                    }
                 }
                 "appdir" => return Ok(Some(Value::path("$APPDIR"))),
                 "token" => return Ok(Some(Value::str(self.cstate().token.clone()))),
@@ -295,7 +387,11 @@ impl<'a> Interp<'a> {
                 "deprecate!" | "disable!" => {
                     let v = args.kw.as_ref().map_or_else(|| json!({}), Value::to_json);
                     let st = self.cstate();
-                    if name == "deprecate!" { st.deprecate = Some(v) } else { st.disable = Some(v) }
+                    if name == "deprecate!" {
+                        st.deprecate = Some(v)
+                    } else {
+                        st.disable = Some(v)
+                    }
                 }
                 "caveats" => {
                     if let Some(blk) = args.block.take() {
@@ -315,23 +411,41 @@ impl<'a> Interp<'a> {
                 }
                 "livecheck" | "no_autobump!" | "appcast" | "auto_updates?" => {}
                 "language" => {
-                    return Err(unsupported(line, "`language` blocks in casks", "casks without per-language downloads"));
+                    return Err(unsupported(
+                        line,
+                        "`language` blocks in casks",
+                        "casks without per-language downloads",
+                    ));
                 }
                 "preflight" | "postflight" | "uninstall_preflight" | "uninstall_postflight" => {
-                    let rank = ARTIFACT_RANKS.iter().find(|(k, _)| *k == name).map_or(7, |(_, r)| *r);
+                    let rank = ARTIFACT_RANKS
+                        .iter()
+                        .find(|(k, _)| *k == name)
+                        .map_or(7, |(_, r)| *r);
                     let st = self.cstate();
                     st.flight_blocks.push(name.to_string());
-                    st.artifacts.push((rank, json!([format!(":{name}"), ":empty_block"])));
+                    st.artifacts
+                        .push((rank, json!([format!(":{name}"), ":empty_block"])));
                 }
-                "preflight_steps" | "postflight_steps" | "uninstall_preflight_steps" | "uninstall_postflight_steps" => {
+                "preflight_steps"
+                | "postflight_steps"
+                | "uninstall_preflight_steps"
+                | "uninstall_postflight_steps" => {
                     return Err(unsupported(line, &format!("`{name}` in a tap cask"), ""));
                 }
                 _ => {
-                    let Some(rank) = ARTIFACT_RANKS.iter().find(|(k, _)| *k == name).map(|(_, r)| *r) else {
+                    let Some(rank) = ARTIFACT_RANKS
+                        .iter()
+                        .find(|(k, _)| *k == name)
+                        .map(|(_, r)| *r)
+                    else {
                         return Ok(None);
                     };
                     let mut entry = vec![json!(format!(":{name}"))];
-                    if let Some(a) = compact_blank(Json::Array(args.pos.iter().map(Value::to_json).collect()), true) {
+                    if let Some(a) = compact_blank(
+                        Json::Array(args.pos.iter().map(Value::to_json).collect()),
+                        true,
+                    ) {
                         entry.push(a);
                     }
                     let mut kw = args.kw.as_ref().map_or_else(|| json!({}), Value::to_json);
@@ -339,7 +453,10 @@ impl<'a> Interp<'a> {
                         && let Json::Object(m) = &mut kw
                         && !m.contains_key(":shells")
                     {
-                        let format = m.get(":shell_parameter_format").and_then(Json::as_str).unwrap_or("");
+                        let format = m
+                            .get(":shell_parameter_format")
+                            .and_then(Json::as_str)
+                            .unwrap_or("");
                         let mut shells = vec![":bash", ":zsh", ":fish"];
                         if matches!(format, ":cobra" | ":typer") {
                             shells.push(":pwsh");
@@ -364,15 +481,27 @@ impl<'a> Interp<'a> {
                     if !self.is_mac() {
                         self.cstate().incompatible = true;
                     }
-                    self.cstate().depends_on.insert(":macos".into(), json!(":any"));
+                    self.cstate()
+                        .depends_on
+                        .insert(":macos".into(), json!(":any"));
                 }
                 Value::Sym(s) if &**s == "linux" => {
                     if self.is_mac() {
                         self.cstate().incompatible = true;
                     }
-                    self.cstate().depends_on.insert(":linux".into(), json!(":any"));
+                    self.cstate()
+                        .depends_on
+                        .insert(":linux".into(), json!(":any"));
                 }
-                other => return Err(invalid(line, format!("`depends_on {}` is not valid in a cask; use `:macos`, `:linux` or keyword arguments", other.inspect()))),
+                other => {
+                    return Err(invalid(
+                        line,
+                        format!(
+                            "`depends_on {}` is not valid in a cask; use `:macos`, `:linux` or keyword arguments",
+                            other.inspect()
+                        ),
+                    ));
+                }
             }
         }
         for (k, v) in args.kw_pairs() {
@@ -381,9 +510,15 @@ impl<'a> Interp<'a> {
                 "macos" | "maximum_macos" => {
                     let req = macos_requirement(&v);
                     if self.is_mac() {
-                        let want = req.as_str().and_then(|s| macos_release(s.trim_start_matches(':')));
+                        let want = req
+                            .as_str()
+                            .and_then(|s| macos_release(s.trim_start_matches(':')));
                         if let (Some(want), Some(current)) = (want, self.host.macos_version) {
-                            let ok = if key == "macos" { compare_macos(current, want).is_ge() } else { compare_macos(current, want).is_le() };
+                            let ok = if key == "macos" {
+                                compare_macos(current, want).is_ge()
+                            } else {
+                                compare_macos(current, want).is_le()
+                            };
                             if !ok {
                                 self.cstate().incompatible = true;
                             }
@@ -399,7 +534,10 @@ impl<'a> Interp<'a> {
                         other => vec![other.to_json()],
                     };
                     let st = self.cstate();
-                    let entry = st.depends_on.entry(format!(":{key}")).or_insert_with(|| json!([]));
+                    let entry = st
+                        .depends_on
+                        .entry(format!(":{key}"))
+                        .or_insert_with(|| json!([]));
                     if let Json::Array(list) = entry {
                         list.extend(items);
                     }
@@ -419,7 +557,9 @@ impl<'a> Interp<'a> {
                     self.cstate().depends_on.insert(":arch".into(), json!(sym));
                 }
                 _ => {
-                    self.cstate().depends_on.insert(format!(":{key}"), v.to_json());
+                    self.cstate()
+                        .depends_on
+                        .insert(format!(":{key}"), v.to_json());
                 }
             }
         }

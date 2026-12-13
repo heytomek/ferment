@@ -8,19 +8,39 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ferment_rb::{Arch, Host, InstallContext, Os};
 
 pub fn mac_arm() -> Host {
-    Host { os: Os::Macos, arch: Arch::Arm64, macos_version: Some((15, 0)), avx2: false, rosetta: false }
+    Host {
+        os: Os::Macos,
+        arch: Arch::Arm64,
+        macos_version: Some((15, 0)),
+        avx2: false,
+        rosetta: false,
+    }
 }
 
 pub fn mac_intel() -> Host {
-    Host { os: Os::Macos, arch: Arch::X86_64, macos_version: Some((14, 0)), avx2: true, rosetta: false }
+    Host {
+        os: Os::Macos,
+        arch: Arch::X86_64,
+        macos_version: Some((14, 0)),
+        avx2: true,
+        rosetta: false,
+    }
 }
 
 pub fn linux_x86() -> Host {
-    Host { os: Os::Linux, arch: Arch::X86_64, macos_version: None, avx2: true, rosetta: false }
+    Host {
+        os: Os::Linux,
+        arch: Arch::X86_64,
+        macos_version: None,
+        avx2: true,
+        rosetta: false,
+    }
 }
 
 pub fn fixture(path: &str) -> String {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(path);
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(path);
     fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
 }
 
@@ -31,7 +51,8 @@ impl TempDir {
     pub fn new(label: &str) -> Self {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("ferment-rb-{label}-{}-{n}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ferment-rb-{label}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         TempDir(dir)
@@ -71,7 +92,11 @@ pub fn write_script(path: &Path) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
     }
-    fs::write(path, "#!/bin/sh\n# Exec=cww-app\necho \"# completion: $*\"\n").unwrap();
+    fs::write(
+        path,
+        "#!/bin/sh\n# Exec=cww-app\necho \"# completion: $*\"\n",
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

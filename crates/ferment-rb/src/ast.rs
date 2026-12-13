@@ -24,12 +24,18 @@ pub(crate) enum Kind {
     Regex(Vec<Node>),
     Array(Vec<Node>),
     /// `{ k => v }`; `braces` is false for trailing keyword arguments.
-    Hash { pairs: Vec<(Node, Node)>, braces: bool },
+    Hash {
+        pairs: Vec<(Node, Node)>,
+        braces: bool,
+    },
     /// Local variable read.
     Var(String),
     IVar(String),
     /// `Name`, `Scope::Name` or `::Name`.
-    Const { scope: Option<Box<Node>>, name: String },
+    Const {
+        scope: Option<Box<Node>>,
+        name: String,
+    },
     Call {
         recv: Option<Box<Node>>,
         name: String,
@@ -43,21 +49,62 @@ pub(crate) enum Kind {
     DoubleSplat(Box<Node>),
     /// `&blk` in arguments.
     BlockPass(Box<Node>),
-    Assign { name: String, value: Box<Node> },
-    IVarAssign { name: String, value: Box<Node> },
-    ConstAssign { name: String, value: Box<Node> },
-    IndexAssign { recv: Box<Node>, args: Vec<Node>, value: Box<Node> },
-    AttrAssign { recv: Box<Node>, name: String, value: Box<Node> },
+    Assign {
+        name: String,
+        value: Box<Node>,
+    },
+    IVarAssign {
+        name: String,
+        value: Box<Node>,
+    },
+    ConstAssign {
+        name: String,
+        value: Box<Node>,
+    },
+    IndexAssign {
+        recv: Box<Node>,
+        args: Vec<Node>,
+        value: Box<Node>,
+    },
+    AttrAssign {
+        recv: Box<Node>,
+        name: String,
+        value: Box<Node>,
+    },
     /// `target op= value`, including `||=` and `&&=`.
-    OpAssign { target: Box<Node>, op: String, value: Box<Node> },
+    OpAssign {
+        target: Box<Node>,
+        op: String,
+        value: Box<Node>,
+    },
     And(Box<Node>, Box<Node>),
     Or(Box<Node>, Box<Node>),
     Not(Box<Node>),
-    If { cond: Box<Node>, then: Vec<Node>, els: Vec<Node> },
-    Case { subject: Option<Box<Node>>, whens: Vec<(Vec<Node>, Vec<Node>)>, els: Vec<Node> },
-    While { cond: Box<Node>, body: Vec<Node>, until: bool },
-    Def { name: String, params: Vec<Param>, body: Vec<Node> },
-    Class { name: String, superclass: Option<Box<Node>>, body: Vec<Node> },
+    If {
+        cond: Box<Node>,
+        then: Vec<Node>,
+        els: Vec<Node>,
+    },
+    Case {
+        subject: Option<Box<Node>>,
+        whens: Vec<(Vec<Node>, Vec<Node>)>,
+        els: Vec<Node>,
+    },
+    While {
+        cond: Box<Node>,
+        body: Vec<Node>,
+        until: bool,
+    },
+    Def {
+        name: String,
+        params: Vec<Param>,
+        body: Vec<Node>,
+    },
+    Class {
+        name: String,
+        superclass: Option<Box<Node>>,
+        body: Vec<Node>,
+    },
     Return(Option<Box<Node>>),
     Next(Option<Box<Node>>),
     Break(Option<Box<Node>>),

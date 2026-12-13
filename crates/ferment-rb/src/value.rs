@@ -56,7 +56,10 @@ impl<'a> Scope<'a> {
     }
 
     pub(crate) fn child(parent: &Shared<Scope<'a>>) -> Shared<Scope<'a>> {
-        Rc::new(RefCell::new(Scope { vars: Vec::new(), parent: Some(parent.clone()) }))
+        Rc::new(RefCell::new(Scope {
+            vars: Vec::new(),
+            parent: Some(parent.clone()),
+        }))
     }
 
     pub(crate) fn get(scope: &Shared<Scope<'a>>, name: &str) -> Option<Value<'a>> {
@@ -147,9 +150,11 @@ impl<'a> Value<'a> {
             Value::Bool(b) => b.to_string(),
             Value::Int(n) => n.to_string(),
             Value::Float(f) => float_to_s(*f),
-            Value::Str(s) | Value::Sym(s) | Value::Version(s) | Value::Regex(s) | Value::FormulaRef(s) => {
-                s.to_string()
-            }
+            Value::Str(s)
+            | Value::Sym(s)
+            | Value::Version(s)
+            | Value::Regex(s)
+            | Value::FormulaRef(s) => s.to_string(),
             Value::Path(p) => p.to_string_lossy().into_owned(),
             Value::Inreplace(s) => s.borrow().clone(),
             Value::Module(m) => m.to_string(),
@@ -181,7 +186,11 @@ impl<'a> Value<'a> {
                         _ => format!("{} => {}", k.inspect(), v.inspect()),
                     })
                     .collect();
-                if parts.is_empty() { "{}".into() } else { format!("{{{}}}", parts.join(", ")) }
+                if parts.is_empty() {
+                    "{}".into()
+                } else {
+                    format!("{{{}}}", parts.join(", "))
+                }
             }
             other => other.to_s(),
         }
@@ -198,13 +207,21 @@ impl<'a> Value<'a> {
     }
 
     pub(crate) fn hash_get(&self, key: &Value<'a>) -> Option<Value<'a>> {
-        let Value::Hash(pairs) = self else { return None };
-        pairs.borrow().iter().find(|(k, _)| k.eq_value(key)).map(|(_, v)| v.clone())
+        let Value::Hash(pairs) = self else {
+            return None;
+        };
+        pairs
+            .borrow()
+            .iter()
+            .find(|(k, _)| k.eq_value(key))
+            .map(|(_, v)| v.clone())
     }
 
     /// `kw[:name]` for a keyword-argument hash.
     pub(crate) fn kw(&self, name: &str) -> Option<Value<'a>> {
-        let Value::Hash(pairs) = self else { return None };
+        let Value::Hash(pairs) = self else {
+            return None;
+        };
         pairs
             .borrow()
             .iter()
@@ -218,7 +235,9 @@ impl<'a> Value<'a> {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Int(a), Value::Int(b)) => a == b,
             (Value::Float(a), Value::Float(b)) => a == b,
-            (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => (*a as f64) == *b,
+            (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => {
+                (*a as f64) == *b
+            }
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Sym(a), Value::Sym(b)) => a == b,
             (Value::Path(a), Value::Path(b)) => a == b,
@@ -226,7 +245,9 @@ impl<'a> Value<'a> {
             (Value::Version(a), Value::Str(b)) | (Value::Str(b), Value::Version(a)) => {
                 compare_versions(a, b) == Ordering::Equal
             }
-            (Value::Inreplace(a), Value::Str(b)) | (Value::Str(b), Value::Inreplace(a)) => *a.borrow() == **b,
+            (Value::Inreplace(a), Value::Str(b)) | (Value::Str(b), Value::Inreplace(a)) => {
+                *a.borrow() == **b
+            }
             (Value::Regex(a), Value::Regex(b)) => a == b,
             (Value::Module(a), Value::Module(b)) => a == b,
             (Value::FormulaRef(a), Value::FormulaRef(b)) => a == b,
@@ -237,7 +258,8 @@ impl<'a> Value<'a> {
             (Value::Hash(a), Value::Hash(b)) => {
                 let (a, b) = (a.borrow(), b.borrow());
                 a.len() == b.len()
-                    && a.iter().all(|(k, v)| b.iter().any(|(k2, v2)| k.eq_value(k2) && v.eq_value(v2)))
+                    && a.iter()
+                        .all(|(k, v)| b.iter().any(|(k2, v2)| k.eq_value(k2) && v.eq_value(v2)))
             }
             (Value::SelfObj, Value::SelfObj) => true,
             _ => false,
@@ -271,11 +293,19 @@ impl<'a> Value<'a> {
 }
 
 pub(crate) fn escape_api_string(s: &str) -> String {
-    if s.starts_with(':') || s.starts_with('\\') { format!("\\{s}") } else { s.to_string() }
+    if s.starts_with(':') || s.starts_with('\\') {
+        format!("\\{s}")
+    } else {
+        s.to_string()
+    }
 }
 
 pub(crate) fn float_to_s(f: f64) -> String {
-    if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e16 { format!("{f:.1}") } else { f.to_string() }
+    if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e16 {
+        format!("{f:.1}")
+    } else {
+        f.to_string()
+    }
 }
 
 /// Remove blank values the way `deep_compact_blank` does (nil, false, "",
@@ -287,13 +317,26 @@ pub(crate) fn compact_blank(v: Json, keep_falsey: bool) -> Option<Json> {
         Json::Number(n) if !keep_falsey && n.as_f64() == Some(0.0) => None,
         Json::String(s) if s.is_empty() => None,
         Json::Array(items) => {
-            let items: Vec<Json> = items.into_iter().filter_map(|i| compact_blank(i, keep_falsey)).collect();
-            if items.is_empty() { None } else { Some(Json::Array(items)) }
+            let items: Vec<Json> = items
+                .into_iter()
+                .filter_map(|i| compact_blank(i, keep_falsey))
+                .collect();
+            if items.is_empty() {
+                None
+            } else {
+                Some(Json::Array(items))
+            }
         }
         Json::Object(map) => {
-            let map: Map<String, Json> =
-                map.into_iter().filter_map(|(k, v)| compact_blank(v, keep_falsey).map(|v| (k, v))).collect();
-            if map.is_empty() { None } else { Some(Json::Object(map)) }
+            let map: Map<String, Json> = map
+                .into_iter()
+                .filter_map(|(k, v)| compact_blank(v, keep_falsey).map(|v| (k, v)))
+                .collect();
+            if map.is_empty() {
+                None
+            } else {
+                Some(Json::Object(map))
+            }
         }
         other => Some(other),
     }
@@ -316,13 +359,20 @@ pub(crate) const MACOS_RELEASES: &[(&str, u32, u32)] = &[
 ];
 
 pub(crate) fn macos_release(name: &str) -> Option<(u32, u32)> {
-    MACOS_RELEASES.iter().find(|(n, _, _)| *n == name).map(|(_, a, b)| (*a, *b))
+    MACOS_RELEASES
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, a, b)| (*a, *b))
 }
 
 /// Compare macOS versions the way `MacOSVersion` does: by major version for
 /// 11 and later, by major and minor for 10.x.
 pub(crate) fn compare_macos(a: (u32, u32), b: (u32, u32)) -> Ordering {
-    if a.0 >= 11 && b.0 >= 11 { a.0.cmp(&b.0) } else { a.cmp(&b) }
+    if a.0 >= 11 && b.0 >= 11 {
+        a.0.cmp(&b.0)
+    } else {
+        a.cmp(&b)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -422,17 +472,23 @@ pub(crate) fn version_from_url(url: &str) -> Option<String> {
         (v.contains('.') && v.starts_with(|c: char| c.is_ascii_digit())).then(|| v.to_string())
     };
     if let Some(i) = url.find("/releases/download/") {
-        let tag = url[i + "/releases/download/".len()..].split('/').next().unwrap_or("");
+        let tag = url[i + "/releases/download/".len()..]
+            .split('/')
+            .next()
+            .unwrap_or("");
         if let Some(v) = numeric(tag) {
             return Some(v);
         }
     }
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let file = path.rsplit('/').next().unwrap_or(path);
-    let stem = [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".zip", ".dmg", ".pkg", ".gz", ".xz", ".bz2", ".tar"]
-        .iter()
-        .find_map(|ext| file.strip_suffix(ext))
-        .unwrap_or(file);
+    let stem = [
+        ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".zip", ".dmg", ".pkg", ".gz", ".xz",
+        ".bz2", ".tar",
+    ]
+    .iter()
+    .find_map(|ext| file.strip_suffix(ext))
+    .unwrap_or(file);
     for part in stem.split(['-', '_']).skip(1) {
         if let Some(v) = numeric(part) {
             return Some(v);
@@ -459,9 +515,15 @@ mod tests {
     fn url_versions() {
         let u = "https://github.com/crmne/tonepush/releases/download/v0.13.0/tonepush-v0.13.0-macos-universal.tar.gz";
         assert_eq!(version_from_url(u).as_deref(), Some("0.13.0"));
-        assert_eq!(version_from_url("https://x.org/wget-1.25.0.tar.gz").as_deref(), Some("1.25.0"));
         assert_eq!(
-            version_from_url("https://releases.hashicorp.com/vault/2.2.2/vault_2.2.2_darwin_arm64.zip").as_deref(),
+            version_from_url("https://x.org/wget-1.25.0.tar.gz").as_deref(),
+            Some("1.25.0")
+        );
+        assert_eq!(
+            version_from_url(
+                "https://releases.hashicorp.com/vault/2.2.2/vault_2.2.2_darwin_arm64.zip"
+            )
+            .as_deref(),
             Some("2.2.2")
         );
     }

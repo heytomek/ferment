@@ -15,18 +15,37 @@ use crate::{Error, Host};
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrewfileEntry {
     /// `tap "user/repo"`, optionally with a clone URL and options such as `trusted:`.
-    Tap { name: String, url: Option<String>, options: Json },
+    Tap {
+        name: String,
+        url: Option<String>,
+        options: Json,
+    },
     /// `brew "name", ...`. Names are lowercased and `user/homebrew-repo/x`
     /// becomes `user/repo/x`, as in `brew bundle`.
-    Brew { name: String, options: Json },
+    Brew {
+        name: String,
+        options: Json,
+    },
     /// `cask "token", ...`. `token` is the short token; `options.full_name` is
     /// the name as written and `options.args` includes earlier `cask_args`.
-    Cask { token: String, options: Json },
-    Mas { name: String, id: u64 },
-    Vscode { id: String },
+    Cask {
+        token: String,
+        options: Json,
+    },
+    Mas {
+        name: String,
+        id: u64,
+    },
+    Vscode {
+        id: String,
+    },
     /// `go`, `cargo`, `uv`, `npm`, `krew`, `flatpak`, `winget` and other
     /// `brew bundle` extensions.
-    Other { kind: String, name: String, options: Json },
+    Other {
+        kind: String,
+        name: String,
+        options: Json,
+    },
 }
 
 #[derive(Default)]
@@ -35,15 +54,34 @@ pub(crate) struct BrewfileState {
     cask_args: Map<String, Json>,
 }
 
-const OTHER_KINDS: &[&str] = &["go", "cargo", "uv", "npm", "krew", "flatpak", "winget", "whalebrew", "pip", "gem"];
+const OTHER_KINDS: &[&str] = &[
+    "go",
+    "cargo",
+    "uv",
+    "npm",
+    "krew",
+    "flatpak",
+    "winget",
+    "whalebrew",
+    "pip",
+    "gem",
+];
 
 /// Evaluate a Brewfile for `host` and return its entries in order.
 pub fn load_brewfile(source: &str, host: &Host) -> Result<Vec<BrewfileEntry>, Error> {
     let program = parse(source)?;
-    let mut it = Interp::new(host, "Brewfile", Dsl::Brewfile(BrewfileState::default()), None);
+    let mut it = Interp::new(
+        host,
+        "Brewfile",
+        Dsl::Brewfile(BrewfileState::default()),
+        None,
+    );
     let scope = Scope::root();
-    it.eval_body(&program, &scope).map_err(|f| f.into_error(0))?;
-    let Dsl::Brewfile(st) = it.dsl else { unreachable!("Brewfile DSL") };
+    it.eval_body(&program, &scope)
+        .map_err(|f| f.into_error(0))?;
+    let Dsl::Brewfile(st) = it.dsl else {
+        unreachable!("Brewfile DSL")
+    };
     Ok(st.entries)
 }
 
@@ -65,7 +103,9 @@ fn options_json(v: &Value<'_>) -> Json {
 fn sanitize_tap(name: &str) -> String {
     let name = name.to_lowercase();
     match name.split_once('/') {
-        Some((user, repo)) if !repo.contains('/') => format!("{user}/{}", repo.strip_prefix("homebrew-").unwrap_or(repo)),
+        Some((user, repo)) if !repo.contains('/') => {
+            format!("{user}/{}", repo.strip_prefix("homebrew-").unwrap_or(repo))
+        }
         _ => name,
     }
 }
@@ -78,8 +118,17 @@ impl<'a> Interp<'a> {
         }
     }
 
-    pub(crate) fn brewfile_fn(&mut self, name: &str, args: &mut Args<'a>, line: usize) -> Option<R<'a>> {
-        if !matches!(name, "tap" | "brew" | "cask" | "mas" | "vscode" | "cask_args") && !OTHER_KINDS.contains(&name) {
+    pub(crate) fn brewfile_fn(
+        &mut self,
+        name: &str,
+        args: &mut Args<'a>,
+        line: usize,
+    ) -> Option<R<'a>> {
+        if !matches!(
+            name,
+            "tap" | "brew" | "cask" | "mas" | "vscode" | "cask_args"
+        ) && !OTHER_KINDS.contains(&name)
+        {
             return None;
         }
         let r: Result<(), Flow<'a>> = (|| {
@@ -90,7 +139,10 @@ impl<'a> Interp<'a> {
                 return Ok(());
             }
             let Some(first) = args.pos.first() else {
-                return Err(invalid(line, format!("`{name}` needs a name, for example `{name} \"x\"`")));
+                return Err(invalid(
+                    line,
+                    format!("`{name}` needs a name, for example `{name} \"x\"`"),
+                ));
             };
             let entry_name = self.text(first, line, &format!("the name in `{name}`"))?;
             // Options may be a positional hash, keywords, or both.
@@ -106,7 +158,11 @@ impl<'a> Interp<'a> {
                         Some(Value::Str(s)) => Some(s.to_string()),
                         _ => None,
                     };
-                    BrewfileEntry::Tap { name: sanitize_tap(&entry_name), url, options: Json::Object(options) }
+                    BrewfileEntry::Tap {
+                        name: sanitize_tap(&entry_name),
+                        url,
+                        options: Json::Object(options),
+                    }
                 }
                 "brew" => {
                     let lower = entry_name.to_lowercase();
@@ -120,10 +176,17 @@ impl<'a> Interp<'a> {
                         }
                         _ => lower,
                     };
-                    BrewfileEntry::Brew { name, options: Json::Object(options) }
+                    BrewfileEntry::Brew {
+                        name,
+                        options: Json::Object(options),
+                    }
                 }
                 "cask" => {
-                    let token = entry_name.rsplit('/').next().unwrap_or(&entry_name).to_lowercase();
+                    let token = entry_name
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&entry_name)
+                        .to_lowercase();
                     let mut merged = self.bstate().cask_args.clone();
                     if let Some(Json::Object(own)) = options.get("args") {
                         merged.extend(own.clone());
@@ -132,17 +195,34 @@ impl<'a> Interp<'a> {
                     if !merged.is_empty() {
                         options.insert("args".into(), Json::Object(merged));
                     }
-                    BrewfileEntry::Cask { token, options: Json::Object(options) }
+                    BrewfileEntry::Cask {
+                        token,
+                        options: Json::Object(options),
+                    }
                 }
                 "mas" => {
                     let id = match args.kw("id") {
                         Some(Value::Int(n)) if n > 0 => n as u64,
-                        _ => return Err(invalid(line, format!("`mas \"{entry_name}\"` needs `id:` with the App Store number, for example `id: 497799835`"))),
+                        _ => {
+                            return Err(invalid(
+                                line,
+                                format!(
+                                    "`mas \"{entry_name}\"` needs `id:` with the App Store number, for example `id: 497799835`"
+                                ),
+                            ));
+                        }
                     };
-                    BrewfileEntry::Mas { name: entry_name, id }
+                    BrewfileEntry::Mas {
+                        name: entry_name,
+                        id,
+                    }
                 }
                 "vscode" => BrewfileEntry::Vscode { id: entry_name },
-                kind => BrewfileEntry::Other { kind: kind.to_string(), name: entry_name, options: Json::Object(options) },
+                kind => BrewfileEntry::Other {
+                    kind: kind.to_string(),
+                    name: entry_name,
+                    options: Json::Object(options),
+                },
             };
             self.bstate().entries.push(entry);
             Ok(())

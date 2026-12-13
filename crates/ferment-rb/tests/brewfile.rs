@@ -39,20 +39,37 @@ brew "ci-tool" if ENV.fetch("FERMENT_RB_TEST_UNSET_VARIABLE", "") == ""
 fn brewfile_entries_in_order() {
     let entries = load_brewfile(BREWFILE, &mac_arm()).unwrap();
     let expected = vec![
-        BrewfileEntry::Tap { name: "homebrew/cask".into(), url: None, options: json!({}) },
-        BrewfileEntry::Tap { name: "racetozero/tap".into(), url: None, options: json!({}) },
+        BrewfileEntry::Tap {
+            name: "homebrew/cask".into(),
+            url: None,
+            options: json!({}),
+        },
+        BrewfileEntry::Tap {
+            name: "racetozero/tap".into(),
+            url: None,
+            options: json!({}),
+        },
         BrewfileEntry::Tap {
             name: "user/repo".into(),
             url: Some("https://example.com/homebrew-repo.git".into()),
             options: json!({"trusted": true}),
         },
-        BrewfileEntry::Brew { name: "wget".into(), options: json!({}) },
-        BrewfileEntry::Brew { name: "racetozero/tap/kiss".into(), options: json!({}) },
+        BrewfileEntry::Brew {
+            name: "wget".into(),
+            options: json!({}),
+        },
+        BrewfileEntry::Brew {
+            name: "racetozero/tap/kiss".into(),
+            options: json!({}),
+        },
         BrewfileEntry::Brew {
             name: "postgresql@17".into(),
             options: json!({"restart_service": ":changed", "link": true, "conflicts_with": ["postgresql@16"]}),
         },
-        BrewfileEntry::Brew { name: "x".into(), options: json!({"args": ["with-foo"]}) },
+        BrewfileEntry::Brew {
+            name: "x".into(),
+            options: json!({"args": ["with-foo"]}),
+        },
         BrewfileEntry::Cask {
             token: "firefox".into(),
             options: json!({"args": {"appdir": "~/my-apps", "require_sha": true}, "greedy": true, "full_name": "firefox"}),
@@ -61,19 +78,50 @@ fn brewfile_entries_in_order() {
             token: "zapfast".into(),
             options: json!({"args": {"appdir": "~/Applications", "require_sha": true}, "full_name": "crmne/tap/zapfast"}),
         },
-        BrewfileEntry::Mas { name: "Xcode".into(), id: 497799835 },
-        BrewfileEntry::Vscode { id: "editorconfig.editorconfig".into() },
-        BrewfileEntry::Other { kind: "go".into(), name: "github.com/charmbracelet/crush".into(), options: json!({}) },
-        BrewfileEntry::Other { kind: "cargo".into(), name: "ripgrep".into(), options: json!({}) },
-        BrewfileEntry::Other { kind: "uv".into(), name: "ruff".into(), options: json!({}) },
-        BrewfileEntry::Other { kind: "flatpak".into(), name: "org.gimp.GIMP".into(), options: json!({}) },
-        BrewfileEntry::Brew { name: "ci-tool".into(), options: json!({}) },
+        BrewfileEntry::Mas {
+            name: "Xcode".into(),
+            id: 497799835,
+        },
+        BrewfileEntry::Vscode {
+            id: "editorconfig.editorconfig".into(),
+        },
+        BrewfileEntry::Other {
+            kind: "go".into(),
+            name: "github.com/charmbracelet/crush".into(),
+            options: json!({}),
+        },
+        BrewfileEntry::Other {
+            kind: "cargo".into(),
+            name: "ripgrep".into(),
+            options: json!({}),
+        },
+        BrewfileEntry::Other {
+            kind: "uv".into(),
+            name: "ruff".into(),
+            options: json!({}),
+        },
+        BrewfileEntry::Other {
+            kind: "flatpak".into(),
+            name: "org.gimp.GIMP".into(),
+            options: json!({}),
+        },
+        BrewfileEntry::Brew {
+            name: "ci-tool".into(),
+            options: json!({}),
+        },
     ];
     assert_eq!(entries, expected);
 
     let linux = load_brewfile(BREWFILE, &linux_x86()).unwrap();
-    assert!(linux.contains(&BrewfileEntry::Brew { name: "gcc".into(), options: json!({}) }));
-    assert!(linux.iter().any(|e| matches!(e, BrewfileEntry::Cask { token, .. } if token == "linux-only")));
+    assert!(linux.contains(&BrewfileEntry::Brew {
+        name: "gcc".into(),
+        options: json!({})
+    }));
+    assert!(
+        linux
+            .iter()
+            .any(|e| matches!(e, BrewfileEntry::Cask { token, .. } if token == "linux-only"))
+    );
     assert!(!linux.iter().any(|e| matches!(e, BrewfileEntry::Mas { .. })));
 }
 

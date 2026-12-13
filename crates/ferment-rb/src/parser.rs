@@ -23,8 +23,9 @@ const LEVELS: &[&[&str]] = &[
     &["*", "/", "%"],
 ];
 
-const OP_ASSIGN: &[&str] =
-    &["+=", "-=", "*=", "/=", "%=", "**=", "||=", "&&=", "|=", "&=", "^=", "<<=", ">>="];
+const OP_ASSIGN: &[&str] = &[
+    "+=", "-=", "*=", "/=", "%=", "**=", "||=", "&&=", "|=", "&=", "^=", "<<=", ">>=",
+];
 
 struct Parser {
     toks: Vec<Token>,
@@ -36,7 +37,12 @@ struct Parser {
 }
 
 pub(crate) fn parse(src: &str) -> R<Vec<Node>> {
-    let mut p = Parser { toks: lex(src, 1)?, pos: 0, scopes: vec![(Vec::new(), true)], no_do: 0 };
+    let mut p = Parser {
+        toks: lex(src, 1)?,
+        pos: 0,
+        scopes: vec![(Vec::new(), true)],
+        no_do: 0,
+    };
     let body = p.stmts(&[])?;
     if !matches!(p.peek(), Tok::Eof) {
         return Err(p.unexpected("a statement"));
@@ -123,12 +129,19 @@ impl Parser {
         Error::new(
             ErrorKind::Syntax,
             self.line(),
-            format!("unexpected {}; expected {expected}", describe(self.peek())),
+            format!(
+                "unexpected {}; expected {expected}. If the file is valid Ruby, ferment's Ruby subset does not support this syntax. Install this package with brew, or report the construct",
+                describe(self.peek())
+            ),
         )
     }
 
     fn expect_op(&mut self, op: &str) -> R<()> {
-        if self.eat_op(op) { Ok(()) } else { Err(self.unexpected(&format!("`{op}`"))) }
+        if self.eat_op(op) {
+            Ok(())
+        } else {
+            Err(self.unexpected(&format!("`{op}`")))
+        }
     }
 
     fn expect_kw(&mut self, kw: &str, opened: usize) -> R<()> {
@@ -160,7 +173,11 @@ impl Parser {
 
     fn declare(&mut self, name: &str) {
         if !self.is_local(name) {
-            self.scopes.last_mut().expect("scope").0.push(name.to_string());
+            self.scopes
+                .last_mut()
+                .expect("scope")
+                .0
+                .push(name.to_string());
         }
     }
 
@@ -205,16 +222,34 @@ impl Parser {
                     self.advance();
                     let cond = self.expr_stmt()?;
                     node = if kw == "if" {
-                        Node::new(Kind::If { cond: Box::new(cond), then: vec![node], els: vec![] }, line)
+                        Node::new(
+                            Kind::If {
+                                cond: Box::new(cond),
+                                then: vec![node],
+                                els: vec![],
+                            },
+                            line,
+                        )
                     } else {
-                        Node::new(Kind::If { cond: Box::new(cond), then: vec![], els: vec![node] }, line)
+                        Node::new(
+                            Kind::If {
+                                cond: Box::new(cond),
+                                then: vec![],
+                                els: vec![node],
+                            },
+                            line,
+                        )
                     };
                 }
                 "while" | "until" => {
                     self.advance();
                     let cond = self.expr_stmt()?;
                     node = Node::new(
-                        Kind::While { cond: Box::new(cond), body: vec![node], until: kw == "until" },
+                        Kind::While {
+                            cond: Box::new(cond),
+                            body: vec![node],
+                            until: kw == "until",
+                        },
                         line,
                     );
                 }
@@ -262,7 +297,13 @@ impl Parser {
         if self.at_op("=") {
             self.advance();
             self.skip_nl();
-            if let Kind::Call { recv: None, name, args, block: None, .. } = &lhs.kind
+            if let Kind::Call {
+                recv: None,
+                name,
+                args,
+                block: None,
+                ..
+            } = &lhs.kind
                 && args.is_empty()
             {
                 let name = name.clone();
@@ -275,19 +316,29 @@ impl Parser {
             let value = Box::new(self.expr()?);
             let kind = match lhs.kind {
                 Kind::Var(name) => Kind::Assign { name, value },
-                Kind::Call { recv: None, name, args, block: None, .. }
-                    if args.is_empty() && !name.ends_with(['?', '!']) =>
-                {
-                    Kind::Assign { name, value }
-                }
+                Kind::Call {
+                    recv: None,
+                    name,
+                    args,
+                    block: None,
+                    ..
+                } if args.is_empty() && !name.ends_with(['?', '!']) => Kind::Assign { name, value },
                 Kind::IVar(name) => Kind::IVarAssign { name, value },
                 Kind::Const { scope: None, name } => Kind::ConstAssign { name, value },
-                Kind::Call { recv: Some(recv), name, args, block: None, .. } if name == "[]" => {
-                    Kind::IndexAssign { recv, args, value }
-                }
-                Kind::Call { recv: Some(recv), name, args, block: None, .. } if args.is_empty() => {
-                    Kind::AttrAssign { recv, name, value }
-                }
+                Kind::Call {
+                    recv: Some(recv),
+                    name,
+                    args,
+                    block: None,
+                    ..
+                } if name == "[]" => Kind::IndexAssign { recv, args, value },
+                Kind::Call {
+                    recv: Some(recv),
+                    name,
+                    args,
+                    block: None,
+                    ..
+                } if args.is_empty() => Kind::AttrAssign { recv, name, value },
                 _ => {
                     return Err(Error::new(
                         ErrorKind::Syntax,
@@ -306,7 +357,13 @@ impl Parser {
             self.advance();
             self.skip_nl();
             let target = match lhs.kind {
-                Kind::Call { recv: None, name, args, block: None, .. } if args.is_empty() => {
+                Kind::Call {
+                    recv: None,
+                    name,
+                    args,
+                    block: None,
+                    ..
+                } if args.is_empty() => {
                     self.declare(&name);
                     Node::new(Kind::Var(name), lhs.line)
                 }
@@ -321,7 +378,11 @@ impl Parser {
             };
             let value = self.expr()?;
             return Ok(Node::new(
-                Kind::OpAssign { target: Box::new(target), op, value: Box::new(value) },
+                Kind::OpAssign {
+                    target: Box::new(target),
+                    op,
+                    value: Box::new(value),
+                },
                 line,
             ));
         }
@@ -342,7 +403,14 @@ impl Parser {
         self.expect_op(":")?;
         self.skip_nl();
         let b = self.ternary()?;
-        Ok(Node::new(Kind::If { cond: Box::new(cond), then: vec![a], els: vec![b] }, line))
+        Ok(Node::new(
+            Kind::If {
+                cond: Box::new(cond),
+                then: vec![a],
+                els: vec![b],
+            },
+            line,
+        ))
     }
 
     fn range(&mut self) -> R<Node> {
@@ -431,7 +499,10 @@ impl Parser {
             Tok::Op("~") => {
                 self.advance();
                 self.unary()?;
-                Ok(Node::new(Kind::Unsupported("the `~` operator".into()), line))
+                Ok(Node::new(
+                    Kind::Unsupported("the `~` operator".into()),
+                    line,
+                ))
             }
             Tok::Kw("defined?") => {
                 self.advance();
@@ -496,7 +567,10 @@ impl Parser {
                             return Err(Error::new(
                                 ErrorKind::Syntax,
                                 line,
-                                format!("unexpected {} after `.`; expected a method name", describe(&other)),
+                                format!(
+                                    "unexpected {} after `.`; expected a method name",
+                                    describe(&other)
+                                ),
                             ));
                         }
                     };
@@ -506,7 +580,13 @@ impl Parser {
                     self.advance();
                     match self.advance() {
                         Tok::Const(name) if !(self.at_op("(") && !self.spaced()) => {
-                            node = Node::new(Kind::Const { scope: Some(Box::new(node)), name }, line);
+                            node = Node::new(
+                                Kind::Const {
+                                    scope: Some(Box::new(node)),
+                                    name,
+                                },
+                                line,
+                            );
                         }
                         Tok::Const(name) | Tok::Ident(name) => {
                             node = self.call_rest(Some(Box::new(node)), name, line, false)?;
@@ -565,7 +645,10 @@ impl Parser {
             | Tok::Symbols(_)
             | Tok::Label(_)
             | Tok::StrLabel(_) => true,
-            Tok::Kw(k) => matches!(*k, "nil" | "true" | "false" | "self" | "not" | "defined?" | "__dir__" | "__FILE__"),
+            Tok::Kw(k) => matches!(
+                *k,
+                "nil" | "true" | "false" | "self" | "not" | "defined?" | "__dir__" | "__FILE__"
+            ),
             Tok::Op(op) => match *op {
                 "[" | "(" => true,
                 "-" | "*" | "&" | "**" | "::" | "!" | "->" => !next_spaced,
@@ -575,7 +658,13 @@ impl Parser {
         }
     }
 
-    fn call_rest(&mut self, recv: Option<Box<Node>>, name: String, line: usize, safe_nav: bool) -> R<Node> {
+    fn call_rest(
+        &mut self,
+        recv: Option<Box<Node>>,
+        name: String,
+        line: usize,
+        safe_nav: bool,
+    ) -> R<Node> {
         let mut args = Vec::new();
         if self.at_op("(") && !self.spaced() {
             self.advance();
@@ -587,7 +676,16 @@ impl Parser {
             args = r?;
         }
         let block = self.block_opt()?;
-        Ok(Node::new(Kind::Call { recv, name, args, block, safe_nav }, line))
+        Ok(Node::new(
+            Kind::Call {
+                recv,
+                name,
+                args,
+                block,
+                safe_nav,
+            },
+            line,
+        ))
     }
 
     /// Arguments up to `close` (or, for command calls, up to the first token
@@ -633,7 +731,13 @@ impl Parser {
                             Node::new(Kind::Var(k.clone()), line)
                         } else {
                             Node::new(
-                                Kind::Call { recv: None, name: k.clone(), args: vec![], block: None, safe_nav: false },
+                                Kind::Call {
+                                    recv: None,
+                                    name: k.clone(),
+                                    args: vec![],
+                                    block: None,
+                                    safe_nav: false,
+                                },
                                 line,
                             )
                         }
@@ -675,7 +779,13 @@ impl Parser {
         }
         self.no_do = saved;
         if !pairs.is_empty() {
-            args.push(Node::new(Kind::Hash { pairs, braces: false }, hash_line));
+            args.push(Node::new(
+                Kind::Hash {
+                    pairs,
+                    braces: false,
+                },
+                hash_line,
+            ));
         }
         Ok(args)
     }
@@ -728,7 +838,10 @@ impl Parser {
                 rescued = true;
             }
             self.advance();
-            while !matches!(self.peek(), Tok::Nl | Tok::Op(";") | Tok::Kw("then") | Tok::Eof) {
+            while !matches!(
+                self.peek(),
+                Tok::Nl | Tok::Op(";") | Tok::Kw("then") | Tok::Eof
+            ) {
                 if let Tok::Ident(name) = self.advance() {
                     self.declare(&name);
                 }
@@ -738,7 +851,10 @@ impl Parser {
         }
         self.expect_kw("end", opened)?;
         if rescued {
-            return Ok(vec![Node::new(Kind::Unsupported("`begin`/`rescue`/`ensure`".into()), opened)]);
+            return Ok(vec![Node::new(
+                Kind::Unsupported("`begin`/`rescue`/`ensure`".into()),
+                opened,
+            )]);
         }
         Ok(body)
     }
@@ -751,7 +867,9 @@ impl Parser {
             if close != "\n" {
                 self.skip_nl();
             }
-            if (close == "\n" && matches!(self.peek(), Tok::Nl | Tok::Op(";"))) || self.eat_op(close) {
+            if (close == "\n" && matches!(self.peek(), Tok::Nl | Tok::Op(";")))
+                || self.eat_op(close)
+            {
                 break;
             }
             let line = self.line();
@@ -805,7 +923,10 @@ impl Parser {
                                 return Err(Error::new(
                                     ErrorKind::Syntax,
                                     line,
-                                    format!("unexpected {} in destructuring parameters", describe(&other)),
+                                    format!(
+                                        "unexpected {} in destructuring parameters",
+                                        describe(&other)
+                                    ),
                                 ));
                             }
                         }
@@ -821,7 +942,12 @@ impl Parser {
                 }
             };
             match &param {
-                Param::Req(n) | Param::Opt(n, _) | Param::Rest(n) | Param::Key(n, _) | Param::KeyRest(n) | Param::Block(n) => {
+                Param::Req(n)
+                | Param::Opt(n, _)
+                | Param::Rest(n)
+                | Param::Key(n, _)
+                | Param::KeyRest(n)
+                | Param::Block(n) => {
                     let n = n.clone();
                     self.declare(&n);
                 }
@@ -923,8 +1049,18 @@ impl Parser {
                     other => Kind::Regex(vec![Node::new(other, line)]),
                 }
             }
-            Tok::Words(words) => Kind::Array(words.into_iter().map(|w| Node::new(Kind::Str(w), line)).collect()),
-            Tok::Symbols(words) => Kind::Array(words.into_iter().map(|w| Node::new(Kind::Sym(w), line)).collect()),
+            Tok::Words(words) => Kind::Array(
+                words
+                    .into_iter()
+                    .map(|w| Node::new(Kind::Str(w), line))
+                    .collect(),
+            ),
+            Tok::Symbols(words) => Kind::Array(
+                words
+                    .into_iter()
+                    .map(|w| Node::new(Kind::Sym(w), line))
+                    .collect(),
+            ),
             Tok::IVar(name) => Kind::IVar(name),
             Tok::GVar(name) => Kind::Unsupported(format!("global variable `{name}`")),
             Tok::Ident(name) => {
@@ -965,7 +1101,11 @@ impl Parser {
             }
             Tok::Op("[") => {
                 let mut items = self.arg_list(Some("]"))?;
-                if let Some(Node { kind: Kind::Hash { braces, .. }, .. }) = items.last_mut() {
+                if let Some(Node {
+                    kind: Kind::Hash { braces, .. },
+                    ..
+                }) = items.last_mut()
+                {
                     *braces = true;
                 }
                 Kind::Array(items)
@@ -1039,7 +1179,10 @@ impl Parser {
                 Tok::Op("**") => {
                     self.advance();
                     let e = self.expr()?;
-                    pairs.push((Node::new(Kind::DoubleSplat(Box::new(e)), kline), Node::new(Kind::Nil, kline)));
+                    pairs.push((
+                        Node::new(Kind::DoubleSplat(Box::new(e)), kline),
+                        Node::new(Kind::Nil, kline),
+                    ));
                 }
                 _ => {
                     let k = self.expr()?;
@@ -1059,7 +1202,10 @@ impl Parser {
         }
         self.no_do = saved;
         let _ = line;
-        Ok(Kind::Hash { pairs, braces: true })
+        Ok(Kind::Hash {
+            pairs,
+            braces: true,
+        })
     }
 
     fn keyword(&mut self, kw: &'static str, line: usize, _spaced: bool) -> R<Node> {
@@ -1077,7 +1223,11 @@ impl Parser {
                 self.eat_kw("do");
                 let body = self.stmts(&["end"])?;
                 self.expect_kw("end", line)?;
-                Kind::While { cond: Box::new(cond), body, until: kw == "until" }
+                Kind::While {
+                    cond: Box::new(cond),
+                    body,
+                    until: kw == "until",
+                }
             }
             "case" => return self.case_rest(line),
             "def" => return self.def_rest(line),
@@ -1097,7 +1247,10 @@ impl Parser {
                         return Err(Error::new(
                             ErrorKind::Syntax,
                             line,
-                            format!("unexpected {} after `class`; expected a class name", describe(&other)),
+                            format!(
+                                "unexpected {} after `class`; expected a class name",
+                                describe(&other)
+                            ),
                         ));
                     }
                 };
@@ -1106,13 +1259,21 @@ impl Parser {
                         name = format!("{name}::{n}");
                     }
                 }
-                let superclass = if self.eat_op("<") { Some(Box::new(self.expr()?)) } else { None };
+                let superclass = if self.eat_op("<") {
+                    Some(Box::new(self.expr()?))
+                } else {
+                    None
+                };
                 self.scopes.push((Vec::new(), true));
                 let body = self.stmts(&["end"]);
                 self.scopes.pop();
                 let body = body?;
                 self.expect_kw("end", line)?;
-                Kind::Class { name, superclass, body }
+                Kind::Class {
+                    name,
+                    superclass,
+                    body,
+                }
             }
             "module" => {
                 let name = match self.advance() {
@@ -1136,7 +1297,11 @@ impl Parser {
             "return" | "next" | "break" => {
                 let value = if matches!(
                     self.peek(),
-                    Tok::Nl | Tok::Op(";") | Tok::Op("}") | Tok::Op(")") | Tok::Eof
+                    Tok::Nl
+                        | Tok::Op(";")
+                        | Tok::Op("}")
+                        | Tok::Op(")")
+                        | Tok::Eof
                         | Tok::Kw("end" | "if" | "unless" | "while" | "until")
                 ) {
                     None
@@ -1185,7 +1350,9 @@ impl Parser {
                 }
                 Kind::Unsupported(format!("`{kw}`"))
             }
-            "__FILE__" | "__LINE__" | "__dir__" | "__method__" => Kind::Unsupported(format!("`{kw}`")),
+            "__FILE__" | "__LINE__" | "__dir__" | "__method__" => {
+                Kind::Unsupported(format!("`{kw}`"))
+            }
             "not" => {
                 let e = self.expr()?;
                 Kind::Not(Box::new(e))
@@ -1217,11 +1384,22 @@ impl Parser {
             self.expect_kw("end", line)?;
             Vec::new()
         };
-        Ok(Node::new(Kind::If { cond: Box::new(cond), then, els }, line))
+        Ok(Node::new(
+            Kind::If {
+                cond: Box::new(cond),
+                then,
+                els,
+            },
+            line,
+        ))
     }
 
     fn case_rest(&mut self, line: usize) -> R<Node> {
-        let subject = if matches!(self.peek(), Tok::Nl) { None } else { Some(Box::new(self.expr_stmt()?)) };
+        let subject = if matches!(self.peek(), Tok::Nl) {
+            None
+        } else {
+            Some(Box::new(self.expr_stmt()?))
+        };
         self.skip_nl();
         let mut whens = Vec::new();
         let mut els = Vec::new();
@@ -1255,7 +1433,14 @@ impl Parser {
             els = self.stmts(&["end"])?;
         }
         self.expect_kw("end", line)?;
-        Ok(Node::new(Kind::Case { subject, whens, els }, line))
+        Ok(Node::new(
+            Kind::Case {
+                subject,
+                whens,
+                els,
+            },
+            line,
+        ))
     }
 
     fn def_rest(&mut self, line: usize) -> R<Node> {
@@ -1279,13 +1464,20 @@ impl Parser {
             Tok::Op(o) => o.to_string(),
             Tok::Label(n) => {
                 // `def foo(a):` never happens; `def a:` is not Ruby.
-                return Err(Error::new(ErrorKind::Syntax, line, format!("unexpected `{n}:` after `def`")));
+                return Err(Error::new(
+                    ErrorKind::Syntax,
+                    line,
+                    format!("unexpected `{n}:` after `def`"),
+                ));
             }
             other => {
                 return Err(Error::new(
                     ErrorKind::Syntax,
                     line,
-                    format!("unexpected {} after `def`; expected a method name", describe(&other)),
+                    format!(
+                        "unexpected {} after `def`; expected a method name",
+                        describe(&other)
+                    ),
                 ));
             }
         };
@@ -1341,12 +1533,18 @@ x = Hardware::CPU.arm? ? "a" : "b"
 "#;
         let body = parse(src).unwrap();
         assert_eq!(body.len(), 6);
-        let Kind::Call { name, args, .. } = &body[0].kind else { panic!() };
+        let Kind::Call { name, args, .. } = &body[0].kind else {
+            panic!()
+        };
         assert_eq!(name, "depends_on");
         assert!(matches!(args[0].kind, Kind::Hash { braces: false, .. }));
-        let Kind::If { els, .. } = &body[2].kind else { panic!("{:?}", body[2]) };
+        let Kind::If { els, .. } = &body[2].kind else {
+            panic!("{:?}", body[2])
+        };
         assert_eq!(els.len(), 1);
-        let Kind::Call { block, .. } = &body[4].kind else { panic!() };
+        let Kind::Call { block, .. } = &body[4].kind else {
+            panic!()
+        };
         assert!(block.is_some());
         assert!(matches!(body[5].kind, Kind::Assign { .. }));
     }
@@ -1355,7 +1553,9 @@ x = Hardware::CPU.arm? ? "a" : "b"
     fn multi_line_command_with_block_argument() {
         let src = "(bin/\"cww-app\").write_env_script libexec/\"cww-app\",\n  LD_LIBRARY_PATH: audio.map { |name| Formula[name].opt_lib }.join(\":\")\n";
         let body = parse(src).unwrap();
-        let Kind::Call { name, args, .. } = &body[0].kind else { panic!() };
+        let Kind::Call { name, args, .. } = &body[0].kind else {
+            panic!()
+        };
         assert_eq!(name, "write_env_script");
         assert_eq!(args.len(), 2);
     }

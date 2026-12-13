@@ -41,9 +41,14 @@ fn kiss_record_per_platform() {
     let linux = load_formula(&src, "kiss", &linux_x86()).unwrap();
     assert_eq!(
         linux.source_url(),
-        Some("https://github.com/racetozero/kiss/releases/download/v0.0.48/kiss-x86_64-unknown-linux-musl.tar.gz")
+        Some(
+            "https://github.com/racetozero/kiss/releases/download/v0.0.48/kiss-x86_64-unknown-linux-musl.tar.gz"
+        )
     );
-    assert_eq!(linux.source_sha256(), Some("ca520320f1e9dacf1bf76db4ccb9c50ec1011ffab204bdb1df071367411badd5"));
+    assert_eq!(
+        linux.source_sha256(),
+        Some("ca520320f1e9dacf1bf76db4ccb9c50ec1011ffab204bdb1df071367411badd5")
+    );
 }
 
 #[test]
@@ -57,7 +62,10 @@ fn kiss_install_moves_binary_and_leftovers() {
     let def = load_formula(&fixture("formula/kiss.rb"), "kiss", &mac_arm()).unwrap();
     def.run_install(&ctx).unwrap();
     assert!(is_executable(&ctx.keg.join("bin/kiss")));
-    assert_eq!(fs::read_to_string(ctx.keg.join("share/kiss/extra.txt")).unwrap(), "extra");
+    assert_eq!(
+        fs::read_to_string(ctx.keg.join("share/kiss/extra.txt")).unwrap(),
+        "extra"
+    );
     assert!(ctx.build_dir.join("README.md").exists());
     assert!(ctx.build_dir.join("LICENSE").exists());
     assert!(!ctx.keg.join("share/kiss/README.md").exists());
@@ -72,7 +80,11 @@ fn vault_install_writes_completions_with_opt_paths() {
     write_script(&ctx.build_dir.join("vault"));
     let def = load_formula(&fixture("formula/vault.rb"), "vault", &mac_arm()).unwrap();
     def.run_install(&ctx).unwrap();
-    let opt = ctx.homebrew_prefix.join("opt/vault/bin").display().to_string();
+    let opt = ctx
+        .homebrew_prefix
+        .join("opt/vault/bin")
+        .display()
+        .to_string();
     assert!(is_executable(&ctx.keg.join("bin/vault")));
     assert_eq!(
         fs::read_to_string(ctx.keg.join("etc/bash_completion.d/vault")).unwrap(),
@@ -83,7 +95,10 @@ local -a matches
 matches=( ${(f)"$(COMP_LINE="$words" COMP_POINT=$(( 1 + ${#${(j. .)words[1,CURRENT-1]}} + $#PREFIX )) OPT/vault)"} )
 compadd -Q -S '' -a matches
 "#;
-    assert_eq!(fs::read_to_string(ctx.keg.join("share/zsh/site-functions/_vault")).unwrap(), zsh.replace("OPT", &opt));
+    assert_eq!(
+        fs::read_to_string(ctx.keg.join("share/zsh/site-functions/_vault")).unwrap(),
+        zsh.replace("OPT", &opt)
+    );
     let fish = r#"function __complete_vault
     set -lx COMP_LINE (commandline -cp)
     test -z (commandline -ct)
@@ -92,7 +107,10 @@ compadd -Q -S '' -a matches
 end
 complete -f -c vault -a "(__complete_vault)"
 "#;
-    assert_eq!(fs::read_to_string(ctx.keg.join("share/fish/vendor_completions.d/vault.fish")).unwrap(), fish.replace("OPT", &opt));
+    assert_eq!(
+        fs::read_to_string(ctx.keg.join("share/fish/vendor_completions.d/vault.fish")).unwrap(),
+        fish.replace("OPT", &opt)
+    );
 }
 
 #[test]
@@ -100,7 +118,10 @@ fn vault_service_record() {
     let def = load_formula(&fixture("formula/vault.rb"), "vault", &mac_arm()).unwrap();
     let rec = def.to_api_record();
     assert_eq!(rec["conflicts"], json!([["vault"]]));
-    assert_eq!(rec["service_run_args"], json!([["$HOMEBREW_PREFIX/opt/vault/bin/vault", "server", "-dev"]]));
+    assert_eq!(
+        rec["service_run_args"],
+        json!([["$HOMEBREW_PREFIX/opt/vault/bin/vault", "server", "-dev"]])
+    );
     assert_eq!(
         rec["service_args"],
         json!([
@@ -127,9 +148,18 @@ fn flux_define_method_install_generates_completions() {
     let def = load_formula(&fixture("formula/flux.rb"), "flux", &mac_arm()).unwrap();
     def.run_install(&ctx).unwrap();
     let read = |p: &str| fs::read_to_string(ctx.keg.join(p)).unwrap();
-    assert_eq!(read("etc/bash_completion.d/flux"), "SHELL=bash args=completion bash\n");
-    assert_eq!(read("share/zsh/site-functions/_flux"), "SHELL=zsh args=completion zsh\n");
-    assert_eq!(read("share/fish/vendor_completions.d/flux.fish"), "SHELL=fish args=completion fish\n");
+    assert_eq!(
+        read("etc/bash_completion.d/flux"),
+        "SHELL=bash args=completion bash\n"
+    );
+    assert_eq!(
+        read("share/zsh/site-functions/_flux"),
+        "SHELL=zsh args=completion zsh\n"
+    );
+    assert_eq!(
+        read("share/fish/vendor_completions.d/flux.fish"),
+        "SHELL=fish args=completion fish\n"
+    );
 }
 
 #[test]
@@ -147,7 +177,10 @@ fn bun_env_reaches_completion_command() {
     );
     def.run_install(&ctx).unwrap();
     let bin = ctx.keg.join("bin").display().to_string();
-    assert_eq!(fs::read_to_string(ctx.keg.join("etc/bash_completion.d/bun")).unwrap(), format!("{bin} completions bash\n"));
+    assert_eq!(
+        fs::read_to_string(ctx.keg.join("etc/bash_completion.d/bun")).unwrap(),
+        format!("{bin} completions bash\n")
+    );
 }
 
 #[test]
@@ -161,7 +194,10 @@ fn pulumi_installs_glob_and_captures_shell_output() {
     let def = load_formula(&fixture("formula/pulumi.rb"), "pulumi", &linux_x86()).unwrap();
     def.run_install(&ctx).unwrap();
     assert!(ctx.keg.join("bin/pulumi-language-go").exists());
-    assert_eq!(fs::read_to_string(ctx.keg.join("etc/bash_completion.d/pulumi.bash")).unwrap(), "gen gen-completion bash\n");
+    assert_eq!(
+        fs::read_to_string(ctx.keg.join("etc/bash_completion.d/pulumi.bash")).unwrap(),
+        "gen gen-completion bash\n"
+    );
 }
 
 #[test]
@@ -173,26 +209,46 @@ fn tonepush_version_comes_from_url() {
     assert_eq!(rec["stable_version"], json!("0.13.0"));
     assert_eq!(rec["stable_dependencies"], json!([":macos"]));
     assert!(rec.get("incompatible").is_none());
-    let linux = load_formula(&src, "tonepush", &linux_x86()).unwrap().to_api_record();
+    let linux = load_formula(&src, "tonepush", &linux_x86())
+        .unwrap()
+        .to_api_record();
     assert_eq!(linux["incompatible"], json!(true));
 }
 
 #[test]
 fn records_keg_only_deprecation_and_tap_dependencies() {
-    let keg_only = load_formula(&fixture("formula/flux@2.1.rb"), "flux@2.1", &mac_arm()).unwrap().to_api_record();
+    let keg_only = load_formula(&fixture("formula/flux@2.1.rb"), "flux@2.1", &mac_arm())
+        .unwrap()
+        .to_api_record();
     assert_eq!(keg_only["keg_only_args"], json!([":versioned_formula"]));
-    let dep = load_formula(&fixture("formula/tf2pulumi.rb"), "tf2pulumi", &mac_arm()).unwrap().to_api_record();
+    let dep = load_formula(&fixture("formula/tf2pulumi.rb"), "tf2pulumi", &mac_arm())
+        .unwrap()
+        .to_api_record();
     assert_eq!(dep["deprecate_args"][":date"], json!("2023-06-18"));
-    let enos = load_formula(&fixture("formula/enos.rb"), "enos", &linux_x86()).unwrap().to_api_record();
-    assert_eq!(enos["stable_dependencies"], json!(["hashicorp/tap/terraform"]));
+    let enos = load_formula(&fixture("formula/enos.rb"), "enos", &linux_x86())
+        .unwrap()
+        .to_api_record();
+    assert_eq!(
+        enos["stable_dependencies"],
+        json!(["hashicorp/tap/terraform"])
+    );
 }
 
 #[test]
 fn conditional_caveats_follow_the_host() {
     let src = fixture("formula/consul-terraform-sync.rb");
-    let arm = load_formula(&src, "consul-terraform-sync", &mac_arm()).unwrap().to_api_record();
-    assert!(arm["caveats"].as_str().unwrap().starts_with("The darwin_arm64 architecture is not supported"));
-    let intel = load_formula(&src, "consul-terraform-sync", &mac_intel()).unwrap().to_api_record();
+    let arm = load_formula(&src, "consul-terraform-sync", &mac_arm())
+        .unwrap()
+        .to_api_record();
+    assert!(
+        arm["caveats"]
+            .as_str()
+            .unwrap()
+            .starts_with("The darwin_arm64 architecture is not supported")
+    );
+    let intel = load_formula(&src, "consul-terraform-sync", &mac_intel())
+        .unwrap()
+        .to_api_record();
     assert!(intel.get("caveats").is_none());
 }
 
@@ -200,14 +256,27 @@ fn conditional_caveats_follow_the_host() {
 fn mqtt_alive_daemon_etc_install_keeps_changed_config() {
     let tmp = TempDir::new("mqtt");
     let ctx = install_context(&tmp.0, "mqtt-alive-daemon", "0.4.2");
-    let def = load_formula(&fixture("formula/mqtt-alive-daemon.rb"), "mqtt-alive-daemon", &mac_arm()).unwrap();
+    let def = load_formula(
+        &fixture("formula/mqtt-alive-daemon.rb"),
+        "mqtt-alive-daemon",
+        &mac_arm(),
+    )
+    .unwrap();
     write_script(&ctx.build_dir.join("mqtt-alive-daemon"));
     touch(&ctx.build_dir.join("config.yaml.example"), "new\n");
-    let existing = ctx.homebrew_prefix.join("etc/mqtt-alive-daemon/config.yaml.example");
+    let existing = ctx
+        .homebrew_prefix
+        .join("etc/mqtt-alive-daemon/config.yaml.example");
     touch(&existing, "edited by the user\n");
     def.run_install(&ctx).unwrap();
-    assert_eq!(fs::read_to_string(&existing).unwrap(), "edited by the user\n");
-    assert_eq!(fs::read_to_string(existing.with_file_name("config.yaml.example.default")).unwrap(), "new\n");
+    assert_eq!(
+        fs::read_to_string(&existing).unwrap(),
+        "edited by the user\n"
+    );
+    assert_eq!(
+        fs::read_to_string(existing.with_file_name("config.yaml.example.default")).unwrap(),
+        "new\n"
+    );
     let caveats = def.caveats(&ctx).unwrap().unwrap();
     assert!(caveats.starts_with("Create your config before starting the service:\n"));
 }
@@ -223,14 +292,23 @@ fn cww_mac_install_links_into_the_app_bundle() {
         touch(&ctx.build_dir.join(doc), doc);
     }
     let def = load_formula(&fixture("formula/cww.rb"), "cww", &mac_arm()).unwrap();
-    assert_eq!(def.to_api_record()["stable_dependencies"], json!([{":macos": [":ventura"]}]));
+    assert_eq!(
+        def.to_api_record()["stable_dependencies"],
+        json!([{":macos": [":ventura"]}])
+    );
     def.run_install(&ctx).unwrap();
     let link = ctx.keg.join("bin/cww");
-    assert_eq!(fs::read_link(&link).unwrap(), Path::new("../Chat with Work.app/Contents/MacOS/cww"));
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        Path::new("../Chat with Work.app/Contents/MacOS/cww")
+    );
     assert!(is_executable(&link));
     assert!(ctx.keg.join("share/doc/cww/SECURITY.md").exists());
     let caveats = def.caveats(&ctx).unwrap().unwrap();
-    assert!(caveats.contains(&format!("Linux: add {}/share to XDG_DATA_DIRS", ctx.homebrew_prefix.display())));
+    assert!(caveats.contains(&format!(
+        "Linux: add {}/share to XDG_DATA_DIRS",
+        ctx.homebrew_prefix.display()
+    )));
 }
 
 #[test]
@@ -240,13 +318,19 @@ fn cww_linux_install_writes_env_script_and_edits_desktop_file() {
     write_script(&ctx.build_dir.join("cww"));
     write_script(&ctx.build_dir.join("cww-app"));
     touch(&ctx.build_dir.join("browser-engine/lib.so"), "so");
-    touch(&ctx.build_dir.join("cww-app.desktop"), "[Desktop Entry]\nExec=cww-app\n");
+    touch(
+        &ctx.build_dir.join("cww-app.desktop"),
+        "[Desktop Entry]\nExec=cww-app\n",
+    );
     touch(&ctx.build_dir.join("cww-app.svg"), "<svg/>");
     for doc in ["README.md", "PROTOCOL.md", "SECURITY.md"] {
         touch(&ctx.build_dir.join(doc), doc);
     }
     let def = load_formula(&fixture("formula/cww.rb"), "cww", &linux_x86()).unwrap();
-    assert_eq!(def.to_api_record()["stable_dependencies"], json!(["alsa-lib", "pipewire"]));
+    assert_eq!(
+        def.to_api_record()["stable_dependencies"],
+        json!(["alsa-lib", "pipewire"])
+    );
     def.run_install(&ctx).unwrap();
     let prefix = ctx.homebrew_prefix.display();
     assert_eq!(
@@ -260,9 +344,20 @@ fn cww_linux_install_writes_env_script_and_edits_desktop_file() {
         fs::read_to_string(ctx.keg.join("share/applications/cww-app.desktop")).unwrap(),
         format!("[Desktop Entry]\nExec={prefix}/opt/cww/bin/cww-app\n")
     );
-    assert_eq!(fs::read_link(ctx.keg.join("libexec/cww")).unwrap(), Path::new("../bin/cww"));
-    assert!(ctx.keg.join("libexec/chatwithwork/browser-engine/lib.so").exists());
-    assert!(ctx.keg.join("share/icons/hicolor/scalable/apps/cww-app.svg").exists());
+    assert_eq!(
+        fs::read_link(ctx.keg.join("libexec/cww")).unwrap(),
+        Path::new("../bin/cww")
+    );
+    assert!(
+        ctx.keg
+            .join("libexec/chatwithwork/browser-engine/lib.so")
+            .exists()
+    );
+    assert!(
+        ctx.keg
+            .join("share/icons/hicolor/scalable/apps/cww-app.svg")
+            .exists()
+    );
 }
 
 const INLINE: &str = r##"
@@ -312,14 +407,23 @@ fn inline_formula_dependencies_license_and_bottle() {
     let rec = def.to_api_record();
     assert_eq!(rec["license"], json!({":any_of": ["MIT", "Apache-2.0"]}));
     assert_eq!(rec["revision"], json!(2));
-    assert_eq!(rec["stable_url_args"], json!(["https://example.com/demo-1.2.3.tar.gz", {":using": ":nounzip"}]));
+    assert_eq!(
+        rec["stable_url_args"],
+        json!(["https://example.com/demo-1.2.3.tar.gz", {":using": ":nounzip"}])
+    );
     assert_eq!(rec["stable_version"], json!("1.2.3"));
     assert_eq!(
         rec["stable_dependencies"],
         json!(["zlib", {"pkgconf": ":build"}, {"llvm": [":build", ":test"]}, {":arch": [":arm64"]}])
     );
-    assert_eq!(rec["stable_uses_from_macos"], json!([["curl"], [{"bison": ":build", ":since": ":sonoma"}]]));
-    assert_eq!(rec["conflicts"], json!([["a", {":because": "both install `demo`"}], ["b", {":because": "both install `demo`"}]]));
+    assert_eq!(
+        rec["stable_uses_from_macos"],
+        json!([["curl"], [{"bison": ":build", ":since": ":sonoma"}]])
+    );
+    assert_eq!(
+        rec["conflicts"],
+        json!([["a", {":because": "both install `demo`"}], ["b", {":because": "both install `demo`"}]])
+    );
     assert_eq!(rec["bottle_checksum"], json!("s15"));
     assert!(rec.get("bottle_cellar").is_none());
     assert_eq!(rec["bottle_rebuild"], json!(1));
@@ -328,14 +432,29 @@ fn inline_formula_dependencies_license_and_bottle() {
     assert!(rec.get("incompatible").is_none());
 
     // macOS 26 has no exact bottle: the newest older one of the same arch is used.
-    let tahoe = Host { macos_version: Some((26, 0)), ..mac_arm() };
-    let rec = load_formula(INLINE, "demo", &tahoe).unwrap().to_api_record();
+    let tahoe = Host {
+        macos_version: Some((26, 0)),
+        ..mac_arm()
+    };
+    let rec = load_formula(INLINE, "demo", &tahoe)
+        .unwrap()
+        .to_api_record();
     assert_eq!(rec["bottle_checksum"], json!("s15"));
     assert_eq!(rec["bottle_tag"], json!(":arm64_sequoia"));
-    let sonoma = Host { macos_version: Some((14, 3)), ..mac_arm() };
-    let rec = load_formula(INLINE, "demo", &sonoma).unwrap().to_api_record();
-    assert_eq!((rec["bottle_checksum"].clone(), rec["bottle_cellar"].clone()), (json!("s14"), json!(":any")));
-    let rec = load_formula(INLINE, "demo", &linux_x86()).unwrap().to_api_record();
+    let sonoma = Host {
+        macos_version: Some((14, 3)),
+        ..mac_arm()
+    };
+    let rec = load_formula(INLINE, "demo", &sonoma)
+        .unwrap()
+        .to_api_record();
+    assert_eq!(
+        (rec["bottle_checksum"].clone(), rec["bottle_cellar"].clone()),
+        (json!("s14"), json!(":any"))
+    );
+    let rec = load_formula(INLINE, "demo", &linux_x86())
+        .unwrap()
+        .to_api_record();
     assert_eq!(rec["bottle_checksum"], json!("linux"));
     assert_eq!(rec["incompatible"], json!(true), "depends_on arch: :arm64");
     assert_eq!(rec["caveats"], json!("intel"));
@@ -352,21 +471,50 @@ fn unsupported_construct_names_line_and_fix() {
     assert_eq!(err.line, 4);
     let msg = err.to_string();
     assert!(msg.starts_with("line 4: `std_cargo_args`"), "{msg}");
-    assert!(msg.contains("not supported by ferment's Ruby subset"), "{msg}");
-    assert!(msg.ends_with("Install this package with brew, or report the construct"), "{msg}");
+    assert!(
+        msg.contains("not supported by ferment's Ruby subset"),
+        "{msg}"
+    );
+    assert!(
+        msg.ends_with("Install this package with brew, or report the construct"),
+        "{msg}"
+    );
 
-    let err = load_formula("class Demo < Formula\n  x = Foo.bar\nend\n", "demo", &mac_arm()).unwrap_err();
+    let err = load_formula(
+        "class Demo < Formula\n  x = Foo.bar\nend\n",
+        "demo",
+        &mac_arm(),
+    )
+    .unwrap_err();
     assert_eq!((err.kind, err.line), (ErrorKind::Unsupported, 2));
     assert!(err.message.contains("the constant `Foo`"), "{err}");
 
-    let err = load_formula("class Demo < Formula\n  bin.install \"x\"\nend\n", "demo", &mac_arm()).unwrap_err();
+    let err = load_formula(
+        "class Demo < Formula\n  bin.install \"x\"\nend\n",
+        "demo",
+        &mac_arm(),
+    )
+    .unwrap_err();
     assert_eq!((err.kind, err.line), (ErrorKind::Invalid, 2));
-    assert!(err.message.contains("may only run inside `def install`"), "{err}");
+    assert!(
+        err.message.contains("may only run inside `def install`"),
+        "{err}"
+    );
 
-    let err = load_formula("class Demo < Formula\n  odie \"no #{OS.kernel_name}\"\nend\n", "demo", &linux_x86()).unwrap_err();
+    let err = load_formula(
+        "class Demo < Formula\n  odie \"no #{OS.kernel_name}\"\nend\n",
+        "demo",
+        &linux_x86(),
+    )
+    .unwrap_err();
     assert_eq!(err.to_string(), "line 2: no Linux");
 
-    let err = load_formula("class Demo < Formula\n  if true\nend\n", "demo", &linux_x86()).unwrap_err();
+    let err = load_formula(
+        "class Demo < Formula\n  if true\nend\n",
+        "demo",
+        &linux_x86(),
+    )
+    .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Syntax);
 }
 
@@ -377,7 +525,11 @@ fn missing_install_source_is_reported() {
     let def = load_formula(&fixture("formula/kiss.rb"), "kiss", &mac_arm()).unwrap();
     let err = def.run_install(&ctx).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Io);
-    assert!(err.message.starts_with("cannot install `kiss`: it does not exist in "), "{err}");
+    assert!(
+        err.message
+            .starts_with("cannot install `kiss`: it does not exist in "),
+        "{err}"
+    );
 }
 
 #[test]
@@ -387,4 +539,37 @@ fn public_types_are_thread_safe() {
     assert_send_sync::<ferment_rb::CaskDef>();
     assert_send_sync::<ferment_rb::BrewfileEntry>();
     assert_send_sync::<ferment_rb::Error>();
+}
+
+#[test]
+fn post_install_is_flagged_and_runs() {
+    let src = "class Demo < Formula\n  url \"https://x/demo-1.0.tgz\"\n  def install\n    bin.mkpath\n  end\n  def post_install\n    (var/\"demo\").mkpath\n  end\nend\n";
+    let def = load_formula(src, "demo", &mac_arm()).unwrap();
+    assert_eq!(def.to_api_record()["post_install_defined"], json!(true));
+    assert!(def.has_post_install());
+    let tmp = TempDir::new("post-install");
+    let ctx = install_context(&tmp.0, "demo", "1.0");
+    def.run_install(&ctx).unwrap();
+    def.run_post_install(&ctx).unwrap();
+    assert!(ctx.homebrew_prefix.join("var/demo").is_dir());
+    let plain = load_formula(&fixture("formula/kiss.rb"), "kiss", &mac_arm()).unwrap();
+    assert!(plain.to_api_record().get("post_install_defined").is_none());
+    plain.run_post_install(&ctx).unwrap();
+}
+
+#[test]
+fn syntax_errors_suggest_brew() {
+    let err = load_formula(
+        "class Demo < Formula\n  a, b = 1, 2\nend\n",
+        "demo",
+        &mac_arm(),
+    )
+    .unwrap_err();
+    assert_eq!((err.kind, err.line), (ErrorKind::Syntax, 2));
+    assert!(err.message.starts_with("unexpected `,`"), "{err}");
+    assert!(
+        err.message
+            .ends_with("Install this package with brew, or report the construct"),
+        "{err}"
+    );
 }

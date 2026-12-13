@@ -43,7 +43,11 @@ pub(crate) type R<'a> = Result<Value<'a>, Flow<'a>>;
 const SUFFIX: &str = "Install this package with brew, or report the construct";
 
 pub(crate) fn unsupported<'a>(line: usize, what: &str, supported: &str) -> Flow<'a> {
-    let sup = if supported.is_empty() { String::new() } else { format!(" (supported: {supported})") };
+    let sup = if supported.is_empty() {
+        String::new()
+    } else {
+        format!(" (supported: {supported})")
+    };
     Flow::Err(Error::new(
         ErrorKind::Unsupported,
         line,
@@ -144,10 +148,25 @@ const ARRAY_METHODS: &str = "length, size, count, empty?, any?, all?, none?, fir
 const HASH_METHODS: &str = "[], []=, fetch, key?, include?, keys, values, values_at, each, each_pair, map, select, reject, find, any?, empty?, length, size, merge, dig, to_h, to_a, transform_values, transform_keys, delete, slice, except, compact, filter_map";
 
 impl<'a> Interp<'a> {
-    pub(crate) fn new(host: &'a Host, name: &str, dsl: Dsl<'a>, install: Option<&'a InstallContext>) -> Self {
+    pub(crate) fn new(
+        host: &'a Host,
+        name: &str,
+        dsl: Dsl<'a>,
+        install: Option<&'a InstallContext>,
+    ) -> Self {
         let (prefix, cellar, cwd, env) = match install {
-            Some(ctx) => (ctx.homebrew_prefix.clone(), ctx.cellar.clone(), ctx.build_dir.clone(), ctx.env.clone()),
-            None => (PathBuf::from("$HOMEBREW_PREFIX"), PathBuf::from("$HOMEBREW_CELLAR"), PathBuf::new(), Vec::new()),
+            Some(ctx) => (
+                ctx.homebrew_prefix.clone(),
+                ctx.cellar.clone(),
+                ctx.build_dir.clone(),
+                ctx.env.clone(),
+            ),
+            None => (
+                PathBuf::from("$HOMEBREW_PREFIX"),
+                PathBuf::from("$HOMEBREW_CELLAR"),
+                PathBuf::new(),
+                Vec::new(),
+            ),
         };
         Interp {
             host,
@@ -177,8 +196,15 @@ impl<'a> Interp<'a> {
 
     /// Whether `on_<name>` applies on this host. `None` if `name` is not an
     /// `on_*` condition.
-    pub(crate) fn on_condition(&self, name: &str, args: &Args<'a>, line: usize) -> Result<Option<bool>, Flow<'a>> {
-        let Some(cond) = name.strip_prefix("on_") else { return Ok(None) };
+    pub(crate) fn on_condition(
+        &self,
+        name: &str,
+        args: &Args<'a>,
+        line: usize,
+    ) -> Result<Option<bool>, Flow<'a>> {
+        let Some(cond) = name.strip_prefix("on_") else {
+            return Ok(None);
+        };
         let yes = match cond {
             "macos" => self.is_mac(),
             "linux" => !self.is_mac(),
@@ -216,7 +242,9 @@ impl<'a> Interp<'a> {
                         other => {
                             return Err(invalid(
                                 line,
-                                format!("`on_{release} :{other}` is not valid; use `:or_newer`, `:or_older` or no argument"),
+                                format!(
+                                    "`on_{release} :{other}` is not valid; use `:or_newer`, `:or_older` or no argument"
+                                ),
                             ));
                         }
                     }),
@@ -228,9 +256,17 @@ impl<'a> Interp<'a> {
         Ok(Some(yes))
     }
 
-    fn macos_condition(&self, release: &str, or: Option<&str>, line: usize) -> Result<bool, Flow<'a>> {
+    fn macos_condition(
+        &self,
+        release: &str,
+        or: Option<&str>,
+        line: usize,
+    ) -> Result<bool, Flow<'a>> {
         let Some(base) = macos_release(release) else {
-            return Err(invalid(line, format!("`{release}` is not a macOS release name Homebrew knows")));
+            return Err(invalid(
+                line,
+                format!("`{release}` is not a macOS release name Homebrew knows"),
+            ));
         };
         if !self.is_mac() {
             return Ok(false);
@@ -247,7 +283,14 @@ impl<'a> Interp<'a> {
 
     pub(crate) fn text(&self, v: &Value<'a>, line: usize, what: &str) -> Result<String, Flow<'a>> {
         v.as_text().ok_or_else(|| {
-            invalid(line, format!("{what} must be a string, but the file passed {} `{}`", v.type_name(), v.inspect()))
+            invalid(
+                line,
+                format!(
+                    "{what} must be a string, but the file passed {} `{}`",
+                    v.type_name(),
+                    v.inspect()
+                ),
+            )
         })
     }
 
@@ -274,7 +317,9 @@ impl<'a> Interp<'a> {
             Kind::Interp(parts) => Ok(Value::str(self.interpolate(parts, scope)?)),
             Kind::Sym(s) => Ok(Value::sym(s)),
             Kind::DSym(parts) => Ok(Value::sym(self.interpolate(parts, scope)?)),
-            Kind::Regex(parts) => Ok(Value::Regex(Rc::from(self.interpolate(parts, scope)?.as_str()))),
+            Kind::Regex(parts) => Ok(Value::Regex(Rc::from(
+                self.interpolate(parts, scope)?.as_str(),
+            ))),
             Kind::Array(items) => {
                 let args = self.eval_args(items, scope)?;
                 Ok(Value::array(args.all()))
@@ -282,14 +327,23 @@ impl<'a> Interp<'a> {
             Kind::Hash { pairs, .. } => self.eval_hash(pairs, scope),
             Kind::Var(name) => Ok(Scope::get(scope, name).unwrap_or(Value::Nil)),
             Kind::IVar(name) => Ok(self.ivars.get(name).cloned().unwrap_or(Value::Nil)),
-            Kind::Const { scope: cscope, name } => {
+            Kind::Const {
+                scope: cscope,
+                name,
+            } => {
                 let parent = match cscope {
                     Some(s) => Some(self.eval(s, scope)?),
                     None => None,
                 };
                 self.constant(parent, name, line)
             }
-            Kind::Call { recv, name, args, block, safe_nav } => {
+            Kind::Call {
+                recv,
+                name,
+                args,
+                block,
+                safe_nav,
+            } => {
                 if recv.is_none()
                     && args.is_empty()
                     && block.is_none()
@@ -323,9 +377,10 @@ impl<'a> Interp<'a> {
                     other => other,
                 }
             }
-            Kind::Splat(_) | Kind::DoubleSplat(_) | Kind::BlockPass(_) => {
-                Err(invalid(line, "`*`, `**` and `&` may only appear in argument lists"))
-            }
+            Kind::Splat(_) | Kind::DoubleSplat(_) | Kind::BlockPass(_) => Err(invalid(
+                line,
+                "`*`, `**` and `&` may only appear in argument lists",
+            )),
             Kind::Assign { name, value } => {
                 let v = self.eval(value, scope)?;
                 Scope::set(scope, name, v.clone());
@@ -346,23 +401,47 @@ impl<'a> Interp<'a> {
                 let mut a = self.eval_args(args, scope)?.all();
                 let v = self.eval(value, scope)?;
                 a.push(v.clone());
-                self.call_method(r, "[]=", Args { pos: a, ..Args::default() }, line)?;
+                self.call_method(
+                    r,
+                    "[]=",
+                    Args {
+                        pos: a,
+                        ..Args::default()
+                    },
+                    line,
+                )?;
                 Ok(v)
             }
             Kind::AttrAssign { recv, name, value } => {
                 let r = self.eval(recv, scope)?;
                 let v = self.eval(value, scope)?;
-                self.call_method(r, &format!("{name}="), Args { pos: vec![v.clone()], ..Args::default() }, line)?;
+                self.call_method(
+                    r,
+                    &format!("{name}="),
+                    Args {
+                        pos: vec![v.clone()],
+                        ..Args::default()
+                    },
+                    line,
+                )?;
                 Ok(v)
             }
             Kind::OpAssign { target, op, value } => self.op_assign(target, op, value, scope, line),
             Kind::And(a, b) => {
                 let l = self.eval(a, scope)?;
-                if l.truthy() { self.eval(b, scope) } else { Ok(l) }
+                if l.truthy() {
+                    self.eval(b, scope)
+                } else {
+                    Ok(l)
+                }
             }
             Kind::Or(a, b) => {
                 let l = self.eval(a, scope)?;
-                if l.truthy() { Ok(l) } else { self.eval(b, scope) }
+                if l.truthy() {
+                    Ok(l)
+                } else {
+                    self.eval(b, scope)
+                }
             }
             Kind::Not(a) => Ok(Value::Bool(!self.eval(a, scope)?.truthy())),
             Kind::If { cond, then, els } => {
@@ -372,7 +451,11 @@ impl<'a> Interp<'a> {
                     self.eval_body(els, scope)
                 }
             }
-            Kind::Case { subject, whens, els } => {
+            Kind::Case {
+                subject,
+                whens,
+                els,
+            } => {
                 let subject = match subject {
                     Some(s) => Some(self.eval(s, scope)?),
                     None => None,
@@ -407,7 +490,10 @@ impl<'a> Interp<'a> {
                     }
                     guard += 1;
                     if guard > 1_000_000 {
-                        return Err(invalid(line, "loop ran more than 1,000,000 times; stopping"));
+                        return Err(invalid(
+                            line,
+                            "loop ran more than 1,000,000 times; stopping",
+                        ));
                     }
                     match self.eval_body(body, scope) {
                         Ok(_) | Err(Flow::Next(_)) => {}
@@ -421,7 +507,11 @@ impl<'a> Interp<'a> {
                 self.methods.insert(name.clone(), Method::Def(params, body));
                 Ok(Value::sym(name))
             }
-            Kind::Class { name, superclass, body } => self.eval_class(name, superclass.as_deref(), body, line, scope),
+            Kind::Class {
+                name,
+                superclass,
+                body,
+            } => self.eval_class(name, superclass.as_deref(), body, line, scope),
             Kind::Return(v) => {
                 let v = match v {
                     Some(v) => self.eval(v, scope)?,
@@ -448,7 +538,11 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn interpolate(&mut self, parts: &'a [Node], scope: &Shared<Scope<'a>>) -> Result<String, Flow<'a>> {
+    fn interpolate(
+        &mut self,
+        parts: &'a [Node],
+        scope: &Shared<Scope<'a>>,
+    ) -> Result<String, Flow<'a>> {
         let mut out = String::new();
         for p in parts {
             match &p.kind {
@@ -477,7 +571,11 @@ impl<'a> Interp<'a> {
         Ok(Value::hash(out))
     }
 
-    pub(crate) fn eval_args(&mut self, args: &'a [Node], scope: &Shared<Scope<'a>>) -> Result<Args<'a>, Flow<'a>> {
+    pub(crate) fn eval_args(
+        &mut self,
+        args: &'a [Node],
+        scope: &Shared<Scope<'a>>,
+    ) -> Result<Args<'a>, Flow<'a>> {
         let mut out = Args::default();
         for a in args {
             match &a.kind {
@@ -495,10 +593,16 @@ impl<'a> Interp<'a> {
                     Value::Sym(s) => out.block = Some(BlockArg::Sym(s)),
                     Value::Nil => {}
                     other => {
-                        return Err(invalid(a.line, format!("`&` needs a block or a symbol, not {}", other.type_name())));
+                        return Err(invalid(
+                            a.line,
+                            format!("`&` needs a block or a symbol, not {}", other.type_name()),
+                        ));
                     }
                 },
-                Kind::Hash { pairs, braces: false } => {
+                Kind::Hash {
+                    pairs,
+                    braces: false,
+                } => {
                     let v = self.eval_hash(pairs, scope)?;
                     out.kw = Some(merge_kw(out.kw.take(), v));
                 }
@@ -508,19 +612,54 @@ impl<'a> Interp<'a> {
         Ok(out)
     }
 
-    fn op_assign(&mut self, target: &'a Node, op: &str, value: &'a Node, scope: &Shared<Scope<'a>>, line: usize) -> R<'a> {
+    fn op_assign(
+        &mut self,
+        target: &'a Node,
+        op: &str,
+        value: &'a Node,
+        scope: &Shared<Scope<'a>>,
+        line: usize,
+    ) -> R<'a> {
         // Evaluate the receiver and index once.
         let (current, place): (Value<'a>, Place<'a>) = match &target.kind {
-            Kind::Var(name) => (Scope::get(scope, name).unwrap_or(Value::Nil), Place::Var(name)),
-            Kind::IVar(name) => (self.ivars.get(name).cloned().unwrap_or(Value::Nil), Place::IVar(name)),
-            Kind::Const { scope: None, name } => (self.consts.get(name).cloned().unwrap_or(Value::Nil), Place::Const(name)),
-            Kind::Call { recv: Some(recv), name, args, .. } if name == "[]" => {
+            Kind::Var(name) => (
+                Scope::get(scope, name).unwrap_or(Value::Nil),
+                Place::Var(name),
+            ),
+            Kind::IVar(name) => (
+                self.ivars.get(name).cloned().unwrap_or(Value::Nil),
+                Place::IVar(name),
+            ),
+            Kind::Const { scope: None, name } => (
+                self.consts.get(name).cloned().unwrap_or(Value::Nil),
+                Place::Const(name),
+            ),
+            Kind::Call {
+                recv: Some(recv),
+                name,
+                args,
+                ..
+            } if name == "[]" => {
                 let r = self.eval(recv, scope)?;
                 let a = self.eval_args(args, scope)?.all();
-                let cur = self.call_method(r.clone(), "[]", Args { pos: a.clone(), ..Args::default() }, line)?;
+                let cur = self.call_method(
+                    r.clone(),
+                    "[]",
+                    Args {
+                        pos: a.clone(),
+                        ..Args::default()
+                    },
+                    line,
+                )?;
                 (cur, Place::Index(r, a))
             }
-            _ => return Err(unsupported(line, &format!("`{op}=` on this target"), "local variables, instance variables, constants and `x[i]`")),
+            _ => {
+                return Err(unsupported(
+                    line,
+                    &format!("`{op}=` on this target"),
+                    "local variables, instance variables, constants and `x[i]`",
+                ));
+            }
         };
         let new = match op {
             "||" => {
@@ -537,7 +676,15 @@ impl<'a> Interp<'a> {
             }
             _ => {
                 let rhs = self.eval(value, scope)?;
-                self.call_method(current, op, Args { pos: vec![rhs], ..Args::default() }, line)?
+                self.call_method(
+                    current,
+                    op,
+                    Args {
+                        pos: vec![rhs],
+                        ..Args::default()
+                    },
+                    line,
+                )?
             }
         };
         match place {
@@ -550,7 +697,15 @@ impl<'a> Interp<'a> {
             }
             Place::Index(r, mut a) => {
                 a.push(new.clone());
-                self.call_method(r, "[]=", Args { pos: a, ..Args::default() }, line)?;
+                self.call_method(
+                    r,
+                    "[]=",
+                    Args {
+                        pos: a,
+                        ..Args::default()
+                    },
+                    line,
+                )?;
             }
         }
         Ok(new)
@@ -563,13 +718,24 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn eval_class(&mut self, name: &str, superclass: Option<&'a Node>, body: &'a [Node], line: usize, _scope: &Shared<Scope<'a>>) -> R<'a> {
+    fn eval_class(
+        &mut self,
+        name: &str,
+        superclass: Option<&'a Node>,
+        body: &'a [Node],
+        line: usize,
+        _scope: &Shared<Scope<'a>>,
+    ) -> R<'a> {
         let is_formula = matches!(
             superclass.map(|s| &s.kind),
             Some(Kind::Const { scope: None, name }) if name == "Formula"
         );
         if !is_formula || !matches!(self.dsl, Dsl::Formula(_)) {
-            return Err(unsupported(line, &format!("`class {name}`"), "one `class Name < Formula` per formula file"));
+            return Err(unsupported(
+                line,
+                &format!("`class {name}`"),
+                "one `class Name < Formula` per formula file",
+            ));
         }
         if let Dsl::Formula(st) = &mut self.dsl {
             st.class_name = Some(name.to_string());
@@ -582,12 +748,25 @@ impl<'a> Interp<'a> {
     // ----- calls -----
 
     /// Call a block with arguments, using Ruby's block parameter rules.
-    pub(crate) fn yield_block(&mut self, blk: &BlockArg<'a>, args: Vec<Value<'a>>, line: usize) -> R<'a> {
+    pub(crate) fn yield_block(
+        &mut self,
+        blk: &BlockArg<'a>,
+        args: Vec<Value<'a>>,
+        line: usize,
+    ) -> R<'a> {
         match blk {
             BlockArg::Sym(name) => {
                 let mut args = args.into_iter();
                 let recv = args.next().unwrap_or(Value::Nil);
-                self.call_method(recv, name, Args { pos: args.collect(), ..Args::default() }, line)
+                self.call_method(
+                    recv,
+                    name,
+                    Args {
+                        pos: args.collect(),
+                        ..Args::default()
+                    },
+                    line,
+                )
             }
             BlockArg::Closure(c) => {
                 let scope = Scope::child(&c.scope);
@@ -600,8 +779,21 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn bind_block_params(&mut self, params: &'a [Param], mut args: Vec<Value<'a>>, scope: &Shared<Scope<'a>>) -> Result<(), Flow<'a>> {
-        let positional = params.iter().filter(|p| matches!(p, Param::Req(_) | Param::Opt(..) | Param::Destructure(_) | Param::Rest(_))).count();
+    fn bind_block_params(
+        &mut self,
+        params: &'a [Param],
+        mut args: Vec<Value<'a>>,
+        scope: &Shared<Scope<'a>>,
+    ) -> Result<(), Flow<'a>> {
+        let positional = params
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p,
+                    Param::Req(_) | Param::Opt(..) | Param::Destructure(_) | Param::Rest(_)
+                )
+            })
+            .count();
         if positional > 1
             && args.len() == 1
             && let Value::Array(items) = &args[0]
@@ -620,7 +812,9 @@ impl<'a> Interp<'a> {
                     };
                     Scope::define(scope, name, v);
                 }
-                Param::Rest(name) => Scope::define(scope, name, Value::array(it.by_ref().collect())),
+                Param::Rest(name) => {
+                    Scope::define(scope, name, Value::array(it.by_ref().collect()))
+                }
                 Param::Destructure(names) => {
                     let items = match it.next() {
                         Some(Value::Array(a)) => a.borrow().clone(),
@@ -631,17 +825,28 @@ impl<'a> Interp<'a> {
                         Scope::define(scope, n, items.get(i).cloned().unwrap_or(Value::Nil));
                     }
                 }
-                Param::Key(name, _) | Param::KeyRest(name) | Param::Block(name) => Scope::define(scope, name, Value::Nil),
+                Param::Key(name, _) | Param::KeyRest(name) | Param::Block(name) => {
+                    Scope::define(scope, name, Value::Nil)
+                }
             }
         }
         Ok(())
     }
 
-    pub(crate) fn call_user(&mut self, name: &str, m: Method<'a>, args: Args<'a>, line: usize) -> R<'a> {
+    pub(crate) fn call_user(
+        &mut self,
+        name: &str,
+        m: Method<'a>,
+        args: Args<'a>,
+        line: usize,
+    ) -> R<'a> {
         self.depth += 1;
         if self.depth > 200 {
             self.depth -= 1;
-            return Err(invalid(line, format!("`{name}` recursed more than 200 levels deep")));
+            return Err(invalid(
+                line,
+                format!("`{name}` recursed more than 200 levels deep"),
+            ));
         }
         let r = match m {
             Method::Proc(c) => self.yield_block(&BlockArg::Closure(c), args.all(), line),
@@ -661,16 +866,36 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn bind_method_params(&mut self, name: &str, params: &'a [Param], args: Args<'a>, scope: &Shared<Scope<'a>>, line: usize) -> Result<(), Flow<'a>> {
-        let takes_kw = params.iter().any(|p| matches!(p, Param::Key(..) | Param::KeyRest(_)));
-        let pos = if takes_kw { args.pos.clone() } else { args.all() };
+    fn bind_method_params(
+        &mut self,
+        name: &str,
+        params: &'a [Param],
+        args: Args<'a>,
+        scope: &Shared<Scope<'a>>,
+        line: usize,
+    ) -> Result<(), Flow<'a>> {
+        let takes_kw = params
+            .iter()
+            .any(|p| matches!(p, Param::Key(..) | Param::KeyRest(_)));
+        let pos = if takes_kw {
+            args.pos.clone()
+        } else {
+            args.all()
+        };
         let required = params.iter().filter(|p| matches!(p, Param::Req(_))).count();
-        let optional = params.iter().filter(|p| matches!(p, Param::Opt(..))).count();
+        let optional = params
+            .iter()
+            .filter(|p| matches!(p, Param::Opt(..)))
+            .count();
         let rest = params.iter().any(|p| matches!(p, Param::Rest(_)));
         if pos.len() < required || (!rest && pos.len() > required + optional) {
             return Err(invalid(
                 line,
-                format!("`{name}` takes {required}{} arguments, but the call passed {}", if rest { "+" } else { "" }, pos.len()),
+                format!(
+                    "`{name}` takes {required}{} arguments, but the call passed {}",
+                    if rest { "+" } else { "" },
+                    pos.len()
+                ),
             ));
         }
         let mut extra_opt = pos.len() - required;
@@ -693,12 +918,21 @@ impl<'a> Interp<'a> {
                         Some(v) => v,
                         None => match default {
                             Some(d) => self.eval(d, scope)?,
-                            None => return Err(invalid(line, format!("`{name}` needs the keyword argument `{n}:`"))),
+                            None => {
+                                return Err(invalid(
+                                    line,
+                                    format!("`{name}` needs the keyword argument `{n}:`"),
+                                ));
+                            }
                         },
                     };
                     Scope::define(scope, n, v);
                 }
-                Param::KeyRest(n) => Scope::define(scope, n, args.kw.clone().unwrap_or_else(|| Value::hash(Vec::new()))),
+                Param::KeyRest(n) => Scope::define(
+                    scope,
+                    n,
+                    args.kw.clone().unwrap_or_else(|| Value::hash(Vec::new())),
+                ),
                 Param::Block(n) => {
                     let v = match &args.block {
                         Some(BlockArg::Closure(c)) => Value::Proc(c.clone()),
@@ -706,7 +940,9 @@ impl<'a> Interp<'a> {
                     };
                     Scope::define(scope, n, v);
                 }
-                Param::Destructure(_) => return Err(unsupported(line, "destructuring method parameters", "")),
+                Param::Destructure(_) => {
+                    return Err(unsupported(line, "destructuring method parameters", ""));
+                }
             }
         }
         Ok(())
@@ -714,7 +950,13 @@ impl<'a> Interp<'a> {
 
     /// A call without an explicit receiver: user methods, then the active
     /// DSL, then Kernel functions.
-    pub(crate) fn call_fn(&mut self, name: &str, mut args: Args<'a>, line: usize, scope: &Shared<Scope<'a>>) -> R<'a> {
+    pub(crate) fn call_fn(
+        &mut self,
+        name: &str,
+        mut args: Args<'a>,
+        line: usize,
+        scope: &Shared<Scope<'a>>,
+    ) -> R<'a> {
         if let Some(m) = self.methods.get(name).cloned() {
             return self.call_user(name, m, args, line);
         }
@@ -743,20 +985,40 @@ impl<'a> Interp<'a> {
             }
         };
         match name {
-            "require" | "require_relative" if args.pos.first().is_some_and(|v| matches!(v, Value::Str(_))) => {
+            "require" | "require_relative"
+                if args.pos.first().is_some_and(|v| matches!(v, Value::Str(_))) =>
+            {
                 if name == "require_relative" {
-                    return Err(unsupported(line, "`require_relative` (loading other Ruby files from the tap)", ""));
+                    return Err(unsupported(
+                        line,
+                        "`require_relative` (loading other Ruby files from the tap)",
+                        "",
+                    ));
                 }
                 Ok(Value::Bool(true))
             }
             "puts" | "print" | "p" | "pp" => {
                 for v in &args.pos {
-                    eprintln!("{}", if name == "p" || name == "pp" { v.inspect() } else { v.to_s() });
+                    eprintln!(
+                        "{}",
+                        if name == "p" || name == "pp" {
+                            v.inspect()
+                        } else {
+                            v.to_s()
+                        }
+                    );
                 }
                 Ok(Value::Nil)
             }
             "ohai" | "oh1" => {
-                eprintln!("==> {}", args.pos.iter().map(Value::to_s).collect::<Vec<_>>().join(" "));
+                eprintln!(
+                    "==> {}",
+                    args.pos
+                        .iter()
+                        .map(Value::to_s)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
                 Ok(Value::Nil)
             }
             "opoo" => {
@@ -781,18 +1043,22 @@ impl<'a> Interp<'a> {
             "Array" => Ok(match args.pos.into_iter().next() {
                 Some(Value::Array(a)) => Value::Array(a),
                 Some(Value::Nil) | None => Value::array(Vec::new()),
-                Some(Value::Hash(h)) => Value::array(h.borrow().iter().map(|(k, v)| Value::array(vec![k.clone(), v.clone()])).collect()),
+                Some(Value::Hash(h)) => Value::array(
+                    h.borrow()
+                        .iter()
+                        .map(|(k, v)| Value::array(vec![k.clone(), v.clone()]))
+                        .collect(),
+                ),
                 Some(v) => Value::array(vec![v]),
             }),
-            "String" => Ok(Value::str(args.pos.first().map(Value::to_s).unwrap_or_default())),
+            "String" => Ok(Value::str(
+                args.pos.first().map(Value::to_s).unwrap_or_default(),
+            )),
             "Integer" => match args.pos.first() {
                 Some(Value::Int(i)) => Ok(Value::Int(*i)),
-                Some(v) => v
-                    .to_s()
-                    .trim()
-                    .parse()
-                    .map(Value::Int)
-                    .map_err(|_| invalid(line, format!("`Integer({})` is not a number", v.inspect()))),
+                Some(v) => v.to_s().trim().parse().map(Value::Int).map_err(|_| {
+                    invalid(line, format!("`Integer({})` is not a number", v.inspect()))
+                }),
                 None => Err(invalid(line, "`Integer` needs an argument")),
             },
             "format" | "sprintf" => {
@@ -800,7 +1066,9 @@ impl<'a> Interp<'a> {
                 Ok(Value::str(format_string(&fmt, &args.pos[1..], line)?))
             }
             "block_given?" => Ok(Value::Bool(false)),
-            "binding" | "eval" | "instance_eval" | "class_eval" | "send" | "public_send" | "lambda" | "proc" | "loop" | "exit" | "exit!" | "sleep" | "fork" | "exec" | "spawn" | "at_exit" | "catch" | "throw" | "rand" | "gets" | "open" | "load" => {
+            "binding" | "eval" | "instance_eval" | "class_eval" | "send" | "public_send"
+            | "lambda" | "proc" | "loop" | "exit" | "exit!" | "sleep" | "fork" | "exec"
+            | "spawn" | "at_exit" | "catch" | "throw" | "rand" | "gets" | "open" | "load" => {
                 Err(unsupported(line, &format!("`{name}`"), ""))
             }
             _ => Err(unsupported(
@@ -836,7 +1104,9 @@ impl<'a> Interp<'a> {
                     "Integer" => Value::Module("Integer"),
                     "Float" => Value::Module("Float"),
                     "NilClass" => Value::Module("nil"),
-                    "RuntimeError" | "StandardError" | "ArgumentError" => Value::Module("RuntimeError"),
+                    "RuntimeError" | "StandardError" | "ArgumentError" => {
+                        Value::Module("RuntimeError")
+                    }
                     "HOMEBREW_PREFIX" => Value::path(self.prefix.clone()),
                     "HOMEBREW_CELLAR" => Value::path(self.cellar.clone()),
                     _ => {
@@ -850,13 +1120,27 @@ impl<'a> Interp<'a> {
             }
             Some(Value::Module("Hardware")) if name == "CPU" => Ok(Value::Module("Hardware::CPU")),
             Some(Value::Module("OS")) if name == "Mac" => Ok(Value::Module("MacOS")),
-            Some(Value::Module(m)) => Err(unsupported(line, &format!("the constant `{m}::{name}`"), "Hardware::CPU, OS::Mac")),
-            Some(other) => Err(unsupported(line, &format!("the constant `{}::{name}`", other.type_name()), "")),
+            Some(Value::Module(m)) => Err(unsupported(
+                line,
+                &format!("the constant `{m}::{name}`"),
+                "Hardware::CPU, OS::Mac",
+            )),
+            Some(other) => Err(unsupported(
+                line,
+                &format!("the constant `{}::{name}`", other.type_name()),
+                "",
+            )),
         }
     }
 
     /// Call `name` on a value.
-    pub(crate) fn call_method(&mut self, recv: Value<'a>, name: &str, args: Args<'a>, line: usize) -> R<'a> {
+    pub(crate) fn call_method(
+        &mut self,
+        recv: Value<'a>,
+        name: &str,
+        args: Args<'a>,
+        line: usize,
+    ) -> R<'a> {
         match &recv {
             Value::Str(_) | Value::Inreplace(_) => self.string_method(recv, name, args, line),
             Value::Array(_) => self.array_method(recv, name, args, line),
@@ -885,7 +1169,14 @@ impl<'a> Interp<'a> {
     }
 
     /// Methods every value has.
-    pub(crate) fn object_method(&mut self, recv: Value<'a>, name: &str, args: Args<'a>, line: usize, supported: &str) -> R<'a> {
+    pub(crate) fn object_method(
+        &mut self,
+        recv: Value<'a>,
+        name: &str,
+        args: Args<'a>,
+        line: usize,
+        supported: &str,
+    ) -> R<'a> {
         let arg0 = args.pos.first().cloned().unwrap_or(Value::Nil);
         Ok(match name {
             "nil?" => Value::Bool(matches!(recv, Value::Nil)),
@@ -897,12 +1188,20 @@ impl<'a> Interp<'a> {
             "to_a" if matches!(recv, Value::Nil) => Value::array(Vec::new()),
             "to_h" if matches!(recv, Value::Nil) => Value::hash(Vec::new()),
             "to_i" if matches!(recv, Value::Nil) => Value::Int(0),
-            "&" if matches!(recv, Value::Bool(_) | Value::Nil) => Value::Bool(recv.truthy() && arg0.truthy()),
-            "|" if matches!(recv, Value::Bool(_) | Value::Nil) => Value::Bool(recv.truthy() || arg0.truthy()),
+            "&" if matches!(recv, Value::Bool(_) | Value::Nil) => {
+                Value::Bool(recv.truthy() && arg0.truthy())
+            }
+            "|" if matches!(recv, Value::Bool(_) | Value::Nil) => {
+                Value::Bool(recv.truthy() || arg0.truthy())
+            }
             "to_sym" if matches!(recv, Value::Sym(_)) => recv,
             "to_proc" if matches!(recv, Value::Sym(_)) => recv,
-            "length" | "size" if matches!(recv, Value::Sym(_)) => Value::Int(recv.to_s().chars().count() as i64),
-            "start_with?" | "end_with?" | "upcase" | "downcase" | "<=>" | "empty?" if matches!(recv, Value::Sym(_)) => {
+            "length" | "size" if matches!(recv, Value::Sym(_)) => {
+                Value::Int(recv.to_s().chars().count() as i64)
+            }
+            "start_with?" | "end_with?" | "upcase" | "downcase" | "<=>" | "empty?"
+                if matches!(recv, Value::Sym(_)) =>
+            {
                 let r = self.string_method(Value::str(recv.to_s()), name, args, line)?;
                 match (name, r) {
                     ("upcase" | "downcase", v) => Value::sym(v.to_s()),
@@ -958,7 +1257,10 @@ impl<'a> Interp<'a> {
         let text_arg = |me: &Self, i: usize| -> Result<String, Flow<'a>> {
             match args.pos.get(i) {
                 Some(v) => me.text(v, line, &format!("argument {} of `{name}`", i + 1)),
-                None => Err(invalid(line, format!("`String#{name}` needs argument {}", i + 1))),
+                None => Err(invalid(
+                    line,
+                    format!("`String#{name}` needs argument {}", i + 1),
+                )),
             }
         };
         Ok(match name {
@@ -973,7 +1275,11 @@ impl<'a> Interp<'a> {
                 let mut hit = false;
                 for v in &args.pos {
                     let p = self.text(v, line, &format!("the argument of `{name}`"))?;
-                    hit |= if name == "start_with?" { s.starts_with(&p) } else { s.ends_with(&p) };
+                    hit |= if name == "start_with?" {
+                        s.starts_with(&p)
+                    } else {
+                        s.ends_with(&p)
+                    };
                 }
                 Value::Bool(hit)
             }
@@ -983,12 +1289,26 @@ impl<'a> Interp<'a> {
                     (Some(v), _) => self.text(v, line, &format!("the replacement of `{name}`"))?,
                     (None, Some(h)) => {
                         // `gsub(pattern, hash)` written as `gsub "a" => "b"` is not common; reject.
-                        return Err(unsupported(line, &format!("`String#{name}` with a hash ({})", h.inspect()), "`sub(pattern, replacement)`"));
+                        return Err(unsupported(
+                            line,
+                            &format!("`String#{name}` with a hash ({})", h.inspect()),
+                            "`sub(pattern, replacement)`",
+                        ));
                     }
-                    (None, None) => return Err(unsupported(line, &format!("`String#{name}` with a block"), "`sub(pattern, replacement)`")),
+                    (None, None) => {
+                        return Err(unsupported(
+                            line,
+                            &format!("`String#{name}` with a block"),
+                            "`sub(pattern, replacement)`",
+                        ));
+                    }
                 };
                 let global = name.starts_with('g');
-                let out = if global { s.replace(&pat, &rep) } else { s.replacen(&pat, &rep, 1) };
+                let out = if global {
+                    s.replace(&pat, &rep)
+                } else {
+                    s.replacen(&pat, &rep, 1)
+                };
                 if name.ends_with('!') {
                     let changed = out != s;
                     if let Value::Inreplace(buf) = &recv {
@@ -996,13 +1316,22 @@ impl<'a> Interp<'a> {
                             return Err(fail(
                                 ErrorKind::Invalid,
                                 line,
-                                format!("inreplace failed: `{pat}` was not found in the file. The formula does not match the downloaded source"),
+                                format!(
+                                    "inreplace failed: `{pat}` was not found in the file. The formula does not match the downloaded source"
+                                ),
                             ));
                         }
                         *buf.borrow_mut() = out;
                         return Ok(recv.clone());
                     }
-                    return Err(unsupported(line, &format!("`String#{name}` (strings are immutable here; use `{}`)", name.trim_end_matches('!')), ""));
+                    return Err(unsupported(
+                        line,
+                        &format!(
+                            "`String#{name}` (strings are immutable here; use `{}`)",
+                            name.trim_end_matches('!')
+                        ),
+                        "",
+                    ));
                 }
                 Value::str(out)
             }
@@ -1018,7 +1347,8 @@ impl<'a> Interp<'a> {
                         if sep == " " {
                             s.split_whitespace().map(Value::str).collect()
                         } else {
-                            let mut parts: Vec<Value<'a>> = s.splitn(limit, sep.as_str()).map(Value::str).collect();
+                            let mut parts: Vec<Value<'a>> =
+                                s.splitn(limit, sep.as_str()).map(Value::str).collect();
                             if limit == usize::MAX {
                                 while parts.last().is_some_and(|p| p.to_s().is_empty()) {
                                     parts.pop();
@@ -1038,7 +1368,11 @@ impl<'a> Interp<'a> {
                     let suffix = self.text(v, line, "the argument of `chomp`")?;
                     Value::str(s.strip_suffix(suffix.as_str()).unwrap_or(&s))
                 }
-                None => Value::str(s.strip_suffix("\r\n").or_else(|| s.strip_suffix('\n')).unwrap_or(&s)),
+                None => Value::str(
+                    s.strip_suffix("\r\n")
+                        .or_else(|| s.strip_suffix('\n'))
+                        .unwrap_or(&s),
+                ),
             },
             "delete_prefix" => {
                 let p = text_arg(self, 0)?;
@@ -1072,7 +1406,9 @@ impl<'a> Interp<'a> {
             }
             "lines" => Value::array(s.split_inclusive('\n').map(Value::str).collect()),
             "each_line" => {
-                let Some(b) = args.block.clone() else { return Err(invalid(line, "`each_line` needs a block")) };
+                let Some(b) = args.block.clone() else {
+                    return Err(invalid(line, "`each_line` needs a block"));
+                };
                 for l in s.split_inclusive('\n') {
                     self.yield_block(&b, vec![Value::str(l)], line)?;
                 }
@@ -1082,7 +1418,15 @@ impl<'a> Interp<'a> {
             "+" => Value::str(s + &text_arg(self, 0)?),
             "*" => match arg(0) {
                 Value::Int(n) if n >= 0 => Value::str(s.repeat(n as usize)),
-                other => return Err(invalid(line, format!("`String#*` needs a non-negative integer, not {}", other.inspect()))),
+                other => {
+                    return Err(invalid(
+                        line,
+                        format!(
+                            "`String#*` needs a non-negative integer, not {}",
+                            other.inspect()
+                        ),
+                    ));
+                }
             },
             "%" => {
                 let values = match arg(0) {
@@ -1122,7 +1466,13 @@ impl<'a> Interp<'a> {
                         Value::Nil
                     }
                 }
-                other => return Err(unsupported(line, &format!("`String#[]` with {}", other.type_name()), "an integer index or a substring")),
+                other => {
+                    return Err(unsupported(
+                        line,
+                        &format!("`String#[]` with {}", other.type_name()),
+                        "an integer index or a substring",
+                    ));
+                }
             },
             "index" => {
                 let p = text_arg(self, 0)?;
@@ -1145,14 +1495,24 @@ impl<'a> Interp<'a> {
                     Value::str(s)
                 } else {
                     let fill: String = pad.chars().cycle().take(width - len).collect();
-                    Value::str(if name == "ljust" { s + &fill } else { fill + &s })
+                    Value::str(if name == "ljust" {
+                        s + &fill
+                    } else {
+                        fill + &s
+                    })
                 }
             }
             "match?" | "=~" | "match" => {
                 let pat = match arg(0) {
                     Value::Regex(r) => match regex_literal(&r) {
                         Some(p) => p,
-                        None => return Err(unsupported(line, &format!("regular expression matching (`/{r}/`)"), "regexes without special characters")),
+                        None => {
+                            return Err(unsupported(
+                                line,
+                                &format!("regular expression matching (`/{r}/`)"),
+                                "regexes without special characters",
+                            ));
+                        }
                     },
                     v => self.text(&v, line, "the pattern of `match?`")?,
                 };
@@ -1194,7 +1554,13 @@ impl<'a> Interp<'a> {
                 "/" | "%" | "div" if b == 0 => return Err(invalid(line, "division by zero")),
                 "/" | "div" => return Ok(Value::Int(a.div_euclid(b))),
                 "%" => return Ok(Value::Int(a.rem_euclid(b))),
-                "**" => return u32::try_from(b).ok().and_then(|e| a.checked_pow(e)).map(Value::Int).ok_or_else(overflow),
+                "**" => {
+                    return u32::try_from(b)
+                        .ok()
+                        .and_then(|e| a.checked_pow(e))
+                        .map(Value::Int)
+                        .ok_or_else(overflow);
+                }
                 _ => {}
             }
         }
@@ -1204,7 +1570,14 @@ impl<'a> Interp<'a> {
             _ => None,
         };
         let a = as_f(&recv).unwrap_or(0.0);
-        let numeric_arg = || as_f(&arg0).ok_or_else(|| invalid(line, format!("`{name}` needs a number, not {}", arg0.inspect())));
+        let numeric_arg = || {
+            as_f(&arg0).ok_or_else(|| {
+                invalid(
+                    line,
+                    format!("`{name}` needs a number, not {}", arg0.inspect()),
+                )
+            })
+        };
         Ok(match name {
             "+" => Value::Float(a + numeric_arg()?),
             "-" => Value::Float(a - numeric_arg()?),
@@ -1236,26 +1609,43 @@ impl<'a> Interp<'a> {
             "succ" | "next" => Value::Int(a as i64 + 1),
             "pred" => Value::Int(a as i64 - 1),
             "times" => {
-                let Some(b) = args.block.clone() else { return Err(invalid(line, "`times` needs a block")) };
+                let Some(b) = args.block.clone() else {
+                    return Err(invalid(line, "`times` needs a block"));
+                };
                 for i in 0..(a as i64) {
                     self.yield_block(&b, vec![Value::Int(i)], line)?;
                 }
                 recv
             }
-            _ => return self.object_method(recv, name, args, line, "+, -, *, /, %, **, <, <=, >, >=, <=>, to_s, to_i, to_f, abs, round, zero?, times"),
+            _ => return self.object_method(
+                recv,
+                name,
+                args,
+                line,
+                "+, -, *, /, %, **, <, <=, >, >=, <=>, to_s, to_i, to_f, abs, round, zero?, times",
+            ),
         })
     }
 
     fn array_method(&mut self, recv: Value<'a>, name: &str, args: Args<'a>, line: usize) -> R<'a> {
-        let Value::Array(arr) = &recv else { unreachable!("array_method on non-array") };
+        let Value::Array(arr) = &recv else {
+            unreachable!("array_method on non-array")
+        };
         let items: Vec<Value<'a>> = arr.borrow().clone();
         let arg0 = args.pos.first().cloned().unwrap_or(Value::Nil);
         let block = args.block.clone();
-        let need_block = || block.clone().ok_or_else(|| invalid(line, format!("`Array#{name}` needs a block")));
+        let need_block = || {
+            block
+                .clone()
+                .ok_or_else(|| invalid(line, format!("`Array#{name}` needs a block")))
+        };
         let other_items = |v: &Value<'a>| -> Result<Vec<Value<'a>>, Flow<'a>> {
             match v {
                 Value::Array(a) => Ok(a.borrow().clone()),
-                other => Err(invalid(line, format!("`Array#{name}` needs an array, not {}", other.type_name()))),
+                other => Err(invalid(
+                    line,
+                    format!("`Array#{name}` needs an array, not {}", other.type_name()),
+                )),
             }
         };
         Ok(match name {
@@ -1270,7 +1660,9 @@ impl<'a> Interp<'a> {
                     }
                     Value::Int(n)
                 }
-                (None, Some(v)) => Value::Int(items.iter().filter(|i| i.eq_value(v)).count() as i64),
+                (None, Some(v)) => {
+                    Value::Int(items.iter().filter(|i| i.eq_value(v)).count() as i64)
+                }
                 (None, None) => Value::Int(items.len() as i64),
             },
             "empty?" => Value::Bool(items.is_empty()),
@@ -1294,10 +1686,20 @@ impl<'a> Interp<'a> {
             "first" | "last" => match arg0 {
                 Value::Int(n) => {
                     let n = (n.max(0) as usize).min(items.len());
-                    let slice = if name == "first" { &items[..n] } else { &items[items.len() - n..] };
+                    let slice = if name == "first" {
+                        &items[..n]
+                    } else {
+                        &items[items.len() - n..]
+                    };
                     Value::array(slice.to_vec())
                 }
-                _ => (if name == "first" { items.first() } else { items.last() }).cloned().unwrap_or(Value::Nil),
+                _ => (if name == "first" {
+                    items.first()
+                } else {
+                    items.last()
+                })
+                .cloned()
+                .unwrap_or(Value::Nil),
             },
             "each" => {
                 let b = need_block()?;
@@ -1320,7 +1722,8 @@ impl<'a> Interp<'a> {
                 }
                 arg0
             }
-            "map" | "collect" | "flat_map" | "filter_map" | "select" | "filter" | "reject" | "find" | "detect" | "find_index" | "sort_by" | "partition" | "group_by" => {
+            "map" | "collect" | "flat_map" | "filter_map" | "select" | "filter" | "reject"
+            | "find" | "detect" | "find_index" | "sort_by" | "partition" | "group_by" => {
                 let b = need_block()?;
                 let mut out = Vec::new();
                 let mut keyed = Vec::new();
@@ -1377,7 +1780,8 @@ impl<'a> Interp<'a> {
                         Value::array(keyed.into_iter().map(|(_, v)| v).collect())
                     }
                     "partition" => {
-                        let (yes, no): (Vec<_>, Vec<_>) = keyed.into_iter().partition(|(k, _)| k.truthy());
+                        let (yes, no): (Vec<_>, Vec<_>) =
+                            keyed.into_iter().partition(|(k, _)| k.truthy());
                         Value::array(vec![
                             Value::array(yes.into_iter().map(|(_, v)| v).collect()),
                             Value::array(no.into_iter().map(|(_, v)| v).collect()),
@@ -1415,7 +1819,12 @@ impl<'a> Interp<'a> {
                 flatten_into(&items, &mut flat);
                 Value::array(flat)
             }
-            "compact" => Value::array(items.into_iter().filter(|i| !matches!(i, Value::Nil)).collect()),
+            "compact" => Value::array(
+                items
+                    .into_iter()
+                    .filter(|i| !matches!(i, Value::Nil))
+                    .collect(),
+            ),
             "uniq" => {
                 let mut out: Vec<Value<'a>> = Vec::new();
                 for i in items {
@@ -1435,7 +1844,10 @@ impl<'a> Interp<'a> {
                     })
                 });
                 if !ok {
-                    return Err(invalid(line, format!("`Array#{name}` cannot compare these elements")));
+                    return Err(invalid(
+                        line,
+                        format!("`Array#{name}` cannot compare these elements"),
+                    ));
                 }
                 match name {
                     "min" => sorted.first().cloned().unwrap_or(Value::Nil),
@@ -1449,7 +1861,11 @@ impl<'a> Interp<'a> {
                     Value::Int(n) => (n.max(0) as usize).min(items.len()),
                     _ => return Err(invalid(line, format!("`Array#{name}` needs an integer"))),
                 };
-                Value::array(if name == "take" { items[..n].to_vec() } else { items[n..].to_vec() })
+                Value::array(if name == "take" {
+                    items[..n].to_vec()
+                } else {
+                    items[n..].to_vec()
+                })
             }
             "sum" => {
                 let mut acc = match args.pos.first() {
@@ -1457,7 +1873,15 @@ impl<'a> Interp<'a> {
                     None => Value::Int(0),
                 };
                 for i in items {
-                    acc = self.call_method(acc, "+", Args { pos: vec![i], ..Args::default() }, line)?;
+                    acc = self.call_method(
+                        acc,
+                        "+",
+                        Args {
+                            pos: vec![i],
+                            ..Args::default()
+                        },
+                        line,
+                    )?;
                 }
                 acc
             }
@@ -1468,11 +1892,24 @@ impl<'a> Interp<'a> {
                     (_, [init, Value::Sym(op)]) => (init.clone(), Some(op.clone())),
                     (Some(_), [init]) => (init.clone(), None),
                     (Some(_), []) => (it.next().unwrap_or(Value::Nil), None),
-                    _ => return Err(invalid(line, format!("`{name}` needs a block or an operator symbol"))),
+                    _ => {
+                        return Err(invalid(
+                            line,
+                            format!("`{name}` needs a block or an operator symbol"),
+                        ));
+                    }
                 };
                 for i in it {
                     acc = match (&op, &block) {
-                        (Some(op), _) => self.call_method(acc, op, Args { pos: vec![i], ..Args::default() }, line)?,
+                        (Some(op), _) => self.call_method(
+                            acc,
+                            op,
+                            Args {
+                                pos: vec![i],
+                                ..Args::default()
+                            },
+                            line,
+                        )?,
                         (None, Some(b)) => self.yield_block(b, vec![acc, i], line)?,
                         (None, None) => unreachable!("checked above"),
                     };
@@ -1486,11 +1923,21 @@ impl<'a> Interp<'a> {
             }
             "-" => {
                 let other = other_items(&arg0)?;
-                Value::array(items.into_iter().filter(|i| !other.iter().any(|o| o.eq_value(i))).collect())
+                Value::array(
+                    items
+                        .into_iter()
+                        .filter(|i| !other.iter().any(|o| o.eq_value(i)))
+                        .collect(),
+                )
             }
             "&" => {
                 let other = other_items(&arg0)?;
-                Value::array(items.into_iter().filter(|i| other.iter().any(|o| o.eq_value(i))).collect())
+                Value::array(
+                    items
+                        .into_iter()
+                        .filter(|i| other.iter().any(|o| o.eq_value(i)))
+                        .collect(),
+                )
             }
             "|" => {
                 let mut out: Vec<Value<'a>> = Vec::new();
@@ -1502,8 +1949,16 @@ impl<'a> Interp<'a> {
                 Value::array(out)
             }
             "*" => match &arg0 {
-                Value::Str(sep) => Value::str(items.iter().map(Value::to_s).collect::<Vec<_>>().join(sep)),
-                _ => return Err(unsupported(line, "`Array#*` with a number", "`array * \"sep\"`")),
+                Value::Str(sep) => {
+                    Value::str(items.iter().map(Value::to_s).collect::<Vec<_>>().join(sep))
+                }
+                _ => {
+                    return Err(unsupported(
+                        line,
+                        "`Array#*` with a number",
+                        "`array * \"sep\"`",
+                    ));
+                }
             },
             "<<" | "push" | "append" => {
                 arr.borrow_mut().extend(args.pos.iter().cloned());
@@ -1531,7 +1986,11 @@ impl<'a> Interp<'a> {
             "pop" => arr.borrow_mut().pop().unwrap_or(Value::Nil),
             "shift" => {
                 let mut b = arr.borrow_mut();
-                if b.is_empty() { Value::Nil } else { b.remove(0) }
+                if b.is_empty() {
+                    Value::Nil
+                } else {
+                    b.remove(0)
+                }
             }
             "[]" | "at" | "fetch" => match arg0 {
                 Value::Int(i) => {
@@ -1540,12 +1999,26 @@ impl<'a> Interp<'a> {
                         Some(v) => v.clone(),
                         None if name == "fetch" => match args.pos.get(1) {
                             Some(d) => d.clone(),
-                            None => return Err(invalid(line, format!("index {i} is outside the array of {} elements", items.len()))),
+                            None => {
+                                return Err(invalid(
+                                    line,
+                                    format!(
+                                        "index {i} is outside the array of {} elements",
+                                        items.len()
+                                    ),
+                                ));
+                            }
                         },
                         None => Value::Nil,
                     }
                 }
-                other => return Err(unsupported(line, &format!("`Array#[]` with {}", other.type_name()), "an integer index")),
+                other => {
+                    return Err(unsupported(
+                        line,
+                        &format!("`Array#[]` with {}", other.type_name()),
+                        "an integer index",
+                    ));
+                }
             },
             "[]=" => match (args.pos.first(), args.pos.get(1)) {
                 (Some(Value::Int(i)), Some(v)) => {
@@ -1566,7 +2039,15 @@ impl<'a> Interp<'a> {
             "dig" => {
                 let mut cur = recv.clone();
                 for k in &args.pos {
-                    cur = self.call_method(cur, "[]", Args { pos: vec![k.clone()], ..Args::default() }, line)?;
+                    cur = self.call_method(
+                        cur,
+                        "[]",
+                        Args {
+                            pos: vec![k.clone()],
+                            ..Args::default()
+                        },
+                        line,
+                    )?;
                     if matches!(cur, Value::Nil) {
                         break;
                     }
@@ -1582,14 +2063,30 @@ impl<'a> Interp<'a> {
                             let p = p.borrow();
                             hash_insert(&mut pairs, p[0].clone(), p[1].clone());
                         }
-                        other => return Err(invalid(line, format!("`to_h` needs [key, value] pairs, found {}", other.inspect()))),
+                        other => {
+                            return Err(invalid(
+                                line,
+                                format!(
+                                    "`to_h` needs [key, value] pairs, found {}",
+                                    other.inspect()
+                                ),
+                            ));
+                        }
                     }
                 }
                 Value::hash(pairs)
             }
             "zip" => {
                 let other = other_items(&arg0)?;
-                Value::array(items.into_iter().enumerate().map(|(n, i)| Value::array(vec![i, other.get(n).cloned().unwrap_or(Value::Nil)])).collect())
+                Value::array(
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, i)| {
+                            Value::array(vec![i, other.get(n).cloned().unwrap_or(Value::Nil)])
+                        })
+                        .collect(),
+                )
             }
             "==" => Value::Bool(recv.eq_value(&arg0)),
             _ => return self.object_method(recv, name, args, line, ARRAY_METHODS),
@@ -1597,11 +2094,17 @@ impl<'a> Interp<'a> {
     }
 
     fn hash_method(&mut self, recv: Value<'a>, name: &str, args: Args<'a>, line: usize) -> R<'a> {
-        let Value::Hash(h) = &recv else { unreachable!("hash_method on non-hash") };
+        let Value::Hash(h) = &recv else {
+            unreachable!("hash_method on non-hash")
+        };
         let pairs: Vec<(Value<'a>, Value<'a>)> = h.borrow().clone();
         let arg0 = args.pos.first().cloned().unwrap_or(Value::Nil);
         let block = args.block.clone();
-        let need_block = || block.clone().ok_or_else(|| invalid(line, format!("`Hash#{name}` needs a block")));
+        let need_block = || {
+            block
+                .clone()
+                .ok_or_else(|| invalid(line, format!("`Hash#{name}` needs a block")))
+        };
         Ok(match name {
             "[]" => recv.hash_get(&arg0).unwrap_or(Value::Nil),
             "[]=" | "store" => {
@@ -1614,14 +2117,26 @@ impl<'a> Interp<'a> {
                 None => match (args.pos.get(1), &block) {
                     (Some(d), _) => d.clone(),
                     (None, Some(b)) => self.yield_block(b, vec![arg0], line)?,
-                    (None, None) => return Err(invalid(line, format!("key {} not found in {}", arg0.inspect(), recv.inspect()))),
+                    (None, None) => {
+                        return Err(invalid(
+                            line,
+                            format!("key {} not found in {}", arg0.inspect(), recv.inspect()),
+                        ));
+                    }
                 },
             },
-            "key?" | "has_key?" | "include?" | "member?" => Value::Bool(recv.hash_get(&arg0).is_some()),
+            "key?" | "has_key?" | "include?" | "member?" => {
+                Value::Bool(recv.hash_get(&arg0).is_some())
+            }
             "value?" | "has_value?" => Value::Bool(pairs.iter().any(|(_, v)| v.eq_value(&arg0))),
             "keys" => Value::array(pairs.into_iter().map(|(k, _)| k).collect()),
             "values" => Value::array(pairs.into_iter().map(|(_, v)| v).collect()),
-            "values_at" => Value::array(args.pos.iter().map(|k| recv.hash_get(k).unwrap_or(Value::Nil)).collect()),
+            "values_at" => Value::array(
+                args.pos
+                    .iter()
+                    .map(|k| recv.hash_get(k).unwrap_or(Value::Nil))
+                    .collect(),
+            ),
             "length" | "size" | "count" if block.is_none() => Value::Int(pairs.len() as i64),
             "empty?" => Value::Bool(pairs.is_empty()),
             "each" | "each_pair" => {
@@ -1631,7 +2146,9 @@ impl<'a> Interp<'a> {
                 }
                 recv
             }
-            "map" | "collect" | "flat_map" | "filter_map" | "select" | "filter" | "reject" | "find" | "detect" | "any?" | "all?" | "count" | "transform_values" | "transform_keys" | "sort_by" | "each_with_index" => {
+            "map" | "collect" | "flat_map" | "filter_map" | "select" | "filter" | "reject"
+            | "find" | "detect" | "any?" | "all?" | "count" | "transform_values"
+            | "transform_keys" | "sort_by" | "each_with_index" => {
                 let b = need_block()?;
                 let mut out = Vec::new();
                 let mut kept = Vec::new();
@@ -1639,8 +2156,19 @@ impl<'a> Interp<'a> {
                     let r = match name {
                         "transform_values" => self.yield_block(&b, vec![v.clone()], line)?,
                         "transform_keys" => self.yield_block(&b, vec![k.clone()], line)?,
-                        "each_with_index" => self.yield_block(&b, vec![Value::array(vec![k.clone(), v.clone()]), Value::Int(n as i64)], line)?,
-                        _ => self.yield_block(&b, vec![Value::array(vec![k.clone(), v.clone()])], line)?,
+                        "each_with_index" => self.yield_block(
+                            &b,
+                            vec![
+                                Value::array(vec![k.clone(), v.clone()]),
+                                Value::Int(n as i64),
+                            ],
+                            line,
+                        )?,
+                        _ => self.yield_block(
+                            &b,
+                            vec![Value::array(vec![k.clone(), v.clone()])],
+                            line,
+                        )?,
                     };
                     match name {
                         "map" | "collect" => out.push(r),
@@ -1662,7 +2190,9 @@ impl<'a> Interp<'a> {
                     }
                 }
                 match name {
-                    "select" | "filter" | "reject" | "transform_values" | "transform_keys" => Value::hash(kept),
+                    "select" | "filter" | "reject" | "transform_values" | "transform_keys" => {
+                        Value::hash(kept)
+                    }
                     "find" | "detect" => Value::Nil,
                     "any?" => Value::Bool(false),
                     "all?" => Value::Bool(true),
@@ -1670,8 +2200,24 @@ impl<'a> Interp<'a> {
                     "each_with_index" => recv,
                     "sort_by" => {
                         let keyed = Value::array(out);
-                        let sorted = self.array_method(keyed, "sort_by", Args { block: Some(BlockArg::Sym(Rc::from("first"))), ..Args::default() }, line)?;
-                        self.array_method(sorted, "map", Args { block: Some(BlockArg::Sym(Rc::from("last"))), ..Args::default() }, line)?
+                        let sorted = self.array_method(
+                            keyed,
+                            "sort_by",
+                            Args {
+                                block: Some(BlockArg::Sym(Rc::from("first"))),
+                                ..Args::default()
+                            },
+                            line,
+                        )?;
+                        self.array_method(
+                            sorted,
+                            "map",
+                            Args {
+                                block: Some(BlockArg::Sym(Rc::from("last"))),
+                                ..Args::default()
+                            },
+                            line,
+                        )?
                     }
                     _ => Value::array(out),
                 }
@@ -1696,10 +2242,19 @@ impl<'a> Interp<'a> {
                                 }
                             }
                         }
-                        other => return Err(invalid(line, format!("`Hash#{name}` needs a hash, not {}", other.type_name()))),
+                        other => {
+                            return Err(invalid(
+                                line,
+                                format!("`Hash#{name}` needs a hash, not {}", other.type_name()),
+                            ));
+                        }
                     }
                 }
-                if name == "merge" { Value::hash(out) } else { recv }
+                if name == "merge" {
+                    Value::hash(out)
+                } else {
+                    recv
+                }
             }
             "delete" => {
                 let mut b = h.borrow_mut();
@@ -1708,13 +2263,36 @@ impl<'a> Interp<'a> {
                     None => Value::Nil,
                 }
             }
-            "slice" => Value::hash(pairs.into_iter().filter(|(k, _)| args.pos.iter().any(|a| a.eq_value(k))).collect()),
-            "except" => Value::hash(pairs.into_iter().filter(|(k, _)| !args.pos.iter().any(|a| a.eq_value(k))).collect()),
-            "compact" => Value::hash(pairs.into_iter().filter(|(_, v)| !matches!(v, Value::Nil)).collect()),
+            "slice" => Value::hash(
+                pairs
+                    .into_iter()
+                    .filter(|(k, _)| args.pos.iter().any(|a| a.eq_value(k)))
+                    .collect(),
+            ),
+            "except" => Value::hash(
+                pairs
+                    .into_iter()
+                    .filter(|(k, _)| !args.pos.iter().any(|a| a.eq_value(k)))
+                    .collect(),
+            ),
+            "compact" => Value::hash(
+                pairs
+                    .into_iter()
+                    .filter(|(_, v)| !matches!(v, Value::Nil))
+                    .collect(),
+            ),
             "dig" => {
                 let mut cur = recv.clone();
                 for k in &args.pos {
-                    cur = self.call_method(cur, "[]", Args { pos: vec![k.clone()], ..Args::default() }, line)?;
+                    cur = self.call_method(
+                        cur,
+                        "[]",
+                        Args {
+                            pos: vec![k.clone()],
+                            ..Args::default()
+                        },
+                        line,
+                    )?;
                     if matches!(cur, Value::Nil) {
                         break;
                     }
@@ -1722,18 +2300,36 @@ impl<'a> Interp<'a> {
                 cur
             }
             "to_h" => recv,
-            "to_a" => Value::array(pairs.into_iter().map(|(k, v)| Value::array(vec![k, v])).collect()),
+            "to_a" => Value::array(
+                pairs
+                    .into_iter()
+                    .map(|(k, v)| Value::array(vec![k, v]))
+                    .collect(),
+            ),
             "invert" => Value::hash(pairs.into_iter().map(|(k, v)| (v, k)).collect()),
-            "key" => pairs.into_iter().find(|(_, v)| v.eq_value(&arg0)).map_or(Value::Nil, |(k, _)| k),
+            "key" => pairs
+                .into_iter()
+                .find(|(_, v)| v.eq_value(&arg0))
+                .map_or(Value::Nil, |(k, _)| k),
             "==" => Value::Bool(recv.eq_value(&arg0)),
             _ => return self.object_method(recv, name, args, line, HASH_METHODS),
         })
     }
 
-    fn version_method(&mut self, recv: Value<'a>, name: &str, args: Args<'a>, line: usize) -> R<'a> {
+    fn version_method(
+        &mut self,
+        recv: Value<'a>,
+        name: &str,
+        args: Args<'a>,
+        line: usize,
+    ) -> R<'a> {
         let v = recv.to_s();
         let parts: Vec<&str> = v.split(['.', '-', '_', '+']).collect();
-        let part = |i: usize| parts.get(i).map_or(Value::Nil, |p| Value::Version(Rc::from(*p)));
+        let part = |i: usize| {
+            parts
+                .get(i)
+                .map_or(Value::Nil, |p| Value::Version(Rc::from(*p)))
+        };
         let cmp_arg = |me: &Self| -> Result<std::cmp::Ordering, Flow<'a>> {
             match args.pos.first() {
                 Some(Value::Sym(s)) => match macos_release(s) {
@@ -1742,9 +2338,17 @@ impl<'a> Interp<'a> {
                         let cur = (it.next().unwrap_or(0), it.next().unwrap_or(0));
                         Ok(compare_macos(cur, rel))
                     }
-                    None => Err(invalid(line, format!("cannot compare a version with `:{s}`; use a macOS release name such as `:sonoma`"))),
+                    None => Err(invalid(
+                        line,
+                        format!(
+                            "cannot compare a version with `:{s}`; use a macOS release name such as `:sonoma`"
+                        ),
+                    )),
                 },
-                Some(o) => Ok(compare_versions(&v, &me.text(o, line, "the version to compare with")?)),
+                Some(o) => Ok(compare_versions(
+                    &v,
+                    &me.text(o, line, "the version to compare with")?,
+                )),
                 None => Err(invalid(line, format!("`Version#{name}` needs an argument"))),
             }
         };
@@ -1753,8 +2357,12 @@ impl<'a> Interp<'a> {
             "major" => part(0),
             "minor" => part(1),
             "patch" => part(2),
-            "major_minor" => Value::Version(Rc::from(parts.iter().take(2).copied().collect::<Vec<_>>().join("."))),
-            "major_minor_patch" => Value::Version(Rc::from(parts.iter().take(3).copied().collect::<Vec<_>>().join("."))),
+            "major_minor" => Value::Version(Rc::from(
+                parts.iter().take(2).copied().collect::<Vec<_>>().join("."),
+            )),
+            "major_minor_patch" => Value::Version(Rc::from(
+                parts.iter().take(3).copied().collect::<Vec<_>>().join("."),
+            )),
             "csv" => Value::array(v.split(',').map(|p| Value::Version(Rc::from(p))).collect()),
             "before_comma" => Value::Version(Rc::from(v.split(',').next().unwrap_or(""))),
             "after_comma" => Value::Version(Rc::from(v.split_once(',').map_or("", |(_, b)| b))),
@@ -1798,28 +2406,55 @@ impl<'a> Interp<'a> {
             ("Hardware::CPU", "is_32_bit?" | "ppc?") => Value::Bool(false),
             ("Hardware::CPU", "in_rosetta2?") => Value::Bool(self.host.rosetta),
             ("Hardware::CPU", "avx2?") => Value::Bool(!self.is_arm() && self.host.avx2),
-            ("Hardware::CPU", "physical_cpu_arm64?") => Value::Bool(self.is_arm() || self.host.rosetta),
+            ("Hardware::CPU", "physical_cpu_arm64?") => {
+                Value::Bool(self.is_arm() || self.host.rosetta)
+            }
             ("Hardware::CPU", "arch") => Value::sym(if self.is_arm() { "arm64" } else { "x86_64" }),
             ("Hardware::CPU", "type") => Value::sym(if self.is_arm() { "arm" } else { "intel" }),
-            ("MacOS", "version" | "full_version") => Value::Version(Rc::from(match self.host.macos_version {
-                Some((a, b)) if self.is_mac() => format!("{a}.{b}"),
-                _ => "0".to_string(),
-            })),
-            ("Formula", "[]") => Value::FormulaRef(Rc::from(self.text(&arg0, line, "the formula name in `Formula[...]`")?.as_str())),
-            ("Version", "new") => Value::Version(Rc::from(self.text(&arg0, line, "the argument of `Version.new`")?.as_str())),
-            ("Pathname", "new") => Value::path(self.text(&arg0, line, "the argument of `Pathname.new`")?),
+            ("MacOS", "version" | "full_version") => {
+                Value::Version(Rc::from(match self.host.macos_version {
+                    Some((a, b)) if self.is_mac() => format!("{a}.{b}"),
+                    _ => "0".to_string(),
+                }))
+            }
+            ("Formula", "[]") => Value::FormulaRef(Rc::from(
+                self.text(&arg0, line, "the formula name in `Formula[...]`")?
+                    .as_str(),
+            )),
+            ("Version", "new") => Value::Version(Rc::from(
+                self.text(&arg0, line, "the argument of `Version.new`")?
+                    .as_str(),
+            )),
+            ("Pathname", "new") => {
+                Value::path(self.text(&arg0, line, "the argument of `Pathname.new`")?)
+            }
             ("Array", "new") => Value::array(Vec::new()),
             ("Hash", "new") => Value::hash(Vec::new()),
             ("String", "new") => Value::str(arg0.to_s()),
             ("ENV", _) => return self.env_method(name, args, line),
-            ("Dir" | "File" | "FileUtils" | "Utils" | "Pathname", _) => return self.fs_module_method(m, name, args, line),
-            (_, "==" | "===" | "!=" | "to_s" | "name" | "inspect") => return self.object_method(Value::Module(m), name, args, line, ""),
-            _ => return Err(unsupported(line, &format!("`{m}.{name}`"), module_supported(m))),
+            ("Dir" | "File" | "FileUtils" | "Utils" | "Pathname", _) => {
+                return self.fs_module_method(m, name, args, line);
+            }
+            (_, "==" | "===" | "!=" | "to_s" | "name" | "inspect") => {
+                return self.object_method(Value::Module(m), name, args, line, "");
+            }
+            _ => {
+                return Err(unsupported(
+                    line,
+                    &format!("`{m}.{name}`"),
+                    module_supported(m),
+                ));
+            }
         })
     }
 
     pub(crate) fn env_get(&self, key: &str) -> Option<String> {
-        self.env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).or_else(|| std::env::var(key).ok())
+        self.env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var(key).ok())
     }
 
     pub(crate) fn env_set(&mut self, key: String, value: String) {
@@ -1840,7 +2475,12 @@ impl<'a> Interp<'a> {
                 Some(v) => Value::str(v),
                 None => match args.pos.get(1) {
                     Some(d) => d.clone(),
-                    None => return Err(invalid(line, format!("environment variable `{}` is not set", key(self, 0)?))),
+                    None => {
+                        return Err(invalid(
+                            line,
+                            format!("environment variable `{}` is not set", key(self, 0)?),
+                        ));
+                    }
                 },
             },
             "key?" | "has_key?" | "include?" => Value::Bool(self.env_get(&key(self, 0)?).is_some()),
@@ -1877,7 +2517,18 @@ impl<'a> Interp<'a> {
                 Value::Nil
             }
             // Superenv build tuning; meaningless for prebuilt binaries.
-            "deparallelize" | "permit_arch_flags" | "runtime_cpu_detection" | "cxx11" | "libcxx" | "O0" | "O1" | "O3" | "refurbish_args" | "permit_weak_imports" | "llvm_clang" | "clang" => Value::Nil,
+            "deparallelize"
+            | "permit_arch_flags"
+            | "runtime_cpu_detection"
+            | "cxx11"
+            | "libcxx"
+            | "O0"
+            | "O1"
+            | "O3"
+            | "refurbish_args"
+            | "permit_weak_imports"
+            | "llvm_clang"
+            | "clang" => Value::Nil,
             _ => {
                 return Err(unsupported(
                     line,
@@ -1909,7 +2560,11 @@ impl<'a> Interp<'a> {
                 ));
             }
         };
-        Ok(Value::path(if sub.is_empty() { opt } else { opt.join(sub) }))
+        Ok(Value::path(if sub.is_empty() {
+            opt
+        } else {
+            opt.join(sub)
+        }))
     }
 }
 
@@ -1947,7 +2602,9 @@ pub(crate) fn hash_insert<'a>(pairs: &mut Vec<(Value<'a>, Value<'a>)>, k: Value<
 }
 
 fn merge_kw<'a>(base: Option<Value<'a>>, more: Value<'a>) -> Value<'a> {
-    let Some(Value::Hash(b)) = base else { return more };
+    let Some(Value::Hash(b)) = base else {
+        return more;
+    };
     if let Value::Hash(m) = &more {
         for (k, v) in m.borrow().iter() {
             hash_insert(&mut b.borrow_mut(), k.clone(), v.clone());
@@ -2011,7 +2668,9 @@ fn leading_int(s: &str) -> i64 {
         Some(rest) => (-1, rest),
         None => (1, t.strip_prefix('+').unwrap_or(t)),
     };
-    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
     digits[..end].parse::<i64>().map_or(0, |n| sign * n)
 }
 
@@ -2043,7 +2702,9 @@ pub(crate) fn regex_literal(src: &str) -> Option<String> {
                 Some(e) if e.is_ascii_punctuation() || e == ' ' => out.push(e),
                 _ => return None,
             },
-            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => return None,
+            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => {
+                return None;
+            }
             other => out.push(other),
         }
     }
@@ -2055,7 +2716,11 @@ pub(crate) fn regex_literal(src: &str) -> Option<String> {
 pub(crate) fn pattern_text<'a>(v: &Value<'a>, line: usize) -> Result<String, Flow<'a>> {
     match v {
         Value::Regex(r) => regex_literal(r).ok_or_else(|| {
-            unsupported(line, &format!("regular expression patterns (`/{r}/`)"), "plain string patterns and regexes without special characters")
+            unsupported(
+                line,
+                &format!("regular expression patterns (`/{r}/`)"),
+                "plain string patterns and regexes without special characters",
+            )
         }),
         Value::Nil => Err(invalid(line, "a pattern argument is missing")),
         other => Ok(other.to_s()),
@@ -2093,11 +2758,23 @@ fn format_string<'a>(fmt: &str, values: &[Value<'a>], line: usize) -> Result<Str
                 Value::Float(f) => (f as i64).to_string(),
                 other => leading_int(&other.to_s()).to_string(),
             },
-            other => return Err(unsupported(line, &format!("the format directive `%{other}`"), "%s, %d, %%")),
+            other => {
+                return Err(unsupported(
+                    line,
+                    &format!("the format directive `%{other}`"),
+                    "%s, %d, %%",
+                ));
+            }
         };
         let left = spec.starts_with('-');
         let zero = spec.starts_with('0');
-        let width: usize = spec.trim_start_matches(['-', '0']).split('.').next().unwrap_or("").parse().unwrap_or(0);
+        let width: usize = spec
+            .trim_start_matches(['-', '0'])
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .parse()
+            .unwrap_or(0);
         let len = body.chars().count();
         if len >= width {
             out.push_str(&body);

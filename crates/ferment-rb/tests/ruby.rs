@@ -7,7 +7,9 @@ use ferment_rb::{Error, ErrorKind, load_formula};
 
 /// Evaluate `body` as the body of `def caveats` with install-time paths.
 fn eval(body: &str) -> Result<String, Error> {
-    let src = format!("class Demo < Formula\n  version \"1.2.3\"\n  CONST = {{ a: 1, \"b\" => [2, 3] }}\n  def helper(x, y = 10, *rest, key: 5)\n    x + y + rest.sum + key\n  end\n  def caveats\n{body}\n  end\nend\n");
+    let src = format!(
+        "class Demo < Formula\n  version \"1.2.3\"\n  CONST = {{ a: 1, \"b\" => [2, 3] }}\n  def helper(x, y = 10, *rest, key: 5)\n    x + y + rest.sum + key\n  end\n  def caveats\n{body}\n  end\nend\n"
+    );
     let def = load_formula(&src, "demo", &mac_arm())?;
     let tmp = TempDir::new("ruby");
     let ctx = install_context(&tmp.0, "demo", "1.2.3");
@@ -32,17 +34,32 @@ fn literals_and_interpolation() {
     check("<<-EOS.strip\n  keep  \n    EOS", "keep");
     check("<<~'EOS'\n  #{raw}\n  EOS", "#{raw}\n");
     check(r#""tab\tnl\\n""#, "tab\tnl\\n");
-    check("0o17.to_s + 0x10.to_s + 0b11.to_s + 1_000.to_s + 0755.to_s", "151631000493");
+    check(
+        "0o17.to_s + 0x10.to_s + 0b11.to_s + 1_000.to_s + 0755.to_s",
+        "151631000493",
+    );
     check("1.5.to_s + 2.0.to_s", "1.52.0");
 }
 
 #[test]
 fn control_flow() {
-    check("x = 0\n[1, 2, 3, 4].each { |i| next if i.even?; x += i }\nx.to_s", "4");
-    check("r = [1, 2, 3].each do |i|\n  break i * 10 if i == 2\nend\nr.to_s", "20");
+    check(
+        "x = 0\n[1, 2, 3, 4].each { |i| next if i.even?; x += i }\nx.to_s",
+        "4",
+    );
+    check(
+        "r = [1, 2, 3].each do |i|\n  break i * 10 if i == 2\nend\nr.to_s",
+        "20",
+    );
     check("i = 0\nwhile i < 5\n  i += 1\nend\ni.to_s", "5");
-    check("case 3\nwhen 1, 2 then \"low\"\nwhen 3 then \"three\"\nelse \"other\"\nend", "three");
-    check("case\nwhen false then \"a\"\nwhen 1 > 0 then \"b\"\nend", "b");
+    check(
+        "case 3\nwhen 1, 2 then \"low\"\nwhen 3 then \"three\"\nelse \"other\"\nend",
+        "three",
+    );
+    check(
+        "case\nwhen false then \"a\"\nwhen 1 > 0 then \"b\"\nend",
+        "b",
+    );
     check("v = nil\nv ||= \"set\"\nv ||= \"again\"\nv", "set");
     check("@iv ||= [1]\n@iv << 2\n@iv.length.to_s", "2");
     check("return \"early\" if true\n\"late\"", "early");
@@ -58,39 +75,90 @@ fn methods_blocks_and_collections() {
     check("helper(1, 2, 3, 4, key: 0).to_s", "10");
     check("CONST[:a].to_s + CONST[\"b\"].last.to_s", "13");
     check("CONST.map { |k, v| k.to_s }.join(\",\")", "a,b");
-    check("CONST.each_with_object([]) { |(k, v), acc| acc << k }.inspect", "[:a, \"b\"]");
-    check("[[1, :a], [2, :b]].map { |n, s| \"#{s}#{n}\" }.join", "a1b2");
+    check(
+        "CONST.each_with_object([]) { |(k, v), acc| acc << k }.inspect",
+        "[:a, \"b\"]",
+    );
+    check(
+        "[[1, :a], [2, :b]].map { |n, s| \"#{s}#{n}\" }.join",
+        "a1b2",
+    );
     check("[3, 1, 2].sort.reverse.map(&:to_s).join", "321");
     check("[\"b\", \"a\"].sort_by { |s| s }.first", "a");
     check("[1, 2, 3].select(&:odd?).sum.to_s", "4");
-    check("[1, 2, 3].inject(:+).to_s + [1, 2].reduce(10) { |a, b| a + b }.to_s", "613");
+    check(
+        "[1, 2, 3].inject(:+).to_s + [1, 2].reduce(10) { |a, b| a + b }.to_s",
+        "613",
+    );
     check("[1, [2, [3, nil]]].flatten.compact.uniq.length.to_s", "3");
     check("({ a: 1 }.merge(b: 2)).keys.inspect", "[:a, :b]");
-    check("h = {}\nh[\"x\"] = 1\nh.fetch(\"y\", 9).to_s + h.key?(\"x\").to_s", "9true");
-    check("%w[a b].each_with_index { |s, i| @last = \"#{s}#{i}\" }\n@last", "b1");
+    check(
+        "h = {}\nh[\"x\"] = 1\nh.fetch(\"y\", 9).to_s + h.key?(\"x\").to_s",
+        "9true",
+    );
+    check(
+        "%w[a b].each_with_index { |s, i| @last = \"#{s}#{i}\" }\n@last",
+        "b1",
+    );
     check("def twice(x) = x * 2\ntwice(4).to_s", "8");
     check("v = [1, 2].find { |x| x > 1 }\nv.to_s", "2");
-    check("[\"a\", \"b\"].include?(\"b\").to_s + [].any?.to_s + [nil].all?.to_s", "truefalsefalse");
+    check(
+        "[\"a\", \"b\"].include?(\"b\").to_s + [].any?.to_s + [nil].all?.to_s",
+        "truefalsefalse",
+    );
     check("format(\"%s-%03d\", \"v\", 7)", "v-007");
     check("\"%s/%s\" % [\"a\", \"b\"]", "a/b");
 }
 
 #[test]
 fn strings_versions_and_paths() {
-    check("\"Hello World\".downcase.tr(\"lo\", \"01\").sub(\"w\", \"W\")", "he001 W1r0d");
-    check("\"a,b,,c\".split(\",\").inspect", "[\"a\", \"b\", \"\", \"c\"]");
+    check(
+        "\"Hello World\".downcase.tr(\"lo\", \"01\").sub(\"w\", \"W\")",
+        "he001 W1r0d",
+    );
+    check(
+        "\"a,b,,c\".split(\",\").inspect",
+        "[\"a\", \"b\", \"\", \"c\"]",
+    );
     check("\"  x y  \".split.inspect", "[\"x\", \"y\"]");
-    check("\"file.tar.gz\".end_with?(\".gz\", \".xz\").to_s + \"abc\"[1]", "trueb");
+    check(
+        "\"file.tar.gz\".end_with?(\".gz\", \".xz\").to_s + \"abc\"[1]",
+        "trueb",
+    );
     check("\"x\\n\".chomp + \"v1.2\".delete_prefix(\"v\")", "x1.2");
-    check("version.to_s + version.major.to_s + version.major_minor.to_s", "1.2.311.2");
-    check("(version > \"1.2\").to_s + (version < Version.new(\"1.10\")).to_s", "truetrue");
-    check("(MacOS.version >= :sonoma).to_s + (MacOS.version < :tahoe).to_s", "truetrue");
+    check(
+        "version.to_s + version.major.to_s + version.major_minor.to_s",
+        "1.2.311.2",
+    );
+    check(
+        "(version > \"1.2\").to_s + (version < Version.new(\"1.10\")).to_s",
+        "truetrue",
+    );
+    check(
+        "(MacOS.version >= :sonoma).to_s + (MacOS.version < :tahoe).to_s",
+        "truetrue",
+    );
     check("(bin/\"x\").to_s.delete_prefix(prefix.to_s)", "/bin/x");
-    check("(pkgshare/\"a\"/\"b.txt\").basename.to_s + (doc/\"r.md\").extname", "b.txt.md");
-    check("(opt_bin/\"x\").relative_path_from(opt_prefix).to_s", "bin/x");
-    check("Formula[\"openssl@3\"].opt_lib.to_s.delete_prefix(HOMEBREW_PREFIX.to_s)", "/opt/openssl@3/lib");
-    check("ENV[\"FERMENT_RB_X\"] = \"1\"\nENV.fetch(\"FERMENT_RB_X\")", "1");
-    check("File.join(\"a\", \"b/\", \"c\") + File.basename(\"/x/y.rb\", \".rb\")", "a/b/cy");
+    check(
+        "(pkgshare/\"a\"/\"b.txt\").basename.to_s + (doc/\"r.md\").extname",
+        "b.txt.md",
+    );
+    check(
+        "(opt_bin/\"x\").relative_path_from(opt_prefix).to_s",
+        "bin/x",
+    );
+    check(
+        "Formula[\"openssl@3\"].opt_lib.to_s.delete_prefix(HOMEBREW_PREFIX.to_s)",
+        "/opt/openssl@3/lib",
+    );
+    check(
+        "ENV[\"FERMENT_RB_X\"] = \"1\"\nENV.fetch(\"FERMENT_RB_X\")",
+        "1",
+    );
+    check(
+        "File.join(\"a\", \"b/\", \"c\") + File.basename(\"/x/y.rb\", \".rb\")",
+        "a/b/cy",
+    );
 }
 
 #[test]
@@ -98,10 +166,19 @@ fn errors_point_at_the_line() {
     let err = eval("x = 1\n\"a\".frobnicate").unwrap_err();
     assert_eq!(err.kind, ErrorKind::Unsupported);
     assert_eq!(err.line, 9);
-    assert!(err.message.starts_with("`String.frobnicate` is not supported by ferment's Ruby subset (supported: to_s,"), "{err}");
+    assert!(
+        err.message.starts_with(
+            "`String.frobnicate` is not supported by ferment's Ruby subset (supported: to_s,"
+        ),
+        "{err}"
+    );
     let err = eval("helper").unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
-    assert!(err.message.contains("`helper` takes 1+ arguments, but the call passed 0"), "{err}");
+    assert!(
+        err.message
+            .contains("`helper` takes 1+ arguments, but the call passed 0"),
+        "{err}"
+    );
     let err = eval("raise \"boom\"").unwrap_err();
     assert_eq!((err.kind, err.message.as_str()), (ErrorKind::Abort, "boom"));
     let err = eval("\"a\".gsub(/\\d+/, \"\")").unwrap_err();

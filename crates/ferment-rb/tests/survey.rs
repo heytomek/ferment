@@ -13,7 +13,9 @@ use ferment_rb::{ErrorKind, FormulaDef, Host, load_cask, load_formula};
 const TAPS: &str = "/opt/homebrew/Library/Taps";
 
 fn rb_files(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
     paths.sort();
     for p in paths {
@@ -29,10 +31,18 @@ fn rb_files(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
 /// `HomebrewFormula/`, else the tap root) and `Casks/`.
 fn tap_files() -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut formulae, mut casks) = (Vec::new(), Vec::new());
-    let Ok(users) = fs::read_dir(TAPS) else { return (formulae, casks) };
+    let Ok(users) = fs::read_dir(TAPS) else {
+        return (formulae, casks);
+    };
     let mut taps: Vec<PathBuf> = users
         .filter_map(Result::ok)
-        .flat_map(|u| fs::read_dir(u.path()).into_iter().flatten().filter_map(Result::ok).map(|r| r.path()))
+        .flat_map(|u| {
+            fs::read_dir(u.path())
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .map(|r| r.path())
+        })
         .collect();
     taps.sort();
     for tap in taps {
@@ -62,7 +72,11 @@ fn dry_run(def: &FormulaDef, name: &str) -> Result<(), String> {
         }
         match def.run_install(&ctx) {
             Ok(()) => return Ok(()),
-            Err(e) if e.kind == ErrorKind::Io && (e.message.starts_with("cannot install `") || e.message.starts_with("inreplace cannot read `")) => {
+            Err(e)
+                if e.kind == ErrorKind::Io
+                    && (e.message.starts_with("cannot install `")
+                        || e.message.starts_with("inreplace cannot read `")) =>
+            {
                 let missing = e.message.split('`').nth(1).unwrap_or("").to_string();
                 if missing.is_empty() || placeholders.contains(&missing) {
                     return Err(e.to_string());
@@ -89,7 +103,12 @@ fn survey_local_taps() {
         let (mut loaded, mut installed, mut no_install, mut casks_ok) = (0, 0, 0, 0);
         let sources: Vec<(String, String)> = formulae
             .iter()
-            .map(|f| (f.file_stem().unwrap().to_string_lossy().to_string(), fs::read_to_string(f).unwrap()))
+            .map(|f| {
+                (
+                    f.file_stem().unwrap().to_string_lossy().to_string(),
+                    fs::read_to_string(f).unwrap(),
+                )
+            })
             .collect();
         let started = std::time::Instant::now();
         for (name, src) in &sources {

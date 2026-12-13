@@ -84,7 +84,11 @@ pub struct Error {
 
 impl Error {
     pub(crate) fn new(kind: ErrorKind, line: usize, message: impl Into<String>) -> Self {
-        Error { kind, line, message: message.into() }
+        Error {
+            kind,
+            line,
+            message: message.into(),
+        }
     }
 }
 

@@ -50,25 +50,60 @@ pub(crate) struct Token {
 }
 
 const KEYWORDS: &[&str] = &[
-    "alias", "and", "begin", "break", "case", "class", "def", "do", "else", "elsif", "end",
-    "ensure", "false", "for", "if", "in", "module", "next", "nil", "not", "or", "redo", "rescue",
-    "retry", "return", "self", "super", "then", "true", "undef", "unless", "until", "when", "while",
-    "yield", "__FILE__", "__LINE__", "__dir__", "__method__",
+    "alias",
+    "and",
+    "begin",
+    "break",
+    "case",
+    "class",
+    "def",
+    "do",
+    "else",
+    "elsif",
+    "end",
+    "ensure",
+    "false",
+    "for",
+    "if",
+    "in",
+    "module",
+    "next",
+    "nil",
+    "not",
+    "or",
+    "redo",
+    "rescue",
+    "retry",
+    "return",
+    "self",
+    "super",
+    "then",
+    "true",
+    "undef",
+    "unless",
+    "until",
+    "when",
+    "while",
+    "yield",
+    "__FILE__",
+    "__LINE__",
+    "__dir__",
+    "__method__",
 ];
 
 /// Operators, longest first so that prefix matching picks the longest one.
 const OPS: &[&str] = &[
     "**=", "<=>", "===", "...", "<<=", ">>=", "&&=", "||=", "**", "==", "!=", ">=", "<=", "&&",
     "||", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "=~", "!~", "..", "::", "=>",
-    "->", "&.", "+", "-", "*", "/", "%", "=", "<", ">", "!", "&", "|", "^", "~", "?", ":", ",", ".",
-    ";", "(", ")", "[", "]", "{", "}",
+    "->", "&.", "+", "-", "*", "/", "%", "=", "<", ">", "!", "&", "|", "^", "~", "?", ":", ",",
+    ".", ";", "(", ")", "[", "]", "{", "}",
 ];
 
 /// After these operators a newline does not end the statement.
 const CONTINUATION_OPS: &[&str] = &[
-    "**=", "<=>", "===", "<<=", ">>=", "&&=", "||=", "**", "==", "!=", ">=", "<=", "&&", "||", "<<",
-    ">>", "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "=~", "!~", "::", "=>", "->", "&.", "+",
-    "-", "*", "/", "%", "=", "<", ">", "!", "&", "^", "~", "?", ":", ",", ".", "(", "[", "{",
+    "**=", "<=>", "===", "<<=", ">>=", "&&=", "||=", "**", "==", "!=", ">=", "<=", "&&", "||",
+    "<<", ">>", "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "=~", "!~", "::", "=>", "->", "&.",
+    "+", "-", "*", "/", "%", "=", "<", ">", "!", "&", "^", "~", "?", ":", ",", ".", "(", "[", "{",
 ];
 
 struct Heredoc {
@@ -188,8 +223,7 @@ impl<'s> Lexer<'s> {
                     spaced = true;
                     // `=begin` ... `=end` block comments and `__END__` start at column 0.
                     loop {
-                        if self.b[self.pos..].starts_with(b"=begin")
-                            && !is_ident_char(self.peek(6))
+                        if self.b[self.pos..].starts_with(b"=begin") && !is_ident_char(self.peek(6))
                         {
                             self.skip_block_comment()?;
                         } else if self.b[self.pos..].starts_with(b"__END__")
@@ -309,7 +343,11 @@ impl<'s> Lexer<'s> {
                 self.pos = (end + 1).min(self.b.len());
                 self.line += 1;
                 let text = raw.strip_suffix('\r').unwrap_or(raw);
-                let candidate = if h.indented_end { text.trim_start() } else { text };
+                let candidate = if h.indented_end {
+                    text.trim_start()
+                } else {
+                    text
+                };
                 if candidate == h.id {
                     break;
                 }
@@ -366,7 +404,8 @@ impl<'s> Lexer<'s> {
             }
             let word = &self.src[start..self.pos];
             // Labels (`key:`) but not `A::B`.
-            let plain = word.as_bytes()[word.len() - 1] != b'?' && word.as_bytes()[word.len() - 1] != b'!';
+            let plain =
+                word.as_bytes()[word.len() - 1] != b'?' && word.as_bytes()[word.len() - 1] != b'!';
             if plain && self.peek(0) == b':' && self.peek(1) != b':' && !after_dot {
                 self.pos += 1;
                 self.push(Tok::Label(word.to_string()), line, spaced);
@@ -400,7 +439,11 @@ impl<'s> Lexer<'s> {
                 while is_ident_char(self.peek(0)) {
                     self.pos += 1;
                 }
-                self.push(Tok::IVar(self.src[start..self.pos].to_string()), line, spaced);
+                self.push(
+                    Tok::IVar(self.src[start..self.pos].to_string()),
+                    line,
+                    spaced,
+                );
             }
             b'$' => {
                 let start = self.pos;
@@ -412,7 +455,11 @@ impl<'s> Lexer<'s> {
                 } else {
                     self.pos += 1;
                 }
-                self.push(Tok::GVar(self.src[start..self.pos].to_string()), line, spaced);
+                self.push(
+                    Tok::GVar(self.src[start..self.pos].to_string()),
+                    line,
+                    spaced,
+                );
             }
             b'"' => {
                 self.pos += 1;
@@ -453,7 +500,11 @@ impl<'s> Lexer<'s> {
                 {
                     self.pos += 1;
                 }
-                self.push(Tok::Sym(self.src[start..self.pos].to_string()), line, spaced);
+                self.push(
+                    Tok::Sym(self.src[start..self.pos].to_string()),
+                    line,
+                    spaced,
+                );
             }
             b':' if !self.prev_is_value() && self.operator_symbol().is_some() => {
                 let op = self.operator_symbol().expect("checked");
@@ -497,13 +548,22 @@ impl<'s> Lexer<'s> {
 
     /// `:+`, `:<=>`, `:[]` and other operator symbols after a `:`.
     fn operator_symbol(&self) -> Option<&'static str> {
-        const OP_SYMS: &[&str] = &["[]=", "[]", "<=>", "===", "==", "=~", "!=", "**", "<<", ">>", "<=", ">=", "+", "-", "*", "/", "%", "<", ">", "!", "&", "|", "^", "~"];
+        const OP_SYMS: &[&str] = &[
+            "[]=", "[]", "<=>", "===", "==", "=~", "!=", "**", "<<", ">>", "<=", ">=", "+", "-",
+            "*", "/", "%", "<", ">", "!", "&", "|", "^", "~",
+        ];
         let rest = &self.b[self.pos + 1..];
-        OP_SYMS.iter().find(|op| rest.starts_with(op.as_bytes())).copied()
+        OP_SYMS
+            .iter()
+            .find(|op| rest.starts_with(op.as_bytes()))
+            .copied()
     }
 
     fn string_or_label(&mut self, parts: Vec<StrPart>, line: usize, spaced: bool) {
-        if self.peek(0) == b':' && self.peek(1) != b':' && matches!(self.peek(1), b' ' | b'\t' | b'\n') {
+        if self.peek(0) == b':'
+            && self.peek(1) != b':'
+            && matches!(self.peek(1), b' ' | b'\t' | b'\n')
+        {
             self.pos += 1;
             self.push(Tok::StrLabel(parts), line, spaced);
         } else {
@@ -531,10 +591,15 @@ impl<'s> Lexer<'s> {
             while self.peek(0).is_ascii_alphanumeric() || self.peek(0) == b'_' {
                 self.pos += 1;
             }
-            let digits: String =
-                self.src[digits_start..self.pos].chars().filter(|c| *c != '_').collect();
+            let digits: String = self.src[digits_start..self.pos]
+                .chars()
+                .filter(|c| *c != '_')
+                .collect();
             let n = i64::from_str_radix(&digits, radix).map_err(|_| {
-                syntax(line, format!("`{}` is not a valid number", &self.src[start..self.pos]))
+                syntax(
+                    line,
+                    format!("`{}` is not a valid number", &self.src[start..self.pos]),
+                )
             })?;
             self.push(Tok::Int(n), line, spaced);
             return Ok(());
@@ -560,12 +625,21 @@ impl<'s> Lexer<'s> {
                 self.pos += 1;
             }
         }
-        let text: String = self.src[start..self.pos].chars().filter(|c| *c != '_').collect();
+        let text: String = self.src[start..self.pos]
+            .chars()
+            .filter(|c| *c != '_')
+            .collect();
         let tok = if float {
-            Tok::Float(text.parse().map_err(|_| syntax(line, format!("`{text}` is not a valid number")))?)
+            Tok::Float(
+                text.parse()
+                    .map_err(|_| syntax(line, format!("`{text}` is not a valid number")))?,
+            )
         } else {
             Tok::Int(text.parse().map_err(|_| {
-                syntax(line, format!("`{text}` is not a valid integer (too large?)"))
+                syntax(
+                    line,
+                    format!("`{text}` is not a valid integer (too large?)"),
+                )
             })?)
         };
         self.push(tok, line, spaced);
@@ -619,7 +693,8 @@ impl<'s> Lexer<'s> {
         let c2 = self.peek(2);
         let id_start = |c: u8| c.is_ascii_alphabetic() || c == b'_' || c == b'"' || c == b'\'';
         if matches!(c2, b'~' | b'-') {
-            return id_start(self.peek(3)) && (!self.prev_is_value() || self.prev_is_command(spaced));
+            return id_start(self.peek(3))
+                && (!self.prev_is_value() || self.prev_is_command(spaced));
         }
         (c2.is_ascii_uppercase() || c2 == b'"' || c2 == b'\'')
             && (!self.prev_is_value() || self.prev_is_command(spaced))
@@ -738,7 +813,12 @@ impl<'s> Lexer<'s> {
         let mut depth = 0usize;
         loop {
             match self.peek(0) {
-                0 => return Err(syntax(line, "`#{` interpolation is never closed with `}`".into())),
+                0 => {
+                    return Err(syntax(
+                        line,
+                        "`#{` interpolation is never closed with `}`".into(),
+                    ));
+                }
                 b'\n' => {
                     self.line += 1;
                     self.pos += 1;
@@ -831,9 +911,9 @@ pub(crate) fn parse_dq(raw: &str, mut line: usize, regex: bool) -> Result<Vec<St
                         let end = (i + 4).min(b.len());
                         (u32::from_str_radix(&raw[i..end], 16).ok(), end - i)
                     };
-                    let ch = code.and_then(char::from_u32).ok_or_else(|| {
-                        syntax(line, "invalid `\\u` escape in string".into())
-                    })?;
+                    let ch = code
+                        .and_then(char::from_u32)
+                        .ok_or_else(|| syntax(line, "invalid `\\u` escape in string".into()))?;
                     let mut buf = [0u8; 4];
                     lit.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                     i += used;
