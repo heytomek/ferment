@@ -1,0 +1,18 @@
+[package]
+name = "ferment-reloc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Relocation of poured Homebrew bottles: Mach-O, ELF and text placeholders"
+
+[lints]
+workspace = true
+
+[dependencies]
+memchr.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

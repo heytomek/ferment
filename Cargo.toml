@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ferment", "crates/ferment-core", "crates/ferment-rb"]
+members = ["crates/ferment", "crates/ferment-core", "crates/ferment-rb", "crates/ferment-reloc"]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,6 +23,7 @@ aws-lc-rs = "1"
 base64 = "0.22"
 ferment-core = { path = "crates/ferment-core", version = "0.1.0" }
 ferment-rb = { path = "crates/ferment-rb", version = "0.1.0" }
+ferment-reloc = { path = "crates/ferment-reloc", version = "0.1.0" }
 filetime = "0.2"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 bytes = "1"
