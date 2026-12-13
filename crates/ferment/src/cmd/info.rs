@@ -4,12 +4,108 @@ use super::Ctx;
 use super::search::{self, Field, Query};
 use crate::args::Args;
 use anyhow::{Context as _, Result, bail};
+use ferment_core::query::installed::{self, Rack};
+use ferment_core::query::json;
 use ferment_core::query::names::{self, Only, Package};
 use std::io::Write as _;
 
+mod human {
+    use super::*;
+
+    pub fn print(ctx: &mut Ctx, named: &[String], installed_flag: bool, only: Only) -> Result<u8> {
+        let _ = (ctx, named, installed_flag, only);
+        bail!("not implemented yet")
+    }
+}
+
 pub fn info(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
-    let _ = (ctx, args);
-    bail!("not implemented yet")
+    let bare_json = args.flag(&["--json"]);
+    let json = args.value("--json").or_else(|| bare_json.then(|| "v1".to_owned()));
+    let installed_flag = args.flag(&["--installed"]);
+    let only = Only::from_flags(args.flag(&["--formula", "--formulae"]), args.flag(&["--cask", "--casks"]))
+        .map_err(anyhow::Error::msg)?;
+    args.flag(&["--eval-all"]);
+    for unsupported in ["--analytics", "--github", "--github-packages-downloads", "--fetch-manifest", "--variations", "--sizes"] {
+        if args.flag(&[unsupported]) {
+            bail!("`fm info {unsupported}` is not supported yet. Run `brew info {unsupported}` for that view");
+        }
+    }
+    for unsupported in ["--days", "--category"] {
+        if args.value(unsupported).is_some() {
+            bail!("`fm info {unsupported}` needs `--analytics`, which ferment does not support. Run `brew info --analytics {unsupported}=VALUE`");
+        }
+    }
+    let named = args.named()?;
+    match json.as_deref() {
+        Some(version) => print_json(ctx, version, &named, installed_flag, only),
+        None => human::print(ctx, &named, installed_flag, only),
+    }
+}
+
+/// `info --json[=v1|v2]`.
+fn print_json(ctx: &mut Ctx, version: &str, named: &[String], installed_flag: bool, only: Only) -> Result<u8> {
+    if version != "v1" && version != "v2" {
+        bail!("Invalid usage: invalid JSON version: {version}. Use `--json=v2` (or `--json=v1` for formulae only)");
+    }
+    if version == "v1" && only == Only::Cask {
+        bail!("Invalid usage: Cannot specify `--cask` when using `--json=v1`! Use `--json=v2` for casks");
+    }
+    let config = ctx.config.clone();
+    let paths = config.paths.clone();
+    let index = ctx.index()?;
+    let mut formulae: Vec<serde_json::Value> = Vec::new();
+    let mut casks: Vec<serde_json::Value> = Vec::new();
+    if named.is_empty() && !installed_flag {
+        if only.formulae() {
+            for id in 0..index.formula_count() {
+                formulae.push(json::formula(&config, index, id)?);
+            }
+        }
+        if only.casks() && version == "v2" {
+            for id in 0..index.cask_count() {
+                casks.push(json::cask(&config, index, id)?);
+            }
+        }
+    } else if installed_flag && named.is_empty() {
+        if only.formulae() {
+            for rack in installed::racks(&paths) {
+                match (rack.tap(), index.formula_id(&rack.name)) {
+                    (None, Some(id)) => formulae.push(json::formula(&config, index, id)?),
+                    _ => formulae.push(json::installed_tap_formula(&rack)),
+                }
+            }
+        }
+        if only.casks() && version == "v2" {
+            for cask in installed::casks(&paths) {
+                if let Some(id) = index.cask_id(&cask.token) {
+                    casks.push(json::cask(&config, index, id)?);
+                }
+            }
+        }
+    } else {
+        let only = if version == "v1" { Only::Formula } else { only };
+        for name in named {
+            match names::resolve(index, &paths, name, only).map_err(anyhow::Error::msg)? {
+                Package::Formula(id) => formulae.push(json::formula(&config, index, id)?),
+                Package::Cask(id) => casks.push(json::cask(&config, index, id)?),
+                Package::Installed { name, .. } => {
+                    if let Some(rack) = Rack::read(&paths, &name) {
+                        formulae.push(json::installed_tap_formula(&rack));
+                    }
+                }
+            }
+        }
+    }
+    let document = if version == "v1" {
+        serde_json::Value::Array(formulae)
+    } else {
+        serde_json::json!({ "formulae": formulae, "casks": casks })
+    };
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    serde_json::to_writer_pretty(&mut out, &document)?;
+    writeln!(out)?;
+    out.flush()?;
+    Ok(0)
 }
 
 pub fn desc(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
