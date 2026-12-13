@@ -5,8 +5,9 @@
 #
 #   brew warm = bottle in the download cache
 #   zb warm   = zerobrew's own meaning: `zb uninstall --all` keeps its store
-#   fm warm   = bottle in the download cache (fm's keg store, if present, is
-#               cleared first); fm store-warm = keg store kept
+#   fm warm   = bottle in the download cache, keg store cleared
+#   fm store  = keg store kept (FM_STORE=1 sets FERMENT_KEG_STORE=1, which
+#               keeps copies where the file system cannot clone)
 #
 # zerobrew source must be at target/zerobrew-src (Colima only shares $HOME).
 #
@@ -52,16 +53,19 @@ measure() {
   printf '%-34s %8.2f s %6d MB   (time %s; MB %s)\n' "$label" "$t" "$r" "${times[*]}" "${rss[*]}"
 }
 
+store=$(brew --prefix)/var/ferment/kegs
+export FERMENT_KEG_STORE=${FM_STORE:-}
 for f in "${formulae[@]}"; do
   echo "==> $f"
   deps=$(brew deps "$f" | tr '\n' ' ')
   reset="brew uninstall --force --ignore-dependencies $f $deps"
-  clean="rm -rf '${cache:?}/downloads' '${cache:?}/ferment/kegs'; find '${cache:?}' -maxdepth 1 -name '*--*' -delete"
-  nostore="rm -rf '${cache:?}/ferment/kegs'"
+  clean="rm -rf '${cache:?}/downloads' '${store:?}'; find '${cache:?}' -maxdepth 1 -name '*--*' -delete"
+  nostore="rm -rf '${store:?}'"
   measure "brew cold $f" "$reset; $clean" brew install --quiet "$f"
   measure "brew warm (bottle) $f" "$reset" brew install --quiet "$f"
   measure "fm cold $f" "$reset; $clean" "$fm" install -q "$f"
   measure "fm warm (bottle) $f" "$reset; $nostore" "$fm" install -q "$f"
+  bash -c "$reset; '$fm' install -q '$f'" >/dev/null 2>&1
   measure "fm warm (store) $f" "$reset" "$fm" install -q "$f"
   bash -c "$reset; $clean" >/dev/null 2>&1
   zreset="'$zb' reset -y; mkdir -p '$ZEROBREW_ROOT' '$ZEROBREW_PREFIX'; '$zb' update"
@@ -69,3 +73,11 @@ for f in "${formulae[@]}"; do
   measure "zb warm (store) $f" "'$zb' uninstall --all" "$zb" install "$f"
   bash -c "$zreset" >/dev/null 2>&1
 done
+
+echo "==> brew with a populated fm keg store"
+"$fm" install -q "${formulae[0]}" >/dev/null 2>&1
+brew uninstall --force --ignore-dependencies "${formulae[0]}" >/dev/null 2>&1
+ls "$store" | head -3
+brew cleanup -n 2>&1 | grep -i ferment || echo "brew cleanup -n: does not touch the store"
+brew doctor 2>&1 | grep -iA3 ferment || echo "brew doctor: no warning about the store"
+ls "$store" >/dev/null 2>&1 && echo "store still present after brew cleanup -n and brew doctor"

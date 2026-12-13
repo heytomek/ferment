@@ -123,7 +123,10 @@ const PARALLEL_FILE_MAX: u64 = 1 << 20;
 /// this bounds the queued bytes to 8 MiB.
 const QUEUED_FILES: usize = 8;
 /// Read size for files written by the reading thread.
-const CHUNK: usize = 256 * 1024;
+const CHUNK: usize = 128 * 1024;
+/// Small-file bytes the reading thread writes itself before it starts the
+/// writer threads, so small archives need no threads and no queue.
+const INLINE_BYTES: u64 = 4 << 20;
 
 /// One regular file for a writer thread.
 struct WriteJob {
@@ -176,12 +179,21 @@ fn finish_file(file: &File, mode: u32, mtime: Option<u64>) -> Result<()> {
     Ok(())
 }
 
+/// Write one small file with its mode and mtime.
+fn write_job(job: &WriteJob) -> Result<()> {
+    let mut file = create_file(&job.target, job.mode)?;
+    file.write_all(&job.data)
+        .with_context(|| format!("write {}", job.target.display()))?;
+    finish_file(&file, job.mode, job.mtime)
+}
+
 /// Extract a tar stream (already decompressed) into `root`.
 ///
 /// One thread reads the archive in order, creates directories and links, and
-/// writes large files itself. Small files are read whole and written by a few
-/// writer threads through a bounded queue, so memory stays at a few MiB
-/// whatever the archive size, while file creation overlaps decompression.
+/// writes large files itself. Once small files add up to `INLINE_BYTES`, a few
+/// writer threads start and the rest of the small files go to them through a
+/// bounded queue, so file creation overlaps decompression while memory stays
+/// at a few MiB whatever the archive size.
 ///
 /// `needles` are byte strings (such as `@@HOMEBREW_`) whose presence marks a
 /// file for relocation. `with_magic` also marks every Mach-O/ELF file. The
@@ -204,43 +216,37 @@ pub fn untar(
     let failed = std::sync::atomic::AtomicBool::new(false);
 
     std::thread::scope(|scope| -> Result<Unpacked> {
-        let workers: Vec<_> = (0..writers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut result = WriterResult::default();
-                    loop {
-                        let job = match receiver.lock() {
-                            Ok(receiver) => receiver.recv(),
-                            Err(_) => break,
-                        };
-                        let Ok(job) = job else { break };
-                        // After a failure keep draining, so the reader never
-                        // blocks on a full queue, but write nothing more.
-                        if result.error.is_some() {
-                            continue;
+        let spawn_writer = || {
+            scope.spawn(|| {
+                let mut result = WriterResult::default();
+                loop {
+                    let job = match receiver.lock() {
+                        Ok(receiver) => receiver.recv(),
+                        Err(_) => break,
+                    };
+                    let Ok(job) = job else { break };
+                    // After a failure keep draining, so the reader never
+                    // blocks on a full queue, but write nothing more.
+                    if result.error.is_some() {
+                        continue;
+                    }
+                    match write_job(&job) {
+                        Ok(()) => {
+                            result.files += 1;
+                            if matches(&job.data, true) {
+                                result.candidates.push(job.relative);
+                            }
                         }
-                        let written = create_file(&job.target, job.mode).and_then(|mut file| {
-                            file.write_all(&job.data)
-                                .with_context(|| format!("write {}", job.target.display()))?;
-                            finish_file(&file, job.mode, job.mtime)
-                        });
-                        match written {
-                            Ok(()) => {
-                                result.files += 1;
-                                if matches(&job.data, true) {
-                                    result.candidates.push(job.relative);
-                                }
-                            }
-                            Err(error) => {
-                                failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                                result.error = Some(error);
-                            }
+                        Err(error) => {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            result.error = Some(error);
                         }
                     }
-                    result
-                })
+                }
+                result
             })
-            .collect();
+        };
+        let mut workers = Vec::new();
 
         let read = (|| -> Result<(Unpacked, Vec<(PathBuf, PathBuf)>)> {
             let overlap = needles
@@ -251,7 +257,8 @@ pub fn untar(
                 .saturating_sub(1);
             let mut archive = tar::Archive::new(reader);
             let mut out = Unpacked::default();
-            let mut buffer = vec![0u8; CHUNK];
+            let mut buffer: Vec<u8> = Vec::new();
+            let mut inline_bytes = 0u64;
             let mut created_dirs: std::collections::HashSet<PathBuf> =
                 std::collections::HashSet::new();
             created_dirs.insert(root.to_path_buf());
@@ -328,7 +335,11 @@ pub fn untar(
                     }
                     tar::EntryType::Regular | tar::EntryType::Continuous => {
                         symlinks.remove(&relative);
-                        if size <= PARALLEL_FILE_MAX {
+                        let small = size <= PARALLEL_FILE_MAX;
+                        if small && (!workers.is_empty() || inline_bytes + size > INLINE_BYTES) {
+                            if workers.is_empty() {
+                                workers.extend((0..writers).map(|_| spawn_writer()));
+                            }
                             let mut data = Vec::with_capacity(size as usize);
                             entry.read_to_end(&mut data).with_context(|| {
                                 format!("read {} from the archive", relative.display())
@@ -345,6 +356,10 @@ pub fn untar(
                             }
                             continue;
                         }
+                        if small {
+                            inline_bytes += size;
+                        }
+                        buffer.resize(CHUNK, 0);
                         let mut file = create_file(&target, mode)?;
                         let mut matched = false;
                         let mut first = true;
@@ -416,7 +431,7 @@ pub fn untar(
 /// removes what was written (it is in the staging directory).
 pub fn unpack_file(path: &Path, sha256: &str, root: &Path, needles: &[&[u8]]) -> Result<Unpacked> {
     let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut reader = HashingReader::new(io::BufReader::with_capacity(CHUNK, file), None);
+    let mut reader = HashingReader::new(io::BufReader::with_capacity(64 * 1024, file), None);
     let unpacked = untar(
         flate2::read::GzDecoder::new(&mut reader),
         root,
@@ -511,6 +526,41 @@ mod tests {
         assert_eq!(
             fs::read(dir.path().join("k/1/lib/small-again")).unwrap(),
             b"tiny"
+        );
+    }
+
+    #[test]
+    fn small_files_past_the_inline_limit_go_to_the_writer_threads() {
+        // Enough small files to pass INLINE_BYTES, so most are written by the
+        // writer threads; every tenth one carries a needle.
+        let body = vec![b'.'; 512 * 1024];
+        let mut marked = body.clone();
+        marked[1000..1011].copy_from_slice(b"@@HOMEBREW_");
+        let count = (INLINE_BYTES as usize / body.len()) * 3;
+        let names: Vec<String> = (0..count).map(|i| format!("k/1/share/f{i:03}")).collect();
+        let entries: Vec<(&str, &[u8], u32)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let data: &[u8] = if i % 10 == 0 { &marked } else { &body };
+                (name.as_str(), data, 0o444)
+            })
+            .collect();
+        let data = tarball(&entries);
+        let dir = tempfile::tempdir().unwrap();
+        let unpacked = untar(&data[..], dir.path(), &[b"@@HOMEBREW_"], false).unwrap();
+        assert_eq!(unpacked.files, count as u64);
+        let expected: Vec<PathBuf> = (0..count)
+            .filter(|i| i % 10 == 0)
+            .map(|i| PathBuf::from(format!("k/1/share/f{i:03}")))
+            .collect();
+        assert_eq!(unpacked.candidates, expected);
+        use std::os::unix::fs::PermissionsExt as _;
+        let last = dir.path().join(format!("k/1/share/f{:03}", count - 1));
+        assert_eq!(fs::read(&last).unwrap(), body);
+        assert_eq!(
+            fs::metadata(&last).unwrap().permissions().mode() & 0o777,
+            0o444
         );
     }
 

@@ -26,7 +26,7 @@ use std::ops::Range;
 use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"FMIDX\0\0\x03";
+const MAGIC: &[u8; 8] = b"FMIDX\0\0\x04";
 
 #[derive(Clone, Copy)]
 #[repr(usize)]
@@ -40,10 +40,12 @@ enum Section {
     CaskRenames,
     FormulaMigrations,
     CaskMigrations,
+    /// Descriptions, kept apart so lookups that never show one never read them.
+    Text,
     Meta,
     Payload,
 }
-const SECTION_COUNT: usize = 11;
+const SECTION_COUNT: usize = 12;
 /// magic + source size + source mtime + section table.
 const HEADER_LEN: usize = 8 + 8 + 8 + SECTION_COUNT * 16;
 
@@ -84,12 +86,14 @@ pub struct IndexMeta {
 pub type FormulaId = u32;
 pub type CaskId = u32;
 
-/// The loaded index. Cheap to open: one header read and one table read.
+/// The opened index. Cheap to open: one header read. Each table is read
+/// whole the first time a lookup needs it, so a command only pays (in time
+/// and memory) for the tables it uses.
 pub struct Index {
     file: File,
-    tables: Vec<u8>,
-    tables_start: u64,
-    sections: [Range<usize>; SECTION_COUNT],
+    /// `(offset, length)` of every section in the file.
+    ranges: [(u64, u64); SECTION_COUNT],
+    loaded: [std::sync::OnceLock<Vec<u8>>; SECTION_COUNT],
     payload: Range<u64>,
     pub meta: IndexMeta,
 }
@@ -132,36 +136,29 @@ impl Index {
             let at = 24 + slot * 16;
             *entry = (u64_at(&header, at), u64_at(&header, at + 8));
         }
-        let tables_start = HEADER_LEN as u64;
-        let payload_offset = raw[Section::Payload as usize].0;
-        let payload_len = raw[Section::Payload as usize].1;
-        let tables_len = usize::try_from(payload_offset - tables_start)
-            .context("package index tables are too large")?;
-        let mut tables = vec![0u8; tables_len];
-        file.read_exact_at(&mut tables, tables_start)
-            .with_context(|| format!("read the package index tables of {}", path.display()))?;
-        let mut sections: [Range<usize>; SECTION_COUNT] = Default::default();
-        for (slot, (offset, len)) in raw.iter().enumerate().take(Section::Payload as usize) {
-            let start = (offset - tables_start) as usize;
-            let end = start + *len as usize;
-            if end > tables.len() {
-                bail!(
-                    "{} is truncated. Run `fm update` to rebuild it",
-                    path.display()
-                );
-            }
-            sections[slot] = start..end;
+        let file_len = file
+            .metadata()
+            .with_context(|| format!("read the size of {}", path.display()))?
+            .len();
+        if raw
+            .iter()
+            .any(|(offset, len)| offset.checked_add(*len).is_none_or(|end| end > file_len))
+        {
+            bail!(
+                "{} is truncated. Run `fm update` to rebuild it",
+                path.display()
+            );
         }
-        let meta_range = sections[Section::Meta as usize].clone();
-        let meta = serde_json::from_slice(&tables[meta_range]).unwrap_or_default();
-        Ok(Index {
+        let (payload_offset, payload_len) = raw[Section::Payload as usize];
+        let index = Index {
             file,
-            tables,
-            tables_start,
-            sections,
+            ranges: raw,
+            loaded: Default::default(),
             payload: payload_offset..payload_offset + payload_len,
-            meta,
-        })
+            meta: IndexMeta::default(),
+        };
+        let meta = serde_json::from_slice(index.section(Section::Meta)).unwrap_or_default();
+        Ok(Index { meta, ..index })
     }
 
     /// The size and modification time of the signed file this index was built
@@ -177,14 +174,33 @@ impl Index {
     }
 
     fn section(&self, section: Section) -> &[u8] {
-        &self.tables[self.sections[section as usize].clone()]
+        self.loaded[section as usize].get_or_init(|| {
+            let (offset, len) = self.ranges[section as usize];
+            let mut bytes = vec![0u8; len as usize];
+            // `open` checked that every section lies inside the file; a read
+            // error now (the file was replaced mid-command) reads as empty,
+            // which makes lookups find nothing rather than wrong data.
+            if self.file.read_exact_at(&mut bytes, offset).is_err() {
+                bytes.clear();
+            }
+            bytes
+        })
     }
 
     fn string(&self, offset: u32, len: u32) -> &str {
-        let strings = self.section(Section::Strings);
-        let bytes = &strings[offset as usize..(offset + len) as usize];
+        Self::utf8(self.section(Section::Strings), offset, len)
+    }
+
+    fn text(&self, offset: u32, len: u32) -> &str {
+        Self::utf8(self.section(Section::Text), offset, len)
+    }
+
+    fn utf8(table: &[u8], offset: u32, len: u32) -> &str {
         // Strings were written from valid UTF-8 `&str` values.
-        std::str::from_utf8(bytes).unwrap_or("")
+        table
+            .get(offset as usize..(offset as usize + len as usize))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or("")
     }
 
     pub fn formula_count(&self) -> u32 {
@@ -214,7 +230,7 @@ impl Index {
     }
 
     pub fn formula_desc(&self, id: FormulaId) -> &str {
-        self.string(self.formula_field(id, 2), self.formula_field(id, 3))
+        self.text(self.formula_field(id, 2), self.formula_field(id, 3))
     }
 
     pub fn formula_version(&self, id: FormulaId) -> &str {
@@ -286,7 +302,7 @@ impl Index {
     }
 
     pub fn cask_desc(&self, id: CaskId) -> &str {
-        self.string(self.cask_field(id, 4), self.cask_field(id, 5))
+        self.text(self.cask_field(id, 4), self.cask_field(id, 5))
     }
 
     pub fn cask_version(&self, id: CaskId) -> &str {
@@ -460,11 +476,6 @@ impl Index {
         file.write_all(&source.1.to_le_bytes())?;
         Ok(())
     }
-
-    /// Bytes of the tables, for diagnostics.
-    pub fn tables_len(&self) -> usize {
-        self.tables.len() + self.tables_start as usize
-    }
 }
 
 /// Where ferment keeps its index for one bottle tag.
@@ -595,9 +606,17 @@ pub fn verify_jws(envelope_bytes: &[u8]) -> Result<String> {
 struct Builder {
     strings: Vec<u8>,
     string_ids: HashMap<String, (u32, u32)>,
+    text: Vec<u8>,
 }
 
 impl Builder {
+    /// Append a description to the `Text` section.
+    fn text(&mut self, text: &str) -> (u32, u32) {
+        let entry = (self.text.len() as u32, text.len() as u32);
+        self.text.extend_from_slice(text.as_bytes());
+        entry
+    }
+
     fn intern(&mut self, text: &str) -> (u32, u32) {
         if let Some(found) = self.string_ids.get(text) {
             return *found;
@@ -673,6 +692,7 @@ pub fn build(payload: &str, platform: &Platform, source: (u64, u64)) -> Result<V
     let mut builder = Builder {
         strings: Vec::with_capacity(2 << 20),
         string_ids: HashMap::new(),
+        text: Vec::with_capacity(1 << 20),
     };
     let mut formulae = Vec::with_capacity(records.len() * FORMULA_STRIDE);
     let mut deps = Vec::new();
@@ -680,7 +700,7 @@ pub fn build(payload: &str, platform: &Platform, source: (u64, u64)) -> Result<V
 
     for ((name, raw), lite) in records.iter().zip(&lites) {
         let (name_off, name_len) = builder.intern(name);
-        let (desc_off, desc_len) = builder.intern(lite.desc.as_deref().unwrap_or(""));
+        let (desc_off, desc_len) = builder.text(lite.desc.as_deref().unwrap_or(""));
         let (ver_off, ver_len) = builder.intern(lite.stable_version.as_deref().unwrap_or(""));
         let deps_start = dep_count;
         let mut push_dep = |builder: &mut Builder, dep_name: &str, tags: u8| {
@@ -752,7 +772,7 @@ pub fn build(payload: &str, platform: &Platform, source: (u64, u64)) -> Result<V
         let (token_off, token_len) = builder.intern(token);
         let display = lite.names.first().map(|name| name.as_ref()).unwrap_or("");
         let (name_off, name_len) = builder.intern(display);
-        let (desc_off, desc_len) = builder.intern(lite.desc.as_deref().unwrap_or(""));
+        let (desc_off, desc_len) = builder.text(lite.desc.as_deref().unwrap_or(""));
         let version = lite.version.as_deref().unwrap_or("latest");
         let (ver_off, ver_len) = builder.intern(version);
         let mut flags = 0;
@@ -824,6 +844,7 @@ pub fn build(payload: &str, platform: &Platform, source: (u64, u64)) -> Result<V
         &cask_renames,
         &formula_migrations,
         &cask_migrations,
+        &builder.text,
         &meta,
         payload.as_bytes(),
     ];
