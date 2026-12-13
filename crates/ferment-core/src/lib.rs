@@ -28,3 +28,4 @@ pub mod install;
 pub mod post_install;
 pub mod receipt;
 pub mod relocate;
+pub mod cask;

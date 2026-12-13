@@ -30,8 +30,9 @@ pub struct BottleJob {
     pub sha256: String,
     /// URLs to try in order (artifact mirror, custom bottle domain, GHCR).
     pub urls: Vec<String>,
-    /// `(url, sha256)` of the OCI manifest holding the bottle tab.
-    pub manifest: Option<(String, String)>,
+    /// `(url, sha256, cache file name)` of the OCI manifest holding the
+    /// bottle tab. The file name is brew's `<name>-<version>.bottle_manifest.json`.
+    pub manifest: Option<(String, String, String)>,
     /// `wget--1.25.0_2.arm64_golden_gate.bottle.tar.gz`
     pub file_name: String,
     /// Extra byte strings that mark a file for relocation (the build prefix
@@ -151,19 +152,30 @@ fn cache_symlink(config: &Config, job: &BottleJob, cache_file: &Path) {
     let _ = std::os::unix::fs::symlink(Path::new("downloads").join(file_name), &link);
 }
 
-/// Fetch and verify the OCI manifest; return its `sh.brew.tab` annotation.
-async fn fetch_tab(client: &reqwest::Client, url: &str, sha256: &str) -> Result<serde_json::Value> {
-    let mut request = client
-        .get(url)
-        .header("Accept", "application/vnd.oci.image.manifest.v1+json");
-    if let Some(auth) = registry_auth() {
-        request = request.header("Authorization", auth);
-    }
-    let body = request.send().await?.error_for_status()?.bytes().await?;
-    let actual = sha256_hex(&body);
-    if actual != sha256 {
-        bail!("manifest {url} has sha256 {actual}, expected {sha256}");
-    }
+/// Fetch and verify the OCI manifest (from brew's download cache when a
+/// verified copy is there); return its `sh.brew.tab` annotation.
+async fn fetch_tab(client: &reqwest::Client, config: &Config, url: &str, sha256: &str, file_name: &str) -> Result<serde_json::Value> {
+    let cached = cache_path(config, url, file_name);
+    let body = match std::fs::read(&cached) {
+        Ok(body) if sha256_hex(&body) == sha256 => Bytes::from(body),
+        _ => {
+            let mut request = client
+                .get(url)
+                .header("Accept", "application/vnd.oci.image.manifest.v1+json");
+            if let Some(auth) = registry_auth() {
+                request = request.header("Authorization", auth);
+            }
+            let body = request.send().await?.error_for_status()?.bytes().await?;
+            let actual = sha256_hex(&body);
+            if actual != sha256 {
+                bail!("manifest {url} has sha256 {actual}, expected {sha256}");
+            }
+            if std::fs::create_dir_all(config.paths.downloads()).is_ok() {
+                let _ = crate::store::write_atomic(&cached, &body);
+            }
+            body
+        }
+    };
     let manifest: serde_json::Value = serde_json::from_slice(&body)?;
     let tab = manifest
         .pointer("/annotations/sh.brew.tab")
@@ -179,9 +191,9 @@ async fn fetch_one(
     job: BottleJob,
     staging: PathBuf,
 ) -> Result<Staged> {
-    let tab_task = job.manifest.clone().map(|(url, sha)| {
-        let client = client.clone();
-        tokio::spawn(async move { fetch_tab(&client, &url, &sha).await.ok() })
+    let tab_task = job.manifest.clone().map(|(url, sha, file_name)| {
+        let (client, config) = (client.clone(), config.clone());
+        tokio::spawn(async move { fetch_tab(&client, &config, &url, &sha, &file_name).await.ok() })
     });
     let needles: Vec<Vec<u8>> = std::iter::once(b"@@HOMEBREW_".to_vec())
         .chain(job.extra_needles.iter().map(|needle| needle.as_bytes().to_vec()))

@@ -283,8 +283,13 @@ pub fn bottle_job(config: &Config, index: &Index, id: FormulaId, record: &Formul
     let rebuild = if record.bottle_rebuild > 0 { format!(".{}", record.bottle_rebuild) } else { String::new() };
     let file_name = format!("{name}--{pkg_version}.{tag}.bottle{rebuild}.tar.gz");
     let image = download::image_name(&name);
+    let version_rebuild = if record.bottle_rebuild > 0 { format!("{pkg_version}-{}", record.bottle_rebuild) } else { pkg_version.clone() };
     let manifest = record.bottle_manifest_checksum.as_ref().map(|manifest_sha| {
-        (format!("{}/{image}/manifests/sha256:{manifest_sha}", download::DEFAULT_BOTTLE_DOMAIN), manifest_sha.clone())
+        (
+            format!("{}/{image}/manifests/sha256:{manifest_sha}", download::DEFAULT_BOTTLE_DOMAIN),
+            manifest_sha.clone(),
+            format!("{name}-{version_rebuild}.bottle_manifest.json"),
+        )
     });
     let mut extra_needles = Vec::new();
     if let Some(cellar) = record.bottle_cellar.as_deref().filter(|cellar| cellar.starts_with('/'))
