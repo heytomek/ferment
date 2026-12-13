@@ -492,6 +492,10 @@ pub fn optlink(paths: &Paths, keg: &Keg, aliases: &[String]) -> Result<()> {
 /// removed again, and the error explains the conflict.
 pub fn link(paths: &Paths, keg: &Keg, options: LinkOptions) -> Result<LinkReport> {
     let record = paths.linked().join(&keg.name);
+    if !options.dry_run && resolved(&record).as_deref() == Some(keg.path.as_path()) {
+        crate::ui::warn("This keg was marked linked already, continuing anyway");
+        std::fs::remove_file(&record).with_context(|| format!("remove {}", record.display()))?;
+    }
     if std::fs::metadata(&record).is_ok_and(|meta| meta.is_dir()) {
         bail!(
             "Cannot link {}\nAnother version is already linked: {}\nRun `fm unlink {}` first",

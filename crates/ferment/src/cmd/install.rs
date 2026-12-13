@@ -70,11 +70,18 @@ fn split_kinds(
     if cask_only {
         return Ok((Vec::new(), names.to_vec()));
     }
+    let paths = ctx.config.paths.clone();
     let index = ctx.index()?;
     let mut formulae = Vec::new();
     let mut casks = Vec::new();
     for name in names {
-        if formula_only || index.resolve_formula(name).is_some() || name.matches('/').count() == 2 {
+        if let Some(full) = ferment_core::tap::installed_full_name(&paths, name) {
+            // An installed tap formula keeps resolving to its tap.
+            formulae.push(full);
+        } else if formula_only
+            || index.resolve_formula(name).is_some()
+            || name.matches('/').count() == 2
+        {
             formulae.push(name.clone());
         } else if index.resolve_cask(name).is_some() {
             casks.push(name.clone());
@@ -119,12 +126,25 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
             println!("Would install {name} {version}");
             continue;
         }
-        ferment_core::tap::install_formula(
+        let previous_request = installed
+            .last()
+            .and_then(|keg| keg.receipt())
+            .map(|receipt| receipt.on_request());
+        let keg = ferment_core::tap::install_formula(
             &config,
             &formula,
-            !options.as_dependency,
+            previous_request.unwrap_or(!options.as_dependency),
             options.quiet,
         )?;
+        // An upgrade removes the replaced versions, unless pinned.
+        for old in installed.iter().filter(|old| old.version != keg.version) {
+            if cellar::pinned_version(&config.paths, &old.name).as_deref()
+                != Some(old.version.as_str())
+            {
+                let _ = ferment_core::link::unlink(&config.paths, old, false);
+                let _ = install::make_writable_and_remove(&old.path);
+            }
+        }
     }
     Ok(code)
 }
@@ -268,6 +288,18 @@ pub fn upgrade(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             install::outdated_names(&config, index)
                 .into_iter()
                 .filter(|name| cellar::pinned_version(&config.paths, name).is_none())
+                .chain(
+                    ferment_core::tap::outdated_formulae(&config)
+                        .into_iter()
+                        .map(|(full, _, _)| full)
+                        .filter(|full| {
+                            cellar::pinned_version(
+                                &config.paths,
+                                full.rsplit('/').next().unwrap_or(full),
+                            )
+                            .is_none()
+                        }),
+                )
                 .collect()
         };
         let casks = if formula_only {

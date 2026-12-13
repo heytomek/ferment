@@ -611,3 +611,54 @@ mod tests {
         assert!(split_full_name("wget").is_none());
     }
 }
+
+/// Installed formulae that came from a tap (receipt `source.tap` is not
+/// `homebrew/core`), as `(full name, installed version, tap version)` for
+/// those whose tap file now has a newer version.
+pub fn outdated_formulae(config: &Config) -> Vec<(String, String, String)> {
+    let paths = &config.paths;
+    let host = host(config);
+    let mut outdated = Vec::new();
+    for name in cellar::installed_formulae(paths) {
+        let Some(keg) = cellar::current_keg(paths, &name) else {
+            continue;
+        };
+        let Some(receipt) = keg.receipt() else {
+            continue;
+        };
+        let Some(tap_name) = receipt
+            .tap()
+            .filter(|tap| *tap != "homebrew/core")
+            .and_then(TapName::parse)
+        else {
+            continue;
+        };
+        let Some(file) = find_formula_file(paths, &tap_name, &name) else {
+            continue;
+        };
+        let Ok(source) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let Ok(def) = ferment_rb::load_formula(&source, &name, &host) else {
+            continue;
+        };
+        let Some(latest) = def.version().map(str::to_owned) else {
+            continue;
+        };
+        if crate::version::compare_pkg_versions(&keg.version, &latest) == std::cmp::Ordering::Less {
+            outdated.push((
+                format!("{}/{name}", tap_name.full()),
+                keg.version.clone(),
+                latest,
+            ));
+        }
+    }
+    outdated
+}
+
+/// The `user/repo/name` an installed tap formula came from.
+pub fn installed_full_name(paths: &Paths, name: &str) -> Option<String> {
+    let receipt = cellar::current_keg(paths, name)?.receipt()?;
+    let tap = receipt.tap().filter(|tap| *tap != "homebrew/core")?;
+    Some(format!("{tap}/{name}"))
+}
