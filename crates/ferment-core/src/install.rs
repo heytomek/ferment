@@ -633,14 +633,13 @@ pub fn execute(
             {
                 ui::oh1(&format!("Installing {}", step.name));
             }
-            if let Action::Upgrade { from } = &step.action {
-                if step.named {
+            if let Action::Upgrade { from } = &step.action
+                && step.named {
                     ui::ohai(&format!(
                         "Upgrading {} {from} -> {}",
                         step.name, step.pkg_version
                     ));
                 }
-            }
             if let Some(file_name) = jobs
                 .iter()
                 .find(|job| job.name == step.name)
@@ -760,8 +759,8 @@ fn pour_step(
         install_etc_var(config, &keg)?;
         link::optlink(paths, &keg, &record.aliases)?;
         let keg_only = record.is_keg_only_on(&config.platform);
-        if !options.skip_link && !keg_only {
-            if let Err(error) = link::link(
+        if !options.skip_link && !keg_only
+            && let Err(error) = link::link(
                 paths,
                 &keg,
                 LinkOptions {
@@ -774,15 +773,13 @@ fn pour_step(
                     paths.prefix.display()
                 ));
             }
-        }
-        if !options.skip_post_install && !record.post_install_steps.is_empty() {
-            if let Err(error) = crate::post_install::run(config, &keg, record) {
+        if !options.skip_post_install && !record.post_install_steps.is_empty()
+            && let Err(error) = crate::post_install::run(config, &keg, record) {
                 ui::warn(&format!(
                     "The post-install step did not complete successfully\n{error:#}\nYou can try again using:\n  fm postinstall {}",
                     step.name
                 ));
             }
-        }
         Ok(())
     })();
     match result {

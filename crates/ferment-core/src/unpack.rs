@@ -106,7 +106,7 @@ pub fn untar(
 ) -> Result<Unpacked> {
     let finders: Vec<memchr::memmem::Finder<'_>> = needles
         .iter()
-        .map(|n| memchr::memmem::Finder::new(n))
+        .map(memchr::memmem::Finder::new)
         .collect();
     let overlap = needles
         .iter()
@@ -231,28 +231,223 @@ pub fn untar(
     Ok(out)
 }
 
-/// Open a cached archive, verify its sha256 while extracting, and return
-/// the result. On a checksum mismatch the extraction root is removed.
+/// Inflate a whole gzip member with libdeflate (about twice zlib's speed),
+/// sizing the output from the gzip trailer and growing it if that was wrong
+/// (the trailer stores the size modulo 4 GiB).
+fn inflate_gzip(bytes: &[u8]) -> Result<Vec<u8>> {
+    let hint = bytes
+        .len()
+        .checked_sub(4)
+        .and_then(|at| bytes.get(at..))
+        .and_then(|tail| tail.try_into().ok())
+        .map_or(0, |tail: [u8; 4]| u32::from_le_bytes(tail) as usize);
+    let mut capacity = hint.max(bytes.len() * 3).max(4096);
+    let mut decompressor = libdeflater::Decompressor::new();
+    loop {
+        let mut out = vec![0u8; capacity];
+        match decompressor.gzip_decompress(bytes, &mut out) {
+            Ok(written) => {
+                out.truncate(written);
+                return Ok(out);
+            }
+            Err(libdeflater::DecompressionError::InsufficientSpace) if capacity < (1 << 34) => {
+                capacity *= 2
+            }
+            Err(_) => {
+                // Multi-member or otherwise unusual gzip: let flate2 handle it.
+                let mut out = Vec::with_capacity(capacity);
+                flate2::read::MultiGzDecoder::new(bytes)
+                    .read_to_end(&mut out)
+                    .context("decompress the gzip archive")?;
+                return Ok(out);
+            }
+        }
+    }
+}
+
+/// One tar member, collected before any file is written.
+enum Member<'a> {
+    File {
+        path: PathBuf,
+        data: &'a [u8],
+        mode: u32,
+        mtime: Option<u64>,
+    },
+    Symlink {
+        path: PathBuf,
+        target: PathBuf,
+    },
+    HardLink {
+        path: PathBuf,
+        source: PathBuf,
+    },
+}
+
+/// Extract an in-memory tar archive, writing regular files in parallel.
+pub fn untar_memory(
+    data: &[u8],
+    root: &Path,
+    needles: &[&[u8]],
+    with_magic: bool,
+) -> Result<Unpacked> {
+    use rayon::prelude::*;
+    let mut members = Vec::new();
+    let mut dirs: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    let mut archive = tar::Archive::new(data);
+    for entry in archive.entries().context("read the tar archive")? {
+        let entry = entry.context("read a tar entry")?;
+        let relative = safe_relative(&entry.path().context("read a tar entry path")?)?;
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let header = entry.header();
+        if let Some(parent) = relative.parent() {
+            dirs.insert(parent.to_path_buf());
+        }
+        match header.entry_type() {
+            tar::EntryType::Directory => {
+                dirs.insert(relative);
+            }
+            tar::EntryType::Regular | tar::EntryType::Continuous => {
+                let start =
+                    usize::try_from(entry.raw_file_position()).context("tar entry offset")?;
+                let len = usize::try_from(entry.size()).context("tar entry size")?;
+                let data = data.get(start..start + len).context(
+                    "a tar entry runs past the end of the archive; the download is corrupt",
+                )?;
+                members.push(Member::File {
+                    path: relative,
+                    data,
+                    mode: header.mode().unwrap_or(0o644) & 0o7777,
+                    mtime: header.mtime().ok(),
+                });
+            }
+            tar::EntryType::Symlink => {
+                let target = entry
+                    .link_name()
+                    .context("read a symlink target")?
+                    .context("a symlink entry has no target")?
+                    .into_owned();
+                members.push(Member::Symlink {
+                    path: relative,
+                    target,
+                });
+            }
+            tar::EntryType::Link => {
+                let source = entry
+                    .link_name()
+                    .context("read a hard link target")?
+                    .context("a hard link entry has no target")?;
+                members.push(Member::HardLink {
+                    path: relative,
+                    source: safe_relative(&source)?,
+                });
+            }
+            _ => {}
+        }
+    }
+    // Parents sort before children in a BTreeSet, so plain create_dir works.
+    fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
+    for dir in &dirs {
+        match fs::create_dir(root.join(dir)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(root.join(dir))
+                    .with_context(|| format!("create {}", dir.display()))?;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("create {}", root.join(dir).display()));
+            }
+        }
+    }
+    let finders: Vec<memchr::memmem::Finder<'_>> = needles
+        .iter()
+        .map(memchr::memmem::Finder::new)
+        .collect();
+    let written: Vec<Option<PathBuf>> = members
+        .par_iter()
+        .filter_map(|member| match member {
+            Member::File {
+                path,
+                data,
+                mode,
+                mtime,
+            } => Some((path, data, *mode, *mtime)),
+            _ => None,
+        })
+        .map(|(path, data, mode, mtime)| -> Result<Option<PathBuf>> {
+            let target = root.join(path);
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(mode | 0o200)
+                .open(&target)
+                .with_context(|| format!("create {}", target.display()))?;
+            file.write_all(data)
+                .with_context(|| format!("write {}", target.display()))?;
+            if mode & 0o200 == 0 {
+                let mut permissions = file.metadata()?.permissions();
+                std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, mode);
+                file.set_permissions(permissions)?;
+            }
+            if let Some(mtime) = mtime {
+                let _ = file
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime));
+            }
+            let candidate = (with_magic && is_binary_magic(data))
+                || finders.iter().any(|finder| finder.find(data).is_some());
+            Ok(candidate.then(|| path.clone()))
+        })
+        .collect::<Result<_>>()?;
+    let mut out = Unpacked {
+        files: written.len() as u64,
+        candidates: written.into_iter().flatten().collect(),
+    };
+    for member in &members {
+        match member {
+            Member::Symlink { path, target } => {
+                let link = root.join(path);
+                let _ = fs::remove_file(&link);
+                std::os::unix::fs::symlink(target, &link)
+                    .with_context(|| format!("create the symlink {}", link.display()))?;
+            }
+            Member::HardLink { path, source } => {
+                let link = root.join(path);
+                let _ = fs::remove_file(&link);
+                fs::hard_link(root.join(source), &link)
+                    .with_context(|| format!("create the hard link {}", link.display()))?;
+                out.files += 1;
+            }
+            Member::File { .. } => {}
+        }
+    }
+    out.candidates.sort();
+    Ok(out)
+}
+
+/// Unpack a cached archive: hash and inflate it in parallel, verify the
+/// sha256, then write its files in parallel. On a mismatch nothing is written.
 pub fn unpack_file(path: &Path, sha256: &str, root: &Path, needles: &[&[u8]]) -> Result<Unpacked> {
-    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut reader = HashingReader::new(io::BufReader::with_capacity(256 * 1024, file), None);
-    let unpacked = untar(
-        flate2::read::GzDecoder::new(&mut reader),
-        root,
-        needles,
-        true,
+    let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let (actual, tarball) = rayon::join(
+        || {
+            use sha2::Digest as _;
+            Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        },
+        || inflate_gzip(&bytes),
     );
-    let (actual, _) = reader
-        .finish()
-        .with_context(|| format!("read {}", path.display()))?;
     if actual != sha256 {
-        let _ = fs::remove_dir_all(root);
         bail!(
             "the cached file {} has sha256 {actual}, expected {sha256}. It is corrupt; ferment will download it again",
             path.display()
         );
     }
-    unpacked
+    untar_memory(&tarball?, root, needles, true)
 }
 
 #[cfg(test)]
@@ -324,5 +519,95 @@ mod tests {
         let data = builder.into_inner().unwrap();
         let dir = tempfile::tempdir().unwrap();
         assert!(untar(&data[..], dir.path(), &[], false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    /// `FERMENT_BENCH_BOTTLE=<file.tar.gz> cargo test --release -p ferment-core stage_timings -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark; needs FERMENT_BENCH_BOTTLE"]
+    fn stage_timings() {
+        use std::io::Read as _;
+        let Ok(path) = std::env::var("FERMENT_BENCH_BOTTLE") else {
+            return;
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let mut sink = Vec::with_capacity(64 << 20);
+            flate2::read::GzDecoder::new(&bytes[..])
+                .read_to_end(&mut sink)
+                .unwrap();
+            let inflate = started.elapsed();
+            let started = std::time::Instant::now();
+            let _ = <sha2::Sha256 as sha2::Digest>::digest(&bytes);
+            let hash = started.elapsed();
+            let dir = tempfile::tempdir().unwrap();
+            let started = std::time::Instant::now();
+            super::untar(&sink[..], dir.path(), &[b"@@HOMEBREW_"], true).unwrap();
+            let untar = started.elapsed();
+            let dir2 = tempfile::tempdir().unwrap();
+            let started = std::time::Instant::now();
+            super::unpack_file(
+                std::path::Path::new(&path),
+                &super::tests_sha(&bytes),
+                dir2.path(),
+                &[b"@@HOMEBREW_"],
+            )
+            .unwrap();
+            let total = started.elapsed();
+            eprintln!(
+                "inflate {inflate:.1?} ({} MB) sha256 {hash:.1?} untar-from-memory {untar:.1?} full {total:.1?}",
+                sink.len() >> 20
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+fn tests_sha(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod memory_tests {
+    #[test]
+    fn memory_and_streaming_extraction_agree() {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, data, mode) in [
+            ("a/1/bin/x", &b"@@HOMEBREW_PREFIX@@"[..], 0o555u32),
+            ("a/1/share/y", &b"plain"[..], 0o444),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(mode);
+            header.set_cksum();
+            builder.append_data(&mut header, path, data).unwrap();
+        }
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Symlink);
+        link.set_size(0);
+        link.set_cksum();
+        builder.append_link(&mut link, "a/1/bin/z", "x").unwrap();
+        let data = builder.into_inner().unwrap();
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let streamed = super::untar(&data[..], one.path(), &[b"@@HOMEBREW_"], true).unwrap();
+        let memory = super::untar_memory(&data, two.path(), &[b"@@HOMEBREW_"], true).unwrap();
+        assert_eq!(streamed.candidates, memory.candidates);
+        assert_eq!(
+            std::fs::read_link(two.path().join("a/1/bin/z")).unwrap(),
+            std::path::Path::new("x")
+        );
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(two.path().join("a/1/share/y"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o444);
     }
 }

@@ -19,6 +19,7 @@ filetime.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
+libdeflater = "1"
 libc.workspace = true
 ferment-reloc.workspace = true
 memchr.workspace = true
