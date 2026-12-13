@@ -645,6 +645,69 @@ pub fn installed_full_name(paths: &Paths, name: &str) -> Option<String> {
     Some(format!("{tap}/{name}"))
 }
 
+/// `git pull --ff-only` every installed tap in parallel. Returns the taps
+/// that changed and the errors of those that failed.
+pub fn update_all(paths: &Paths) -> (Vec<String>, Vec<String>) {
+    let taps = installed_taps(paths);
+    let results: Vec<(
+        String,
+        std::io::Result<std::process::Output>,
+        Option<String>,
+    )> = std::thread::scope(|scope| {
+        let handles: Vec<_> = taps
+            .iter()
+            .map(|tap| {
+                let dir = tap.path(paths);
+                scope.spawn(move || {
+                    let head = |dir: &Path| {
+                        Command::new("git")
+                            .arg("-C")
+                            .arg(dir)
+                            .args(["rev-parse", "HEAD"])
+                            .output()
+                            .ok()
+                            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+                    };
+                    let before = head(&dir);
+                    let output = Command::new("git")
+                        .arg("-C")
+                        .arg(&dir)
+                        .args(["pull", "--quiet", "--ff-only"])
+                        .env("GIT_TERMINAL_PROMPT", "0")
+                        .output();
+                    let after = head(&dir);
+                    (
+                        tap.full(),
+                        output,
+                        (before != after).then_some(String::new()),
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    });
+    let mut changed = Vec::new();
+    let mut errors = Vec::new();
+    for (name, output, moved) in results {
+        match output {
+            Ok(output) if output.status.success() => {
+                if moved.is_some() {
+                    changed.push(name);
+                }
+            }
+            Ok(output) => errors.push(format!(
+                "{name}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+            Err(error) => errors.push(format!("{name}: could not run git ({error})")),
+        }
+    }
+    (changed, errors)
+}
+
 /// Load `user/repo/token` from its tap (tapping it first) and return the
 /// token and the cask in Homebrew's API JSON shape.
 pub fn load_cask_json(config: &Config, full_name: &str, quiet: bool) -> Result<(String, Vec<u8>)> {

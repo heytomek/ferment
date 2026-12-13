@@ -23,6 +23,9 @@ pub fn update(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             })
             .collect::<std::collections::HashMap<_, _>>()
     });
+    // Taps are git repositories; pull them while the package list downloads.
+    let tap_paths = ctx.config.paths.clone();
+    let taps = std::thread::spawn(move || ferment_core::tap::update_all(&tap_paths));
     let runtime = ferment_core::runtime()?;
     let version_cache = super::self_update::version_cache(ctx);
     let (outcome, ()) = runtime.block_on(async {
@@ -34,6 +37,18 @@ pub fn update(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let outcome = outcome?;
     drop(runtime);
     ctx.reload_index();
+    let (changed_taps, tap_errors) = taps.join().unwrap_or_default();
+    for error in tap_errors {
+        ui::warn(&format!("could not update the tap {error}"));
+    }
+    if !changed_taps.is_empty() {
+        println!(
+            "Updated {} tap{} ({}).",
+            changed_taps.len(),
+            if changed_taps.len() == 1 { "" } else { "s" },
+            changed_taps.join(", ")
+        );
+    }
     match outcome {
         UpdateOutcome::Unchanged => println!("Already up-to-date."),
         UpdateOutcome::Updated => {

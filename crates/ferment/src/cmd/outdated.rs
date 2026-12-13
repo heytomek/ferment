@@ -21,27 +21,45 @@ fn json_entry(entry: &Outdated) -> serde_json::Value {
 
 pub fn outdated(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let bare_json = args.flag(&["--json"]);
-    let json = args.value("--json").or_else(|| bare_json.then(|| "v2".to_owned()));
-    let only = Only::from_flags(args.flag(&["--formula", "--formulae"]), args.flag(&["--cask", "--casks"]))
-        .map_err(anyhow::Error::msg)?;
-    let greedy_casks: Vec<String> =
-        std::env::var("HOMEBREW_UPGRADE_GREEDY_CASKS").unwrap_or_default().split_whitespace().map(str::to_owned).collect();
+    let json = args
+        .value("--json")
+        .or_else(|| bare_json.then(|| "v2".to_owned()));
+    let only = Only::from_flags(
+        args.flag(&["--formula", "--formulae"]),
+        args.flag(&["--cask", "--casks"]),
+    )
+    .map_err(anyhow::Error::msg)?;
+    let greedy_casks: Vec<String> = std::env::var("HOMEBREW_UPGRADE_GREEDY_CASKS")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
     let greedy = Greedy {
-        all: args.flag(&["--greedy", "-g"]) || std::env::var_os("HOMEBREW_UPGRADE_GREEDY").is_some(),
+        all: args.flag(&["--greedy", "-g"])
+            || std::env::var_os("HOMEBREW_UPGRADE_GREEDY").is_some(),
         latest: args.flag(&["--greedy-latest"]),
         auto_updates: args.flag(&["--greedy-auto-updates"]),
     };
     args.flag(&["--fetch-HEAD"]);
-    if args.value("--minimum-version").or_else(|| args.value("--min-version")).is_some() {
-        bail!("`fm outdated --minimum-version` is not supported yet. Run `fm outdated NAME` to compare against the newest version");
+    if args
+        .value("--minimum-version")
+        .or_else(|| args.value("--min-version"))
+        .is_some()
+    {
+        bail!(
+            "`fm outdated --minimum-version` is not supported yet. Run `fm outdated NAME` to compare against the newest version"
+        );
     }
     let named = args.named()?;
     match json.as_deref() {
         None | Some("v2") => {}
-        Some("v1") => bail!("`fm outdated --json=v1` is no longer supported. Use `fm outdated --json=v2` instead."),
+        Some("v1") => bail!(
+            "`fm outdated --json=v1` is no longer supported. Use `fm outdated --json=v2` instead."
+        ),
         Some(other) => bail!("Invalid usage: invalid JSON version: {other}. Use `--json=v2`"),
     }
     let paths = ctx.config.paths.clone();
+    let config = ctx.config.clone();
     let index = ctx.index()?;
 
     let mut racks: Vec<(Rack, u32)> = Vec::new();
@@ -73,19 +91,42 @@ pub fn outdated(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                 }
                 Package::Cask(id) => match InstalledCask::read(&paths, index.cask_token(id)) {
                     Some(cask) => casks.push((cask, id)),
-                    None => bail!("Cask '{}' is not installed. Run `fm outdated` to check every installed package", index.cask_token(id)),
+                    None => bail!(
+                        "Cask '{}' is not installed. Run `fm outdated` to check every installed package",
+                        index.cask_token(id)
+                    ),
                 },
                 Package::Installed { .. } => {}
             }
         }
     }
 
-    let mut formulae: Vec<Outdated> = racks.iter().filter_map(|(rack, id)| outdated::formula(index, rack, *id)).collect();
+    let mut formulae: Vec<Outdated> = racks
+        .iter()
+        .filter_map(|(rack, id)| outdated::formula(index, rack, *id))
+        .collect();
+    // Tap formulae are not in the index; their tap's Ruby file has the version.
+    if named.is_empty() && only.formulae() {
+        for (full, installed, latest) in ferment_core::tap::outdated_formulae(&config) {
+            let short = full.rsplit('/').next().unwrap_or(&full).to_owned();
+            let pinned_version = ferment_core::cellar::pinned_version(&paths, &short);
+            formulae.push(Outdated {
+                name: full,
+                installed_versions: vec![installed],
+                current_version: latest,
+                pinned: pinned_version.is_some(),
+                pinned_version,
+            });
+        }
+    }
     formulae.sort_by(|a, b| installed::short_name(&a.name).cmp(installed::short_name(&b.name)));
     let cask_entries: Vec<Outdated> = casks
         .iter()
         .filter_map(|(cask, id)| {
-            let greedy = Greedy { all: greedy.all || greedy_casks.contains(&cask.token), ..greedy };
+            let greedy = Greedy {
+                all: greedy.all || greedy_casks.contains(&cask.token),
+                ..greedy
+            };
             outdated::cask(index, cask, *id, greedy)
         })
         .collect();
@@ -101,16 +142,36 @@ pub fn outdated(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         let verbose = (term::stdout_is_tty() || ctx.verbose) && !ctx.quiet;
         for entry in &formulae {
             if verbose {
-                let pinned = entry.pinned_version.as_ref().map(|version| format!(" [pinned at {version}]")).unwrap_or_default();
-                writeln!(out, "{} ({}) < {}{pinned}", entry.name, entry.installed_versions.join(", "), entry.current_version)?;
+                let pinned = entry
+                    .pinned_version
+                    .as_ref()
+                    .map(|version| format!(" [pinned at {version}]"))
+                    .unwrap_or_default();
+                writeln!(
+                    out,
+                    "{} ({}) < {}{pinned}",
+                    entry.name,
+                    entry.installed_versions.join(", "),
+                    entry.current_version
+                )?;
             } else {
                 writeln!(out, "{}", entry.name)?;
             }
         }
         for entry in &cask_entries {
             if verbose {
-                let pinned = entry.pinned_version.as_ref().map(|version| format!(" [pinned at {version}]")).unwrap_or_default();
-                writeln!(out, "{} ({}) != {}{pinned}", entry.name, entry.installed_versions.join(", "), entry.current_version)?;
+                let pinned = entry
+                    .pinned_version
+                    .as_ref()
+                    .map(|version| format!(" [pinned at {version}]"))
+                    .unwrap_or_default();
+                writeln!(
+                    out,
+                    "{} ({}) != {}{pinned}",
+                    entry.name,
+                    entry.installed_versions.join(", "),
+                    entry.current_version
+                )?;
             } else {
                 writeln!(out, "{}", entry.name)?;
             }

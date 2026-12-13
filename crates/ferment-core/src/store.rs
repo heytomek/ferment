@@ -189,7 +189,10 @@ pub fn auto_update(config: &Config) {
     if !needs_auto_update(config) {
         return;
     }
+    let tap_paths = config.paths.clone();
+    let taps = std::thread::spawn(move || crate::tap::update_all(&tap_paths));
     let result = crate::runtime().and_then(|runtime| runtime.block_on(update(config, false)));
+    let _ = taps.join();
     if let Err(error) = result {
         ui::warn(&format!("could not update the package list: {error:#}"));
     }
