@@ -21,6 +21,7 @@ mod self_update;
 mod tap;
 mod services;
 mod uninstall;
+mod vulns;
 
 /// State shared by every command. The package index is opened lazily so
 /// commands that never need it (such as `--prefix` or `list`) never read it.
@@ -121,6 +122,7 @@ const COMMANDS: &[(&str, Command)] = &[
     ("selfupdate", self_update::self_update),
     ("post_install", install::postinstall),
     ("services", services::services),
+    ("vulns", vulns::vulns),
 ];
 
 pub fn command_names() -> impl Iterator<Item = &'static str> {
