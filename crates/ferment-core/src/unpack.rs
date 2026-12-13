@@ -116,10 +116,76 @@ fn check_no_symlink_parent(
     Ok(())
 }
 
+/// Files up to this size are read whole and handed to the writer threads;
+/// larger files are written by the reading thread in `CHUNK`-sized pieces.
+const PARALLEL_FILE_MAX: u64 = 1 << 20;
+/// Files queued for the writer threads at most. With `PARALLEL_FILE_MAX`
+/// this bounds the queued bytes to 8 MiB.
+const QUEUED_FILES: usize = 8;
+/// Read size for files written by the reading thread.
+const CHUNK: usize = 256 * 1024;
+
+/// One regular file for a writer thread.
+struct WriteJob {
+    relative: PathBuf,
+    target: PathBuf,
+    data: Vec<u8>,
+    mode: u32,
+    mtime: Option<u64>,
+}
+
+/// What each writer thread reports when the archive ends.
+#[derive(Default)]
+struct WriterResult {
+    candidates: Vec<PathBuf>,
+    files: u64,
+    error: Option<anyhow::Error>,
+}
+
+/// Create a regular file for writing without ever following a symlink: an
+/// existing entry at `target` (from a duplicate archive member) is removed
+/// first, so a link the archive made cannot redirect the write.
+fn create_file(target: &Path, mode: u32) -> Result<File> {
+    let open = || {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode | 0o200)
+            .open(target)
+    };
+    match open() {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(target).with_context(|| format!("replace {}", target.display()))?;
+            open()
+        }
+        other => other,
+    }
+    .with_context(|| format!("create {}", target.display()))
+}
+
+/// Restore the archive's mode (when it lacks owner write) and mtime.
+fn finish_file(file: &File, mode: u32, mtime: Option<u64>) -> Result<()> {
+    if mode & 0o200 == 0 {
+        let mut permissions = file.metadata()?.permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, mode);
+        file.set_permissions(permissions)?;
+    }
+    if let Some(mtime) = mtime {
+        let _ = file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime));
+    }
+    Ok(())
+}
+
 /// Extract a tar stream (already decompressed) into `root`.
 ///
+/// One thread reads the archive in order, creates directories and links, and
+/// writes large files itself. Small files are read whole and written by a few
+/// writer threads through a bounded queue, so memory stays at a few MiB
+/// whatever the archive size, while file creation overlaps decompression.
+///
 /// `needles` are byte strings (such as `@@HOMEBREW_`) whose presence marks a
-/// file for relocation. `with_magic` also marks every Mach-O/ELF file.
+/// file for relocation. `with_magic` also marks every Mach-O/ELF file. The
+/// returned candidates are sorted.
 pub fn untar(
     reader: impl Read,
     root: &Path,
@@ -128,452 +194,245 @@ pub fn untar(
 ) -> Result<Unpacked> {
     let finders: Vec<memchr::memmem::Finder<'_>> =
         needles.iter().map(memchr::memmem::Finder::new).collect();
-    let overlap = needles
-        .iter()
-        .map(|n| n.len())
-        .max()
-        .unwrap_or(1)
-        .saturating_sub(1);
-    let mut archive = tar::Archive::new(reader);
-    let mut out = Unpacked::default();
-    let mut buffer = vec![0u8; 256 * 1024];
-    let mut created_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    created_dirs.insert(root.to_path_buf());
-    let mut symlinks: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-
-    for entry in archive.entries().context("read the tar archive")? {
-        let mut entry = entry.context("read a tar entry")?;
-        let relative = safe_relative(&entry.path().context("read a tar entry path")?)?;
-        if relative.as_os_str().is_empty() {
-            continue;
-        }
-        check_no_symlink_parent(&relative, &symlinks)?;
-        let target = root.join(&relative);
-        let header = entry.header();
-        let mode = header.mode().unwrap_or(0o644) & 0o7777;
-        let mtime = header.mtime().ok();
-        let kind = header.entry_type();
-        if let Some(parent) = target.parent()
-            && !created_dirs.contains(parent)
-        {
-            fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-            created_dirs.insert(parent.to_path_buf());
-        }
-        match kind {
-            tar::EntryType::Directory => {
-                if created_dirs.insert(target.clone()) {
-                    match fs::create_dir(&target) {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                        Err(error) => {
-                            return Err(error)
-                                .with_context(|| format!("create {}", target.display()));
-                        }
-                    }
-                }
-                // Directories keep their default mode until the end; a
-                // read-only directory would block writing its children.
-            }
-            tar::EntryType::Symlink => {
-                let link = entry
-                    .link_name()
-                    .context("read a symlink target")?
-                    .context("a symlink entry has no target")?
-                    .into_owned();
-                let _ = fs::remove_file(&target);
-                symlinks.insert(relative.clone());
-                std::os::unix::fs::symlink(&link, &target)
-                    .with_context(|| format!("create the symlink {}", target.display()))?;
-            }
-            tar::EntryType::Link => {
-                let link = entry
-                    .link_name()
-                    .context("read a hard link target")?
-                    .context("a hard link entry has no target")?
-                    .into_owned();
-                let link_relative = safe_relative(&link)?;
-                check_no_symlink_parent(&link_relative, &symlinks)?;
-                let source = root.join(link_relative);
-                let _ = fs::remove_file(&target);
-                fs::hard_link(&source, &target)
-                    .with_context(|| format!("create the hard link {}", target.display()))?;
-            }
-            tar::EntryType::Regular | tar::EntryType::Continuous => {
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(mode | 0o200)
-                    .open(&target)
-                    .with_context(|| format!("create {}", target.display()))?;
-                let mut matched = false;
-                let mut first = true;
-                let mut carry = 0usize;
-                loop {
-                    let read = entry
-                        .read(&mut buffer[carry..])
-                        .with_context(|| format!("read {} from the archive", relative.display()))?;
-                    if read == 0 {
-                        break;
-                    }
-                    let window = &buffer[..carry + read];
-                    if !matched {
-                        if first && with_magic && is_binary_magic(window) {
-                            matched = true;
-                        }
-                        if !matched && finders.iter().any(|finder| finder.find(window).is_some()) {
-                            matched = true;
-                        }
-                    }
-                    first = false;
-                    file.write_all(&buffer[carry..carry + read])
-                        .with_context(|| format!("write {}", target.display()))?;
-                    // Keep the tail so a needle split across reads is found.
-                    let keep = overlap.min(carry + read);
-                    buffer.copy_within(carry + read - keep..carry + read, 0);
-                    carry = keep;
-                }
-                if mode & 0o200 == 0 {
-                    let mut permissions = file.metadata()?.permissions();
-                    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, mode);
-                    file.set_permissions(permissions)?;
-                }
-                if let Some(mtime) = mtime {
-                    let _ = file.set_modified(
-                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime),
-                    );
-                }
-                out.files += 1;
-                if matched {
-                    out.candidates.push(relative);
-                }
-            }
-            // Character devices, FIFOs and extension headers do not appear
-            // in bottles; skip them rather than fail.
-            _ => {}
-        }
-    }
-    Ok(out)
-}
-
-/// Inflate a whole gzip member with libdeflate (about twice zlib's speed),
-/// sizing the output from the gzip trailer and growing it if that was wrong
-/// (the trailer stores the size modulo 4 GiB).
-fn inflate_gzip(bytes: &[u8]) -> Result<Vec<u8>> {
-    let hint = bytes
-        .len()
-        .checked_sub(4)
-        .and_then(|at| bytes.get(at..))
-        .and_then(|tail| tail.try_into().ok())
-        .map_or(0, |tail: [u8; 4]| u32::from_le_bytes(tail) as usize);
-    let mut capacity = hint.max(bytes.len() * 3).max(4096);
-    let mut decompressor = libdeflater::Decompressor::new();
-    loop {
-        let mut out = vec![0u8; capacity];
-        match decompressor.gzip_decompress(bytes, &mut out) {
-            Ok(written) => {
-                out.truncate(written);
-                return Ok(out);
-            }
-            Err(libdeflater::DecompressionError::InsufficientSpace) if capacity < (1 << 34) => {
-                capacity *= 2
-            }
-            Err(_) => {
-                // Multi-member or otherwise unusual gzip: let flate2 handle it.
-                let mut out = Vec::with_capacity(capacity);
-                flate2::read::MultiGzDecoder::new(bytes)
-                    .read_to_end(&mut out)
-                    .context("decompress the gzip archive")?;
-                return Ok(out);
-            }
-        }
-    }
-}
-
-/// One tar member, collected before any file is written.
-enum Member<'a> {
-    File {
-        path: PathBuf,
-        data: &'a [u8],
-        mode: u32,
-        mtime: Option<u64>,
-    },
-    Symlink {
-        path: PathBuf,
-        target: PathBuf,
-    },
-    HardLink {
-        path: PathBuf,
-        source: PathBuf,
-    },
-}
-
-/// Extract an in-memory tar archive, writing regular files in parallel.
-pub fn untar_memory(
-    data: &[u8],
-    root: &Path,
-    needles: &[&[u8]],
-    with_magic: bool,
-) -> Result<Unpacked> {
-    use rayon::prelude::*;
-    let mut members = Vec::new();
-    let mut dirs: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
-    let mut archive = tar::Archive::new(data);
-    for entry in archive.entries().context("read the tar archive")? {
-        let entry = entry.context("read a tar entry")?;
-        let relative = safe_relative(&entry.path().context("read a tar entry path")?)?;
-        if relative.as_os_str().is_empty() {
-            continue;
-        }
-        let header = entry.header();
-        if let Some(parent) = relative.parent() {
-            dirs.insert(parent.to_path_buf());
-        }
-        match header.entry_type() {
-            tar::EntryType::Directory => {
-                dirs.insert(relative);
-            }
-            tar::EntryType::Regular | tar::EntryType::Continuous => {
-                let start =
-                    usize::try_from(entry.raw_file_position()).context("tar entry offset")?;
-                let len = usize::try_from(entry.size()).context("tar entry size")?;
-                let data = data.get(start..start + len).context(
-                    "a tar entry runs past the end of the archive; the download is corrupt",
-                )?;
-                members.push(Member::File {
-                    path: relative,
-                    data,
-                    mode: header.mode().unwrap_or(0o644) & 0o7777,
-                    mtime: header.mtime().ok(),
-                });
-            }
-            tar::EntryType::Symlink => {
-                let target = entry
-                    .link_name()
-                    .context("read a symlink target")?
-                    .context("a symlink entry has no target")?
-                    .into_owned();
-                members.push(Member::Symlink {
-                    path: relative,
-                    target,
-                });
-            }
-            tar::EntryType::Link => {
-                let source = entry
-                    .link_name()
-                    .context("read a hard link target")?
-                    .context("a hard link entry has no target")?;
-                members.push(Member::HardLink {
-                    path: relative,
-                    source: safe_relative(&source)?,
-                });
-            }
-            _ => {}
-        }
-    }
-    // Files and directories are created before any symlink, but reject
-    // archives that place entries under their own symlinks all the same.
-    let symlinks: std::collections::HashSet<PathBuf> = members
-        .iter()
-        .filter_map(|member| match member {
-            Member::Symlink { path, .. } => Some(path.clone()),
-            _ => None,
-        })
-        .collect();
-    for member in &members {
-        match member {
-            Member::File { path, .. } | Member::Symlink { path, .. } => {
-                check_no_symlink_parent(path, &symlinks)?
-            }
-            Member::HardLink { path, source } => {
-                check_no_symlink_parent(path, &symlinks)?;
-                check_no_symlink_parent(source, &symlinks)?;
-            }
-        }
-    }
-    for dir in &dirs {
-        check_no_symlink_parent(&dir.join("x"), &symlinks)?;
-    }
-    // Parents sort before children in a BTreeSet, so plain create_dir works.
-    fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
-    for dir in &dirs {
-        match fs::create_dir(root.join(dir)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir_all(root.join(dir))
-                    .with_context(|| format!("create {}", dir.display()))?;
-            }
-            Err(error) => {
-                return Err(error).with_context(|| format!("create {}", root.join(dir).display()));
-            }
-        }
-    }
-    let finders: Vec<memchr::memmem::Finder<'_>> =
-        needles.iter().map(memchr::memmem::Finder::new).collect();
-    let written: Vec<Option<PathBuf>> = members
-        .par_iter()
-        .filter_map(|member| match member {
-            Member::File {
-                path,
-                data,
-                mode,
-                mtime,
-            } => Some((path, data, *mode, *mtime)),
-            _ => None,
-        })
-        .map(|(path, data, mode, mtime)| -> Result<Option<PathBuf>> {
-            let target = root.join(path);
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(mode | 0o200)
-                .open(&target)
-                .with_context(|| format!("create {}", target.display()))?;
-            file.write_all(data)
-                .with_context(|| format!("write {}", target.display()))?;
-            if mode & 0o200 == 0 {
-                let mut permissions = file.metadata()?.permissions();
-                std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, mode);
-                file.set_permissions(permissions)?;
-            }
-            if let Some(mtime) = mtime {
-                let _ = file
-                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime));
-            }
-            let candidate = (with_magic && is_binary_magic(data))
-                || finders.iter().any(|finder| finder.find(data).is_some());
-            Ok(candidate.then(|| path.clone()))
-        })
-        .collect::<Result<_>>()?;
-    let mut out = Unpacked {
-        files: written.len() as u64,
-        candidates: written.into_iter().flatten().collect(),
+    let matches = |data: &[u8], first: bool| {
+        (first && with_magic && is_binary_magic(data))
+            || finders.iter().any(|finder| finder.find(data).is_some())
     };
-    for member in &members {
-        match member {
-            Member::Symlink { path, target } => {
-                let link = root.join(path);
-                let _ = fs::remove_file(&link);
-                std::os::unix::fs::symlink(target, &link)
-                    .with_context(|| format!("create the symlink {}", link.display()))?;
-            }
-            Member::HardLink { path, source } => {
-                let link = root.join(path);
-                let _ = fs::remove_file(&link);
-                fs::hard_link(root.join(source), &link)
-                    .with_context(|| format!("create the hard link {}", link.display()))?;
-                out.files += 1;
-            }
-            Member::File { .. } => {}
-        }
-    }
-    out.candidates.sort();
-    Ok(out)
-}
+    let writers = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<WriteJob>(QUEUED_FILES);
+    let receiver = std::sync::Mutex::new(receiver);
+    let failed = std::sync::atomic::AtomicBool::new(false);
 
-/// Upper bound on the bytes that in-memory unpacks of cached bottles hold at
-/// once (compressed file plus inflated tar). A bottle above it is streamed,
-/// and concurrent bottles wait until their share fits.
-const MEMORY_BUDGET: u64 = 512 << 20;
+    std::thread::scope(|scope| -> Result<Unpacked> {
+        let workers: Vec<_> = (0..writers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut result = WriterResult::default();
+                    loop {
+                        let job = match receiver.lock() {
+                            Ok(receiver) => receiver.recv(),
+                            Err(_) => break,
+                        };
+                        let Ok(job) = job else { break };
+                        // After a failure keep draining, so the reader never
+                        // blocks on a full queue, but write nothing more.
+                        if result.error.is_some() {
+                            continue;
+                        }
+                        let written = create_file(&job.target, job.mode).and_then(|mut file| {
+                            file.write_all(&job.data)
+                                .with_context(|| format!("write {}", job.target.display()))?;
+                            finish_file(&file, job.mode, job.mtime)
+                        });
+                        match written {
+                            Ok(()) => {
+                                result.files += 1;
+                                if matches(&job.data, true) {
+                                    result.candidates.push(job.relative);
+                                }
+                            }
+                            Err(error) => {
+                                failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                                result.error = Some(error);
+                            }
+                        }
+                    }
+                    result
+                })
+            })
+            .collect();
 
-/// Bytes currently reserved against `MEMORY_BUDGET`.
-static RESERVED: (std::sync::Mutex<u64>, std::sync::Condvar) =
-    (std::sync::Mutex::new(0), std::sync::Condvar::new());
-
-/// A share of `MEMORY_BUDGET`, returned on drop.
-struct Reservation(u64);
-
-impl Reservation {
-    /// Wait until `bytes` fit in the budget. A lone reservation always fits,
-    /// so one bottle never waits for itself.
-    fn acquire(bytes: u64) -> Reservation {
-        let (lock, freed) = &RESERVED;
-        let mut reserved = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        while *reserved > 0 && *reserved + bytes > MEMORY_BUDGET {
-            reserved = freed
-                .wait(reserved)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-        *reserved += bytes;
-        Reservation(bytes)
-    }
-}
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        let (lock, freed) = &RESERVED;
-        let mut reserved = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        *reserved -= self.0;
-        freed.notify_all();
-    }
-}
-
-/// Unpack a cached archive into `root` and verify its sha256.
-///
-/// Bottles that fit in `MEMORY_BUDGET` are read whole, hashed and inflated
-/// in parallel (libdeflate), verified, and only then written in parallel, so
-/// a mismatch writes nothing. Larger bottles are streamed through the same
-/// single-pass extractor as downloads; on a mismatch the caller removes what
-/// was written.
-pub fn unpack_file(path: &Path, sha256: &str, root: &Path, needles: &[&[u8]]) -> Result<Unpacked> {
-    let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let compressed = file.metadata()?.len();
-    // The gzip trailer holds the inflated size modulo 4 GiB; a wrapped value
-    // only makes a huge bottle look small, so also assume at least 3x.
-    let mut trailer = [0u8; 4];
-    if compressed >= 4 {
-        use std::io::{Seek as _, SeekFrom};
-        file.seek(SeekFrom::End(-4))?;
-        file.read_exact(&mut trailer)?;
-        file.seek(SeekFrom::Start(0))?;
-    }
-    let inflated = u64::from(u32::from_le_bytes(trailer)).max(compressed * 3);
-    let cost = compressed + inflated;
-
-    if cost > MEMORY_BUDGET {
-        let mut reader = HashingReader::new(io::BufReader::with_capacity(256 << 10, file), None);
-        let unpacked = untar(
-            flate2::read::GzDecoder::new(&mut reader),
-            root,
-            needles,
-            true,
-        );
-        let (actual, _) = reader
-            .finish()
-            .with_context(|| format!("read {}", path.display()))?;
-        if actual != sha256 {
-            bail!(
-                "the cached file {} has sha256 {actual}, expected {sha256}. It is corrupt; ferment will download it again",
-                path.display()
-            );
-        }
-        return unpacked;
-    }
-
-    let _reservation = Reservation::acquire(cost);
-    let mut bytes = Vec::with_capacity(compressed as usize);
-    file.read_to_end(&mut bytes)
-        .with_context(|| format!("read {}", path.display()))?;
-    let (actual, tarball) = rayon::join(
-        || {
-            use sha2::Digest as _;
-            Sha256::digest(&bytes)
+        let read = (|| -> Result<(Unpacked, Vec<(PathBuf, PathBuf)>)> {
+            let overlap = needles
                 .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        },
-        || inflate_gzip(&bytes),
+                .map(|n| n.len())
+                .max()
+                .unwrap_or(1)
+                .saturating_sub(1);
+            let mut archive = tar::Archive::new(reader);
+            let mut out = Unpacked::default();
+            let mut buffer = vec![0u8; CHUNK];
+            let mut created_dirs: std::collections::HashSet<PathBuf> =
+                std::collections::HashSet::new();
+            created_dirs.insert(root.to_path_buf());
+            let mut symlinks: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+            // Hard links wait until every file is written: their source may
+            // still be queued for a writer thread.
+            let mut hard_links: Vec<(PathBuf, PathBuf)> = Vec::new();
+
+            for entry in archive.entries().context("read the tar archive")? {
+                if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let mut entry = entry.context("read a tar entry")?;
+                let relative = safe_relative(&entry.path().context("read a tar entry path")?)?;
+                if relative.as_os_str().is_empty() {
+                    continue;
+                }
+                check_no_symlink_parent(&relative, &symlinks)?;
+                let target = root.join(&relative);
+                let header = entry.header();
+                let mode = header.mode().unwrap_or(0o644) & 0o7777;
+                let mtime = header.mtime().ok();
+                let size = header.size().unwrap_or(0);
+                let kind = header.entry_type();
+                if let Some(parent) = target.parent()
+                    && !created_dirs.contains(parent)
+                {
+                    fs::create_dir_all(parent)
+                        .with_context(|| format!("create {}", parent.display()))?;
+                    created_dirs.insert(parent.to_path_buf());
+                }
+                match kind {
+                    tar::EntryType::Directory => {
+                        if created_dirs.insert(target.clone()) {
+                            match fs::create_dir(&target) {
+                                Ok(()) => {}
+                                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                                Err(error) => {
+                                    return Err(error)
+                                        .with_context(|| format!("create {}", target.display()));
+                                }
+                            }
+                        }
+                        // Directories keep their default mode; a read-only
+                        // directory would block writing its children.
+                    }
+                    tar::EntryType::Symlink => {
+                        let link = entry
+                            .link_name()
+                            .context("read a symlink target")?
+                            .context("a symlink entry has no target")?
+                            .into_owned();
+                        let _ = fs::remove_file(&target);
+                        symlinks.insert(relative.clone());
+                        std::os::unix::fs::symlink(&link, &target)
+                            .with_context(|| format!("create the symlink {}", target.display()))?;
+                    }
+                    tar::EntryType::Link => {
+                        let link = entry
+                            .link_name()
+                            .context("read a hard link target")?
+                            .context("a hard link entry has no target")?
+                            .into_owned();
+                        let link_relative = safe_relative(&link)?;
+                        check_no_symlink_parent(&link_relative, &symlinks)?;
+                        if symlinks.contains(&link_relative) {
+                            bail!(
+                                "the archive hard-links {} to its own symlink {}. The download may be corrupt or malicious; run `fm cleanup` and try again",
+                                relative.display(),
+                                link_relative.display()
+                            );
+                        }
+                        hard_links.push((root.join(link_relative), target));
+                    }
+                    tar::EntryType::Regular | tar::EntryType::Continuous => {
+                        symlinks.remove(&relative);
+                        if size <= PARALLEL_FILE_MAX {
+                            let mut data = Vec::with_capacity(size as usize);
+                            entry.read_to_end(&mut data).with_context(|| {
+                                format!("read {} from the archive", relative.display())
+                            })?;
+                            let job = WriteJob {
+                                relative,
+                                target,
+                                data,
+                                mode,
+                                mtime,
+                            };
+                            if sender.send(job).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        let mut file = create_file(&target, mode)?;
+                        let mut matched = false;
+                        let mut first = true;
+                        let mut carry = 0usize;
+                        loop {
+                            let read = entry.read(&mut buffer[carry..]).with_context(|| {
+                                format!("read {} from the archive", relative.display())
+                            })?;
+                            if read == 0 {
+                                break;
+                            }
+                            if !matched && matches(&buffer[..carry + read], first) {
+                                matched = true;
+                            }
+                            first = false;
+                            file.write_all(&buffer[carry..carry + read])
+                                .with_context(|| format!("write {}", target.display()))?;
+                            // Keep the tail so a needle split across reads is found.
+                            let keep = overlap.min(carry + read);
+                            buffer.copy_within(carry + read - keep..carry + read, 0);
+                            carry = keep;
+                        }
+                        finish_file(&file, mode, mtime)?;
+                        out.files += 1;
+                        if matched {
+                            out.candidates.push(relative);
+                        }
+                    }
+                    // Character devices, FIFOs and extension headers do not
+                    // appear in bottles; skip them rather than fail.
+                    _ => {}
+                }
+            }
+            Ok((out, hard_links))
+        })();
+        drop(sender);
+
+        let mut first_error = None;
+        let mut out = Unpacked::default();
+        for worker in workers {
+            let result = worker.join().unwrap_or_else(|_| WriterResult {
+                error: Some(anyhow::anyhow!("a file writer thread stopped unexpectedly")),
+                ..WriterResult::default()
+            });
+            out.files += result.files;
+            out.candidates.extend(result.candidates);
+            if first_error.is_none() {
+                first_error = result.error;
+            }
+        }
+        let (read_out, hard_links) = read?;
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        for (source, target) in hard_links {
+            let _ = fs::remove_file(&target);
+            fs::hard_link(&source, &target)
+                .with_context(|| format!("create the hard link {}", target.display()))?;
+        }
+        out.files += read_out.files;
+        out.candidates.extend(read_out.candidates);
+        out.candidates.sort();
+        Ok(out)
+    })
+}
+
+/// Unpack a cached archive into `root`, streaming it through the same
+/// extractor as downloads, and verify its sha256. On a mismatch the caller
+/// removes what was written (it is in the staging directory).
+pub fn unpack_file(path: &Path, sha256: &str, root: &Path, needles: &[&[u8]]) -> Result<Unpacked> {
+    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let mut reader = HashingReader::new(io::BufReader::with_capacity(CHUNK, file), None);
+    let unpacked = untar(
+        flate2::read::GzDecoder::new(&mut reader),
+        root,
+        needles,
+        true,
     );
+    let (actual, _) = reader
+        .finish()
+        .with_context(|| format!("read {}", path.display()))?;
     if actual != sha256 {
         bail!(
             "the cached file {} has sha256 {actual}, expected {sha256}. It is corrupt; ferment will download it again",
             path.display()
         );
     }
-    drop(bytes);
-    untar_memory(&tarball?, root, needles, true)
+    unpacked
 }
 
 #[cfg(test)]
@@ -594,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn unpack_file_streams_bottles_over_the_memory_budget_and_checks_their_sha256() {
+    fn unpack_file_extracts_and_checks_the_sha256() {
         use std::io::Write as _;
         let data = tarball(&[
             ("a/1/bin/x", b"@@HOMEBREW_PREFIX@@", 0o555),
@@ -602,38 +461,57 @@ mod tests {
         ]);
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         encoder.write_all(&data).unwrap();
-        let small = encoder.finish().unwrap();
-        // A trailer that claims 4 GiB inflated puts the bottle over the
-        // budget. The in-memory path checks the trailer and would fail, so
-        // success proves the streaming path ran.
-        let mut large = small.clone();
-        let end = large.len();
-        large[end - 4..].copy_from_slice(&u32::MAX.to_le_bytes());
+        let bytes = encoder.finish().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        for (name, bytes) in [("small.tar.gz", &small), ("large.tar.gz", &large)] {
-            let path = dir.path().join(name);
-            fs::write(&path, bytes).unwrap();
-            let sha: String = Sha256::digest(bytes)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            let root = dir.path().join(format!("{name}.out"));
-            let unpacked = unpack_file(&path, &sha, &root, &[b"@@HOMEBREW_"]).unwrap();
-            assert_eq!(
-                unpacked.candidates,
-                vec![PathBuf::from("a/1/bin/x")],
-                "{name}"
-            );
-            assert_eq!(
-                fs::read(root.join("a/1/share/y")).unwrap(),
-                b"plain",
-                "{name}"
-            );
-            let error = unpack_file(&path, &"0".repeat(64), &dir.path().join("bad"), &[])
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains("is corrupt"), "{name}: {error}");
+        let path = dir.path().join("x.tar.gz");
+        fs::write(&path, &bytes).unwrap();
+        let sha: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let root = dir.path().join("out");
+        let unpacked = unpack_file(&path, &sha, &root, &[b"@@HOMEBREW_"]).unwrap();
+        assert_eq!(unpacked.candidates, vec![PathBuf::from("a/1/bin/x")]);
+        assert_eq!(unpacked.files, 2);
+        assert_eq!(fs::read(root.join("a/1/share/y")).unwrap(), b"plain");
+        let error = unpack_file(&path, &"0".repeat(64), &dir.path().join("bad"), &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("is corrupt"), "{error}");
+    }
+
+    #[test]
+    fn large_files_are_scanned_across_chunks_and_hard_links_wait_for_their_source() {
+        // Larger than PARALLEL_FILE_MAX, with the needle split across the
+        // CHUNK boundary, so the reading thread writes it in pieces.
+        let mut large = vec![b'x'; (PARALLEL_FILE_MAX as usize) + CHUNK];
+        let at = CHUNK - 4;
+        large[at..at + 11].copy_from_slice(b"@@HOMEBREW_");
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, data) in [("k/1/lib/big", &large[..]), ("k/1/lib/small", &b"tiny"[..])] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, path, data).unwrap();
         }
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Link);
+        link.set_size(0);
+        link.set_cksum();
+        builder
+            .append_link(&mut link, "k/1/lib/small-again", "k/1/lib/small")
+            .unwrap();
+        let data = builder.into_inner().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let unpacked = untar(&data[..], dir.path(), &[b"@@HOMEBREW_"], false).unwrap();
+        assert_eq!(unpacked.candidates, vec![PathBuf::from("k/1/lib/big")]);
+        assert_eq!(unpacked.files, 2);
+        assert_eq!(fs::read(dir.path().join("k/1/lib/big")).unwrap(), large);
+        assert_eq!(
+            fs::read(dir.path().join("k/1/lib/small-again")).unwrap(),
+            b"tiny"
+        );
     }
 
     #[test]
@@ -738,44 +616,6 @@ mod bench {
 }
 
 #[cfg(test)]
-mod memory_tests {
-    #[test]
-    fn memory_and_streaming_extraction_agree() {
-        let mut builder = tar::Builder::new(Vec::new());
-        for (path, data, mode) in [
-            ("a/1/bin/x", &b"@@HOMEBREW_PREFIX@@"[..], 0o555u32),
-            ("a/1/share/y", &b"plain"[..], 0o444),
-        ] {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(data.len() as u64);
-            header.set_mode(mode);
-            header.set_cksum();
-            builder.append_data(&mut header, path, data).unwrap();
-        }
-        let mut link = tar::Header::new_gnu();
-        link.set_entry_type(tar::EntryType::Symlink);
-        link.set_size(0);
-        link.set_cksum();
-        builder.append_link(&mut link, "a/1/bin/z", "x").unwrap();
-        let data = builder.into_inner().unwrap();
-        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let streamed = super::untar(&data[..], one.path(), &[b"@@HOMEBREW_"], true).unwrap();
-        let memory = super::untar_memory(&data, two.path(), &[b"@@HOMEBREW_"], true).unwrap();
-        assert_eq!(streamed.candidates, memory.candidates);
-        assert_eq!(
-            std::fs::read_link(two.path().join("a/1/bin/z")).unwrap(),
-            std::path::Path::new("x")
-        );
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(two.path().join("a/1/share/y"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o444);
-    }
-}
-
-#[cfg(test)]
 mod symlink_escape_tests {
     fn escaping_archive() -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
@@ -802,8 +642,59 @@ mod symlink_escape_tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("through its own symlink"), "{error}");
-        let dir = tempfile::tempdir().unwrap();
-        assert!(super::untar_memory(&data, dir.path(), &[], false).is_err());
         assert!(!std::path::Path::new("/tmp/escaped").exists());
+    }
+
+    /// An archive that makes `a/1/x` a symlink to a file outside the root
+    /// and then writes a regular file (or hard link) at `a/1/x`.
+    fn archive_over_own_symlink(outside: &std::path::Path, hard_link: bool) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Symlink);
+        link.set_size(0);
+        link.set_cksum();
+        builder.append_link(&mut link, "a/1/x", outside).unwrap();
+        if hard_link {
+            let mut hard = tar::Header::new_gnu();
+            hard.set_entry_type(tar::EntryType::Link);
+            hard.set_size(0);
+            hard.set_cksum();
+            builder.append_link(&mut hard, "a/1/y", "a/1/x").unwrap();
+        } else {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(3);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "a/1/x", &b"bad"[..])
+                .unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    #[test]
+    fn a_file_over_the_archives_own_symlink_replaces_the_link_not_its_target() {
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        super::untar(
+            &archive_over_own_symlink(&victim, false)[..],
+            root.path(),
+            &[],
+            false,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert_eq!(std::fs::read(root.path().join("a/1/x")).unwrap(), b"bad");
+        let error = super::untar(
+            &archive_over_own_symlink(&victim, true)[..],
+            tempfile::tempdir().unwrap().path(),
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("hard-links"), "{error}");
     }
 }

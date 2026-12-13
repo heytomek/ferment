@@ -484,16 +484,22 @@ pub fn execute(
     let started = std::time::Instant::now();
     let timing = |phase: &str| {
         if options.timings {
-            eprintln!("==> {phase}: {:.1?}", started.elapsed());
+            // Peak RSS so far, where the kernel reports it (Linux `VmHWM`).
+            let peak = std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|status| {
+                    status
+                        .lines()
+                        .find_map(|line| line.strip_prefix("VmHWM:"))
+                        .map(|value| format!(", peak RSS {}", value.trim()))
+                })
+                .unwrap_or_default();
+            eprintln!("==> {phase}: {:.1?}{peak}", started.elapsed());
         }
     };
-    let runtime = crate::runtime()?;
     let quiet = options.quiet;
-    let results = runtime.block_on(download::fetch_all(
-        config,
-        jobs.clone(),
-        &staging,
-        |job, result| {
+    let results =
+        download::fetch_all_cached_first(config, jobs.clone(), &staging, |job, result| {
             if quiet {
                 return;
             }
@@ -507,9 +513,7 @@ pub fn execute(
                 }
                 Err(error) => ui::error(&format!("{}: {error:#}", job.name)),
             }
-        },
-    ))?;
-    drop(runtime);
+        })?;
     timing("downloaded and unpacked");
 
     // `<prefix>/lib/ld.so` must exist before relocation: the ELF relocator

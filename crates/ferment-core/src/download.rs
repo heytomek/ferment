@@ -187,12 +187,109 @@ async fn fetch_tab(
             body
         }
     };
-    let manifest: serde_json::Value = serde_json::from_slice(&body)?;
+    tab_from_manifest(&body, url)
+}
+
+/// The `sh.brew.tab` annotation of an OCI manifest, parsed.
+fn tab_from_manifest(body: &[u8], url: &str) -> Result<serde_json::Value> {
+    let manifest: serde_json::Value = serde_json::from_slice(body)?;
     let tab = manifest
         .pointer("/annotations/sh.brew.tab")
         .and_then(|value| value.as_str())
         .ok_or_else(|| anyhow!("manifest {url} has no sh.brew.tab annotation"))?;
     Ok(serde_json::from_str(tab)?)
+}
+
+/// Unpack a bottle whose file and manifest are both in the download cache,
+/// on the calling thread, with no network. `None` means the job needs the
+/// network: something is missing, or the cached bottle failed verification
+/// (it is then deleted, as `fetch_one` does).
+fn fetch_cached(config: &Config, job: &BottleJob, staging: &Path) -> Option<Staged> {
+    let cache_file = cache_path(config, job.urls.last()?, &job.file_name);
+    if !cache_file.is_file() {
+        return None;
+    }
+    let tab = match &job.manifest {
+        Some((url, sha256, file_name)) => {
+            let body = std::fs::read(cache_path(config, url, file_name)).ok()?;
+            if sha256_hex(&body) != *sha256 {
+                return None;
+            }
+            tab_from_manifest(&body, url).ok()
+        }
+        None => None,
+    };
+    let needles: Vec<Vec<u8>> = std::iter::once(b"@@HOMEBREW_".to_vec())
+        .chain(
+            job.extra_needles
+                .iter()
+                .map(|needle| needle.as_bytes().to_vec()),
+        )
+        .collect();
+    let refs: Vec<&[u8]> = needles.iter().map(Vec::as_slice).collect();
+    match unpack::unpack_file(&cache_file, &job.sha256, staging, &refs) {
+        Ok(unpacked) => {
+            cache_symlink(config, job, &cache_file);
+            Some(Staged {
+                keg_dir: staging.join(&job.name).join(&job.pkg_version),
+                unpacked,
+                tab,
+                downloaded: 0,
+                from_cache: true,
+                cache_path: cache_file,
+            })
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&cache_file);
+            let _ = std::fs::remove_dir_all(staging.join(&job.name));
+            None
+        }
+    }
+}
+
+/// Unpack every cached job in parallel without starting the async runtime or
+/// an HTTP client (both cost memory and threads), then download the rest with
+/// `fetch_all`. `on_done` runs on the calling thread for each job; results
+/// come back in job order.
+pub fn fetch_all_cached_first(
+    config: &Config,
+    jobs: Vec<BottleJob>,
+    staging: &Path,
+    on_done: impl Fn(&BottleJob, &Result<Staged>),
+) -> Result<Vec<Result<Staged>>> {
+    use rayon::prelude::*;
+    let cached: Vec<Option<Staged>> = jobs
+        .par_iter()
+        .map(|job| fetch_cached(config, job, staging))
+        .collect();
+    let mut results: Vec<Option<Result<Staged>>> = Vec::with_capacity(jobs.len());
+    let mut missing = Vec::new();
+    for (job, staged) in jobs.iter().zip(cached) {
+        match staged {
+            Some(staged) => {
+                let result = Ok(staged);
+                on_done(job, &result);
+                results.push(Some(result));
+            }
+            None => {
+                missing.push(job.clone());
+                results.push(None);
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let runtime = crate::runtime()?;
+        let mut fetched = runtime
+            .block_on(fetch_all(config, missing, staging, &on_done))?
+            .into_iter();
+        for slot in results.iter_mut().filter(|slot| slot.is_none()) {
+            *slot = fetched.next();
+        }
+    }
+    Ok(results
+        .into_iter()
+        .map(|slot| slot.unwrap_or_else(|| Err(anyhow!("download did not run"))))
+        .collect())
 }
 
 /// Download one bottle (or reuse the cache) and unpack it into `staging`.
