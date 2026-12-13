@@ -74,8 +74,9 @@ own cold/warm method, its index refresh turned off, hyperfine means):
 | `list` / `info libheif` / `outdated` | 106 / 101 / 108 ms | 5.0 / 5.6 / 7.3 ms |
 
 Large cold installs are network-bound for both. zerobrew keeps an unpacked, relocated copy of every bottle and
-clones it on reinstall, so it uses more disk; ferment unpacks the cached bottle again, which peaks at more
-memory (170 MB against 18 MB for sdl2_image).
+clones it on reinstall, so it uses more disk; ferment unpacks the cached bottle again, holding up to 512 MB of
+bottles in memory for speed (160 MB for sdl2_image against zerobrew's 18 MB) and streaming any larger bottle
+(llvm@21: 410 MB peak).
 
 ## Works behind corporate proxies
 

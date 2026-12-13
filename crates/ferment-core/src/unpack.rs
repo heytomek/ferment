@@ -473,10 +473,89 @@ pub fn untar_memory(
     Ok(out)
 }
 
-/// Unpack a cached archive: hash and inflate it in parallel, verify the
-/// sha256, then write its files in parallel. On a mismatch nothing is written.
+/// Upper bound on the bytes that in-memory unpacks of cached bottles hold at
+/// once (compressed file plus inflated tar). A bottle above it is streamed,
+/// and concurrent bottles wait until their share fits.
+const MEMORY_BUDGET: u64 = 512 << 20;
+
+/// Bytes currently reserved against `MEMORY_BUDGET`.
+static RESERVED: (std::sync::Mutex<u64>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// A share of `MEMORY_BUDGET`, returned on drop.
+struct Reservation(u64);
+
+impl Reservation {
+    /// Wait until `bytes` fit in the budget. A lone reservation always fits,
+    /// so one bottle never waits for itself.
+    fn acquire(bytes: u64) -> Reservation {
+        let (lock, freed) = &RESERVED;
+        let mut reserved = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *reserved > 0 && *reserved + bytes > MEMORY_BUDGET {
+            reserved = freed
+                .wait(reserved)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        *reserved += bytes;
+        Reservation(bytes)
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let (lock, freed) = &RESERVED;
+        let mut reserved = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *reserved -= self.0;
+        freed.notify_all();
+    }
+}
+
+/// Unpack a cached archive into `root` and verify its sha256.
+///
+/// Bottles that fit in `MEMORY_BUDGET` are read whole, hashed and inflated
+/// in parallel (libdeflate), verified, and only then written in parallel, so
+/// a mismatch writes nothing. Larger bottles are streamed through the same
+/// single-pass extractor as downloads; on a mismatch the caller removes what
+/// was written.
 pub fn unpack_file(path: &Path, sha256: &str, root: &Path, needles: &[&[u8]]) -> Result<Unpacked> {
-    let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let compressed = file.metadata()?.len();
+    // The gzip trailer holds the inflated size modulo 4 GiB; a wrapped value
+    // only makes a huge bottle look small, so also assume at least 3x.
+    let mut trailer = [0u8; 4];
+    if compressed >= 4 {
+        use std::io::{Seek as _, SeekFrom};
+        file.seek(SeekFrom::End(-4))?;
+        file.read_exact(&mut trailer)?;
+        file.seek(SeekFrom::Start(0))?;
+    }
+    let inflated = u64::from(u32::from_le_bytes(trailer)).max(compressed * 3);
+    let cost = compressed + inflated;
+
+    if cost > MEMORY_BUDGET {
+        let mut reader = HashingReader::new(io::BufReader::with_capacity(256 << 10, file), None);
+        let unpacked = untar(
+            flate2::read::GzDecoder::new(&mut reader),
+            root,
+            needles,
+            true,
+        );
+        let (actual, _) = reader
+            .finish()
+            .with_context(|| format!("read {}", path.display()))?;
+        if actual != sha256 {
+            bail!(
+                "the cached file {} has sha256 {actual}, expected {sha256}. It is corrupt; ferment will download it again",
+                path.display()
+            );
+        }
+        return unpacked;
+    }
+
+    let _reservation = Reservation::acquire(cost);
+    let mut bytes = Vec::with_capacity(compressed as usize);
+    file.read_to_end(&mut bytes)
+        .with_context(|| format!("read {}", path.display()))?;
     let (actual, tarball) = rayon::join(
         || {
             use sha2::Digest as _;
@@ -493,6 +572,7 @@ pub fn unpack_file(path: &Path, sha256: &str, root: &Path, needles: &[&[u8]]) ->
             path.display()
         );
     }
+    drop(bytes);
     untar_memory(&tarball?, root, needles, true)
 }
 
@@ -511,6 +591,49 @@ mod tests {
             builder.append_data(&mut header, path, *data).unwrap();
         }
         builder.into_inner().unwrap()
+    }
+
+    #[test]
+    fn unpack_file_streams_bottles_over_the_memory_budget_and_checks_their_sha256() {
+        use std::io::Write as _;
+        let data = tarball(&[
+            ("a/1/bin/x", b"@@HOMEBREW_PREFIX@@", 0o555),
+            ("a/1/share/y", b"plain", 0o444),
+        ]);
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&data).unwrap();
+        let small = encoder.finish().unwrap();
+        // A trailer that claims 4 GiB inflated puts the bottle over the
+        // budget. The in-memory path checks the trailer and would fail, so
+        // success proves the streaming path ran.
+        let mut large = small.clone();
+        let end = large.len();
+        large[end - 4..].copy_from_slice(&u32::MAX.to_le_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [("small.tar.gz", &small), ("large.tar.gz", &large)] {
+            let path = dir.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            let sha: String = Sha256::digest(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let root = dir.path().join(format!("{name}.out"));
+            let unpacked = unpack_file(&path, &sha, &root, &[b"@@HOMEBREW_"]).unwrap();
+            assert_eq!(
+                unpacked.candidates,
+                vec![PathBuf::from("a/1/bin/x")],
+                "{name}"
+            );
+            assert_eq!(
+                fs::read(root.join("a/1/share/y")).unwrap(),
+                b"plain",
+                "{name}"
+            );
+            let error = unpack_file(&path, &"0".repeat(64), &dir.path().join("bad"), &[])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("is corrupt"), "{name}: {error}");
+        }
     }
 
     #[test]
