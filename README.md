@@ -37,46 +37,58 @@ Commands, flags, output formats, exit codes and `HOMEBREW_*` environment variabl
 
 ## Why it is fast
 
-- **One signed index, read in microseconds.** `fm update` downloads Homebrew's per-platform
+- **One signed index, read on demand.** `fm update` downloads Homebrew's per-platform
   `packages.<tag>.jws.json` (4 MB gzip), verifies its RSA-PSS signature once, and writes a compact binary
-  index. Queries read a 1.5 MB table and parse one record on demand; no Ruby start-up, no JSON tree.
-- **Download, verify and unpack in one pass.** Bottles stream over HTTP/2; each chunk is hashed and fed to
-  gunzip and tar while the rest arrives. Cached bottles are hashed and inflated in parallel with libdeflate,
-  and their files are written in parallel.
+  index. A command reads only the tables it needs and parses one record; no Ruby start-up, no JSON tree.
+- **Download, verify and unpack in one pass, in a few MiB.** Bottles stream over HTTP/2; each chunk is
+  hashed, inflated and written while the rest arrives. Cached bottles take the same streaming path. Small
+  files go to writer threads through one 8 MiB queue shared by all bottles, so memory does not grow with
+  bottle size (llvm@21: 1.4 GB unpacked in 20 MB of RSS).
 - **Relocation without subprocesses.** Mach-O load commands, ELF RPATH/interpreter and text placeholders
-  are rewritten in place, touching only changed bytes. Ad-hoc code signatures are re-hashed in place instead
-  of running `codesign` (about 38 ms per file).
+  are rewritten in place in bounded windows, touching only changed bytes. Ad-hoc code signatures are
+  re-hashed page by page instead of running `codesign` (about 38 ms per file).
+- **Reinstalls clone.** Each relocated keg is also cloned copy-on-write into `<prefix>/var/ferment/kegs`
+  (APFS `clonefile`; `FICLONE` on btrfs/XFS). Installing the same bottle again clones it back instead of
+  unpacking. The entries share data blocks with the installed keg, are never hard-linked to it, and are
+  disposable: `fm cleanup` prunes them, and deleting them only makes the next install unpack again. On file
+  systems without copy-on-write (ext4, Docker overlay) the store is off unless `FERMENT_KEG_STORE=1`.
 - **No database.** The Cellar is the state, exactly as for brew.
 
-Measured (details and method in the performance plan; brew 7.0.21):
+### Against brew and zerobrew
 
-| Workload | brew | ferment |
+Linux (Docker, arm64, every tool at its native prefix; brew 7.0.21, zerobrew 0.4.2 built from source with
+its index refresh off), medians of 3 runs, wall time and peak RSS. Cold = nothing cached. Warm = brew's
+meaning for brew and ferment (bottle cached), zerobrew's for zerobrew (its unpacked store kept after
+`zb uninstall`); ferment's store is off on this file system.
+
+| Install | brew cold / warm | zerobrew cold / warm | ferment cold / warm |
+|---|---|---|---|
+| jq | 2.41 s 79 MB / 1.62 s 79 MB | 0.46 s 15 MB / 0.01 s 8.8 MB | **0.36 s 12 MB / 0.01 s 8.6 MB** |
+| wget | 15.9 s 91 MB / 13.7 s 90 MB | 3.71 s 48 MB / 0.52 s 14.3 MB | **3.44 s 22 MB / 0.32 s 13.7 MB** |
+| go | 10.4 s 85 MB / 3.53 s 101 MB | 7.14 s 96 MB / **0.16 s 8.9 MB** | **6.11 s 14 MB** / 0.56 s 9.2 MB |
+| python@3.13 | 17.4 s 95 MB / 18.3 s 94 MB | 4.30 s 51 MB / 0.39 s **12.8 MB** | 4.40 s **22 MB** / **0.32 s** 13.7 MB |
+
+macOS 27 (Apple Silicon, both in scratch prefixes, which is degraded for zerobrew; brew is not run because it
+may only use `/opt/homebrew`), hyperfine medians of 5:
+
+| Install | zerobrew cold / warm | ferment cold / warm (store) / warm (bottle only) |
 |---|---|---|
-| Linux, `install jq`, cold / warm | 2.2 s / 1.6 s | 0.35 s / 0.01 s |
-| Linux, `install wget` (cold / warm) | 15.2 s / 16.6 s | 3.4 s / 0.32 s |
-| Linux, `install python@3.13` (cold / warm) | 17.5 s / 14.6 s | 4.2 s / 0.38 s |
-| macOS, `install jq`, cold / warm | n/a | 0.37 s / 0.03 s |
-| macOS, `install sdl2_image` (23 kegs, 36 MB), cold / warm | n/a | 3.4 s (link speed) / 0.24 s |
-| Linux, `info jq` / `deps --tree jq` | 202 ms / 231 ms | 0.9 ms / 0.7 ms |
-| macOS, `info wget` / `outdated` / `deps --tree git` (141 kegs) | 981 / 721 / 360 ms | 31 / 14 / 8 ms |
+| jq | 627 ms 23 MB / 109 ms 17 MB | 394 ms 18 MB / 8 ms 11 MB / 17 ms 12 MB |
+| libheif (13 kegs) | 2.31 s 57 MB / 157 ms 19 MB | 2.24 s 25 MB / 39 ms 11 MB / 127 ms 18 MB |
+| sdl2_image (23 kegs) | 3.54 s 55 MB / 189 ms 18 MB | 3.39 s 25 MB / 68 ms 12 MB / 238 ms 19 MB |
+| go | 9.21 s 91 MB / 261 ms 17 MB | 6.36 s 22 MB / 148 ms 9 MB / 943 ms 15 MB |
+
+Where zerobrew still wins: on Linux file systems without copy-on-write it reinstalls from a hard-linked store
+(go 0.16 s against ferment's 0.56 s unpack); ferment does not hard-link kegs to a cache, because brew and
+post-install steps write into kegs in place. Cold installs of large bottles are bound by the network for all
+three.
+
+Read-only commands: Linux `info jq` / `deps --tree jq` 202 / 231 ms with brew, 0.9 / 0.7 ms with ferment;
+macOS (141 kegs) `info wget` / `outdated` / `deps --tree git` 981 / 721 / 360 ms with brew, 31 / 14 / 8 ms
+with ferment; zerobrew `list` / `info` / `outdated` about 100 ms each, ferment 5–7 ms.
 
 On Linux, the prefix layout after `fm install` is identical to brew's, and each tool can uninstall what
-the other installed.
-
-Against [zerobrew](https://github.com/zerobrewhq/zerobrew) 0.4.2 (macOS, both in scratch prefixes, zerobrew's
-own cold/warm method, its index refresh turned off, hyperfine means):
-
-| Workload | zerobrew | ferment |
-|---|---|---|
-| `install jq`, cold / warm | 604 ms / 113 ms | 376 ms / 18 ms |
-| `install libheif` (13 kegs), cold / warm | 2.42 s / 213 ms | 2.54 s / 180 ms |
-| `install sdl2_image` (23 kegs), cold / warm | 3.80 s / 197 ms | 3.64 s / 210 ms |
-| `list` / `info libheif` / `outdated` | 106 / 101 / 108 ms | 5.0 / 5.6 / 7.3 ms |
-
-Large cold installs are network-bound for both. zerobrew keeps an unpacked, relocated copy of every bottle and
-clones it on reinstall, so it uses more disk; ferment unpacks the cached bottle again, holding up to 512 MB of
-bottles in memory for speed (160 MB for sdl2_image against zerobrew's 18 MB) and streaming any larger bottle
-(llvm@21: 410 MB peak).
+the other installed. Reproduce with `scripts/linux/compare.sh` and `scripts/compare-macos.sh`.
 
 ## Works behind corporate proxies
 
