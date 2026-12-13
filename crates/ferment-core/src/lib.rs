@@ -30,3 +30,4 @@ pub mod receipt;
 pub mod relocate;
 pub mod unpack;
 pub mod tap;
+pub mod services;
