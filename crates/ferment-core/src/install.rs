@@ -760,6 +760,12 @@ fn pour_step(
         );
         receipt::write(&keg.path, &receipt)?;
         install_etc_var(config, &keg)?;
+        if record.service_run_args.is_some()
+            || record.service_run_kwargs.is_some()
+            || record.service_name_args.is_some()
+        {
+            crate::services::write_keg_service_files(config, &keg.path, &step.name, record)?;
+        }
         link::optlink(paths, &keg, &record.aliases)?;
         let keg_only = record.is_keg_only_on(&config.platform);
         if !options.skip_link

@@ -594,24 +594,6 @@ pub fn install_formula(
     Ok(keg)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tap_names_follow_brew() {
-        let tap = TapName::parse("RaceToZero/homebrew-Tap").unwrap();
-        assert_eq!(tap.full(), "racetozero/tap");
-        assert_eq!(tap.remote(), "https://github.com/racetozero/homebrew-tap");
-        let (tap, name) = split_full_name("hashicorp/tap/vault").unwrap();
-        assert_eq!(
-            (tap.full().as_str(), name.as_str()),
-            ("hashicorp/tap", "vault")
-        );
-        assert!(split_full_name("wget").is_none());
-    }
-}
-
 /// Installed formulae that came from a tap (receipt `source.tap` is not
 /// `homebrew/core`), as `(full name, installed version, tap version)` for
 /// those whose tap file now has a newer version.
@@ -661,4 +643,22 @@ pub fn installed_full_name(paths: &Paths, name: &str) -> Option<String> {
     let receipt = cellar::current_keg(paths, name)?.receipt()?;
     let tap = receipt.tap().filter(|tap| *tap != "homebrew/core")?;
     Some(format!("{tap}/{name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tap_names_follow_brew() {
+        let tap = TapName::parse("RaceToZero/homebrew-Tap").unwrap();
+        assert_eq!(tap.full(), "racetozero/tap");
+        assert_eq!(tap.remote(), "https://github.com/racetozero/homebrew-tap");
+        let (tap, name) = split_full_name("hashicorp/tap/vault").unwrap();
+        assert_eq!(
+            (tap.full().as_str(), name.as_str()),
+            ("hashicorp/tap", "vault")
+        );
+        assert!(split_full_name("wget").is_none());
+    }
 }

@@ -10,7 +10,7 @@ use ferment_core::cellar;
 use ferment_core::install::{InstallOptions, Mode};
 use ferment_core::ui;
 use ferment_rb::BrewfileEntry;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn brewfile_path(args: &mut Args, global: bool) -> PathBuf {
     if let Some(file) = args.value("--file") {
@@ -37,7 +37,7 @@ fn brewfile_path(args: &mut Args, global: bool) -> PathBuf {
         .map_or_else(|| PathBuf::from("Brewfile"), PathBuf::from)
 }
 
-fn load(ctx: &Ctx, path: &PathBuf) -> Result<Vec<BrewfileEntry>> {
+fn load(ctx: &Ctx, path: &Path) -> Result<Vec<BrewfileEntry>> {
     let source = if path.as_os_str() == "-" {
         let mut text = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
@@ -123,7 +123,7 @@ pub fn bundle(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
 }
 
-fn install(ctx: &mut Ctx, path: &PathBuf, no_upgrade: bool) -> Result<u8> {
+fn install(ctx: &mut Ctx, path: &Path, no_upgrade: bool) -> Result<u8> {
     let entries = load(ctx, path)?;
     let outdated: Vec<String> = if no_upgrade {
         Vec::new()
@@ -228,7 +228,7 @@ fn install(ctx: &mut Ctx, path: &PathBuf, no_upgrade: bool) -> Result<u8> {
     Ok(0)
 }
 
-fn check(ctx: &mut Ctx, path: &PathBuf, no_upgrade: bool, verbose: bool) -> Result<u8> {
+fn check(ctx: &mut Ctx, path: &Path, no_upgrade: bool, verbose: bool) -> Result<u8> {
     let entries = load(ctx, path)?;
     let outdated: Vec<String> = if no_upgrade {
         Vec::new()
@@ -274,7 +274,7 @@ fn check(ctx: &mut Ctx, path: &PathBuf, no_upgrade: bool, verbose: bool) -> Resu
     Ok(1)
 }
 
-fn dump(ctx: &mut Ctx, path: &PathBuf, force: bool, describe: bool) -> Result<u8> {
+fn dump(ctx: &mut Ctx, path: &Path, force: bool, describe: bool) -> Result<u8> {
     if path.as_os_str() != "-" && path.exists() && !force {
         bail!(
             "{} already exists.\nUse `fm bundle dump --force` to overwrite it",
@@ -332,7 +332,7 @@ fn dump(ctx: &mut Ctx, path: &PathBuf, force: bool, describe: bool) -> Result<u8
     Ok(0)
 }
 
-fn cleanup(ctx: &mut Ctx, path: &PathBuf, force: bool) -> Result<u8> {
+fn cleanup(ctx: &mut Ctx, path: &Path, force: bool) -> Result<u8> {
     let entries = load(ctx, path)?;
     let wanted_formulae: Vec<String> = entries
         .iter()
