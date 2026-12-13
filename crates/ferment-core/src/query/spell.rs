@@ -1,0 +1,151 @@
+//! A port of Ruby's `DidYouMean::SpellChecker`, which brew uses for the
+//! "Did you mean ...?" suffix of unknown-name errors and for the extra
+//! suggestions at the end of `brew search` results.
+
+fn normalize(word: &str) -> Vec<char> {
+    word.to_lowercase().chars().filter(|ch| *ch != '@').collect()
+}
+
+fn jaro(a: &[char], b: &[char]) -> f64 {
+    let (short, long) = if a.len() > b.len() { (b, a) } else { (a, b) };
+    let range = if long.len() > 3 { long.len() / 2 - 1 } else { 0 };
+    let mut short_flags = vec![false; short.len()];
+    let mut long_flags = vec![false; long.len()];
+    let mut matches = 0.0;
+    for (i, ch) in short.iter().enumerate() {
+        let start = i.saturating_sub(range);
+        let last = i + range;
+        let mut j = start;
+        while j <= last && j < long.len() {
+            if !long_flags[j] && *ch == long[j] {
+                long_flags[j] = true;
+                short_flags[i] = true;
+                matches += 1.0;
+                break;
+            }
+            j += 1;
+        }
+    }
+    let mut transpositions = 0.0;
+    let mut k = 0;
+    for (i, ch) in short.iter().enumerate() {
+        if !short_flags[i] {
+            continue;
+        }
+        let mut index = k;
+        let mut j = k;
+        while j < long.len() {
+            index = j;
+            if long_flags[j] {
+                k = j + 1;
+                break;
+            }
+            j += 1;
+        }
+        if *ch != long[index] {
+            transpositions += 1.0;
+        }
+    }
+    let transpositions = (transpositions / 2.0f64).floor();
+    if matches == 0.0 {
+        return 0.0;
+    }
+    (matches / short.len() as f64 + matches / long.len() as f64 + (matches - transpositions) / matches) / 3.0
+}
+
+/// Jaro-Winkler similarity with Ruby's prefix bonus (at most 4 characters,
+/// weight 0.1, applied above 0.7).
+fn jaro_winkler(a: &[char], b: &[char]) -> f64 {
+    let distance = jaro(a, b);
+    if distance <= 0.7 {
+        return distance;
+    }
+    let prefix = a.iter().zip(b).take(4).take_while(|(x, y)| x == y).count();
+    distance + prefix as f64 * 0.1 * (1.0 - distance)
+}
+
+fn levenshtein(a: &[char], b: &[char]) -> usize {
+    if a.is_empty() {
+        return b.len();
+    }
+    if b.is_empty() {
+        return a.len();
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let substitution = previous + usize::from(ca != cb);
+            previous = row[j + 1];
+            row[j + 1] = (row[j + 1] + 1).min(row[j] + 1).min(substitution);
+        }
+    }
+    row[b.len()]
+}
+
+/// The words of `dictionary` that look like `input`, best match first, with
+/// the same thresholds as `DidYouMean::SpellChecker#correct`.
+pub fn correct<'a>(dictionary: impl IntoIterator<Item = &'a str>, input: &str) -> Vec<&'a str> {
+    let wanted = normalize(input);
+    let threshold = if wanted.len() > 3 { 0.834 } else { 0.77 };
+    let mut words: Vec<(f64, &str, Vec<char>)> = dictionary
+        .into_iter()
+        .filter(|word| *word != input)
+        .filter_map(|word| {
+            let normalized = normalize(word);
+            (jaro_winkler(&normalized, &wanted) >= threshold).then(|| {
+                // Ruby sorts by the distance of the word as written.
+                let raw: Vec<char> = word.chars().collect();
+                (jaro_winkler(&raw, &wanted), word, normalized)
+            })
+        })
+        .collect();
+    // `sort_by` then `reverse!`: ties end up in reverse dictionary order.
+    words.sort_by(|a, b| a.0.total_cmp(&b.0));
+    words.reverse();
+    let limit = (wanted.len() as f64 * 0.25).ceil() as usize;
+    let corrections: Vec<&str> = words
+        .iter()
+        .filter(|(_, _, normalized)| levenshtein(normalized, &wanted) <= limit)
+        .map(|(_, word, _)| *word)
+        .collect();
+    if !corrections.is_empty() {
+        return corrections;
+    }
+    words
+        .iter()
+        .filter(|(_, _, normalized)| levenshtein(normalized, &wanted) < wanted.len().min(normalized.len()))
+        .map(|(_, word, _)| *word)
+        .take(1)
+        .collect()
+}
+
+/// `a`, `a or b`, `a, b or c` (Ruby's `to_sentence` with `conjunction: "or"`).
+pub fn to_sentence(words: &[&str]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggests_like_did_you_mean() {
+        let dictionary = ["fio", "fop", "fox", "wget", "notmuch", "ouch", "nosuchx"];
+        assert_eq!(correct(dictionary, "foo"), ["fox", "fop", "fio"]);
+        assert!(correct(dictionary, "nosuch").contains(&"ouch"));
+        assert_eq!(to_sentence(&["a", "b", "c"]), "a, b or c");
+    }
+
+    #[test]
+    fn levenshtein_counts_edits() {
+        let chars = |s: &str| s.chars().collect::<Vec<_>>();
+        assert_eq!(levenshtein(&chars("kitten"), &chars("sitting")), 3);
+        assert_eq!(levenshtein(&chars(""), &chars("abc")), 3);
+    }
+}
