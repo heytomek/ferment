@@ -197,6 +197,7 @@ fn run_formulae(
 }
 
 pub fn install(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    super::cask::parse_flags(args)?;
     let cask_only = args.flag(&["--cask", "--casks"]);
     let formula_only = args.flag(&["--formula", "--formulae"]);
     let options = options(ctx, args);
@@ -215,6 +216,7 @@ pub fn install(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 }
 
 pub fn reinstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    super::cask::parse_flags(args)?;
     let cask_only = args.flag(&["--cask", "--casks"]);
     let formula_only = args.flag(&["--formula", "--formulae"]);
     let options = options(ctx, args);
@@ -246,6 +248,7 @@ pub fn reinstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 }
 
 pub fn upgrade(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    super::cask::parse_flags(args)?;
     let cask_only = args.flag(&["--cask", "--casks"]);
     let formula_only = args.flag(&["--formula", "--formulae"]);
     let greedy = args.flag(&["--greedy", "-g"]);
