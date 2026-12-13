@@ -592,9 +592,26 @@ pub fn execute(
                         build_prefix: build_prefix.clone(),
                     },
                 )?;
+                // Unpacked paths start with `<name>/<version>/`.
+                let in_keg = |path: &Path| {
+                    path.components()
+                        .skip(2)
+                        .collect::<PathBuf>()
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                let sidecar = crate::keg_store::Sidecar {
+                    changed: changed.clone(),
+                    hard_links: staged
+                        .unpacked
+                        .hard_links
+                        .iter()
+                        .map(|(first, other)| (in_keg(first), in_keg(other)))
+                        .collect(),
+                };
                 if let Some(key) = &job.store_key
                     && let Err(error) =
-                        crate::keg_store::publish(config, key, &staged.keg_dir, &changed)
+                        crate::keg_store::publish(config, key, &staged.keg_dir, &sidecar)
                     && options.timings
                 {
                     ui::warn(&format!("keg store: {error:#}"));

@@ -4,7 +4,8 @@
 //!
 //! Layout: `<prefix>/var/ferment/kegs/<key>/` is the keg tree as it was right
 //! after relocation (before the receipt, post-install steps and linking) and
-//! `<key>.changed` lists the relocated files for the receipt. An entry is
+//! `<key>.changed` is a `Sidecar`: the relocated files for the receipt and
+//! the hard links inside the keg (APFS clones do not keep hard links). An entry is
 //! valid when both exist. There is no database: any entry may be deleted at
 //! any time, and the next install then unpacks the bottle as usual.
 //!
@@ -25,7 +26,7 @@ use std::time::{Duration, SystemTime};
 use crate::config::Config;
 
 /// Bump when relocation output changes, so old entries are not reused.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 pub fn dir(config: &Config) -> PathBuf {
     config.paths.prefix.join("var/ferment/kegs")
@@ -66,13 +67,22 @@ fn mode() -> Option<bool> {
     }
 }
 
-/// The relocated files recorded for `key`, when a complete entry exists.
-pub fn lookup(config: &Config, key: &str) -> Option<(PathBuf, Vec<String>)> {
+/// What an entry needs besides its tree. Paths are keg-relative.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Sidecar {
+    /// Files relocation changed, for the receipt's `changed_files`.
+    pub changed: Vec<String>,
+    /// `(existing file, other name)` pairs that share one inode in the keg.
+    pub hard_links: Vec<(String, String)>,
+}
+
+/// The entry for `key` and its sidecar, when a complete entry exists.
+pub fn lookup(config: &Config, key: &str) -> Option<(PathBuf, Sidecar)> {
     mode()?;
     let store = dir(config);
     let entry = store.join(key);
     let sidecar = store.join(format!("{key}.changed"));
-    let changed: Vec<String> = serde_json::from_slice(&fs::read(&sidecar).ok()?).ok()?;
+    let recorded: Sidecar = serde_json::from_slice(&fs::read(&sidecar).ok()?).ok()?;
     if !entry.is_dir() {
         return None;
     }
@@ -80,7 +90,7 @@ pub fn lookup(config: &Config, key: &str) -> Option<(PathBuf, Vec<String>)> {
     if let Ok(file) = fs::File::options().append(true).open(&sidecar) {
         let _ = file.set_modified(SystemTime::now());
     }
-    Some((entry, changed))
+    Some((entry, recorded))
 }
 
 /// Whether files in `dir` can be cloned copy-on-write (always on macOS
@@ -179,11 +189,23 @@ pub fn clone_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Clone the entry at `entry` to `dest` and restore the keg's hard links.
+pub fn materialize(entry: &Path, dest: &Path, hard_links: &[(String, String)]) -> Result<()> {
+    clone_tree(entry, dest)?;
+    for (first, other) in hard_links {
+        let target = dest.join(other);
+        let _ = fs::remove_file(&target);
+        fs::hard_link(dest.join(first), &target)
+            .with_context(|| format!("create the hard link {}", target.display()))?;
+    }
+    Ok(())
+}
+
 /// Keep a clone of the relocated keg at `keg` under `key`. Does nothing when
 /// the store is off, the entry exists, or (by default) clones would be full
 /// copies. The entry appears atomically: a crash leaves only a `.tmp-*`
 /// directory, which `prune` removes.
-pub fn publish(config: &Config, key: &str, keg: &Path, changed: &[String]) -> Result<()> {
+pub fn publish(config: &Config, key: &str, keg: &Path, sidecar: &Sidecar) -> Result<()> {
     let Some(force) = mode() else { return Ok(()) };
     let store = dir(config);
     let entry = store.join(key);
@@ -198,7 +220,7 @@ pub fn publish(config: &Config, key: &str, keg: &Path, changed: &[String]) -> Re
     clone_tree(keg, &staging)?;
     crate::store::write_atomic(
         &store.join(format!("{key}.changed")),
-        &serde_json::to_vec(changed)?,
+        &serde_json::to_vec(sidecar)?,
     )?;
     match fs::rename(&staging, &entry) {
         Ok(()) => Ok(()),
@@ -298,8 +320,16 @@ mod tests {
         for name in ["fresh", "old", "orphan", "half.tmp-12"] {
             fs::create_dir_all(store.join(name)).unwrap();
         }
-        fs::write(store.join("fresh.changed"), b"[]").unwrap();
-        fs::write(store.join("old.changed"), b"[]").unwrap();
+        fs::write(
+            store.join("fresh.changed"),
+            br#"{"changed":[],"hard_links":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            store.join("old.changed"),
+            br#"{"changed":[],"hard_links":[]}"#,
+        )
+        .unwrap();
         let long_ago = SystemTime::now() - Duration::from_secs(200 * 86_400);
         fs::File::options()
             .append(true)

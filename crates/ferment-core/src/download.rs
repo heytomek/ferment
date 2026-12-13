@@ -223,14 +223,14 @@ fn fetch_cached(config: &Config, job: &BottleJob, staging: &Path) -> Option<Stag
         None => None,
     };
     let keg_dir = staging.join(&job.name).join(&job.pkg_version);
-    if let Some((entry, changed)) = job
+    if let Some((entry, sidecar)) = job
         .store_key
         .as_deref()
         .and_then(|key| crate::keg_store::lookup(config, key))
     {
         let cloned = std::fs::create_dir_all(staging.join(&job.name))
             .map_err(anyhow::Error::from)
-            .and_then(|()| crate::keg_store::clone_tree(&entry, &keg_dir));
+            .and_then(|()| crate::keg_store::materialize(&entry, &keg_dir, &sidecar.hard_links));
         match cloned {
             Ok(()) => {
                 return Some(Staged {
@@ -240,7 +240,7 @@ fn fetch_cached(config: &Config, job: &BottleJob, staging: &Path) -> Option<Stag
                     downloaded: 0,
                     from_cache: true,
                     cache_path: cache_file,
-                    from_store: Some(changed),
+                    from_store: Some(sidecar.changed),
                 });
             }
             Err(_) => {

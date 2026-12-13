@@ -63,6 +63,9 @@ pub struct Unpacked {
     /// one of the needles or start with Mach-O or ELF magic.
     pub candidates: Vec<PathBuf>,
     pub files: u64,
+    /// Hard links the archive created, as `(existing file, new name)` pairs
+    /// relative to the extraction root, in archive order.
+    pub hard_links: Vec<(PathBuf, PathBuf)>,
 }
 
 fn is_binary_magic(head: &[u8]) -> bool {
@@ -364,7 +367,7 @@ pub fn untar(
                                 link_relative.display()
                             );
                         }
-                        hard_links.push((root.join(link_relative), target));
+                        hard_links.push((link_relative, relative));
                     }
                     tar::EntryType::Regular | tar::EntryType::Continuous => {
                         // A file queued for a writer thread does not replace
@@ -462,11 +465,13 @@ pub fn untar(
         if let Some(error) = first_error {
             return Err(error);
         }
-        for (source, target) in hard_links {
+        for (source, name) in &hard_links {
+            let target = root.join(name);
             let _ = fs::remove_file(&target);
-            fs::hard_link(&source, &target)
+            fs::hard_link(root.join(source), &target)
                 .with_context(|| format!("create the hard link {}", target.display()))?;
         }
+        out.hard_links = hard_links;
         out.files += read_out.files;
         out.candidates.extend(read_out.candidates);
         out.candidates.sort();
