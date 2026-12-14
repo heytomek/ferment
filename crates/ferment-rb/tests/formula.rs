@@ -593,12 +593,23 @@ end
     let keg = ctx.keg.display().to_string();
     let prefix = ctx.homebrew_prefix.display().to_string();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], format!("--disable-debug --disable-dependency-tracking --prefix={keg} --libdir={keg}/lib"));
+    assert_eq!(
+        lines[0],
+        format!("--disable-debug --disable-dependency-tracking --prefix={keg} --libdir={keg}/lib")
+    );
     assert_eq!(
         lines[1],
-        format!("-DCMAKE_INSTALL_PREFIX={keg} -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DCMAKE_FIND_FRAMEWORK=LAST -DCMAKE_VERBOSE_MAKEFILE=ON -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={prefix}/var/ferment/cmake/trap_fetchcontent_provider.cmake -Wno-author -DBUILD_TESTING=OFF -DCCACHE_FOUND=OFF")
+        format!(
+            "-DCMAKE_INSTALL_PREFIX={keg} -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DCMAKE_FIND_FRAMEWORK=LAST -DCMAKE_VERBOSE_MAKEFILE=ON -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={prefix}/var/ferment/cmake/trap_fetchcontent_provider.cmake -Wno-author -DBUILD_TESTING=OFF -DCCACHE_FOUND=OFF"
+        )
     );
     assert_eq!(lines[2], format!("--jobs 8 --locked --root={keg} --path=."));
-    assert_eq!(lines[3], format!("-trimpath -o={keg}/bin/demo -ldflags=-s -w -X main.v=1"));
-    assert_eq!(lines[4], format!("--prefix={keg} --libdir=lib --buildtype=release --wrap-mode=nofallback"));
+    assert_eq!(
+        lines[3],
+        format!("-trimpath -o={keg}/bin/demo -ldflags=-s -w -X main.v=1")
+    );
+    assert_eq!(
+        lines[4],
+        format!("--prefix={keg} --libdir=lib --buildtype=release --wrap-mode=nofallback")
+    );
 }

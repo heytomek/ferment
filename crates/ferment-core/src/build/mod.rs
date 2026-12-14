@@ -2,6 +2,7 @@
 
 pub mod cc;
 pub mod env;
+pub mod linkage;
 
 /// brew's `cmake/trap_fetchcontent_provider.cmake`, which `std_cmake_args`
 /// loads: CMake builds may not download dependencies themselves.

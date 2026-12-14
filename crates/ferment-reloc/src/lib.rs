@@ -28,7 +28,10 @@ mod text;
 
 pub use adhoc::rehash_in_place;
 pub use elf::relocate_elf_file;
-pub use macho::{MachOOutcome, relocate_macho_file};
+pub use macho::{
+    MH_BUNDLE, MH_DYLIB, MH_EXECUTE, MachOOutcome, PathCmd, PathEdit, edit_macho_file,
+    relocate_macho_file,
+};
 pub use prefix::patch_build_prefix;
 pub use sign::codesign_adhoc;
 pub use text::relocate_text_file;

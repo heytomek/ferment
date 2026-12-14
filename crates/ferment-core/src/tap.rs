@@ -580,7 +580,12 @@ fn fetch_source(
     url: &str,
     sha256: Option<&str>,
 ) -> Result<PathBuf> {
-    let file_name = source_file_name(name, version, url);
+    fetch_url(config, url, &source_file_name(name, version, url), sha256)
+}
+
+/// Download (or reuse) `url` as the cache file `file_name` and verify its sha256.
+fn fetch_url(config: &Config, url: &str, file_name: &str, sha256: Option<&str>) -> Result<PathBuf> {
+    let file_name = file_name.to_owned();
     let cache = crate::download::cache_path(config, url, &file_name);
     let check = |path: &Path| -> Result<bool> {
         let Some(expected) = sha256 else {
@@ -885,6 +890,132 @@ pub fn not_yet_supported(formula: &TapFormula) -> Option<NotYetSupported> {
     })
 }
 
+/// Apply the formula's `stable_patches` to the unpacked source like brew's
+/// `Patch.apply`: `patch -g 0 -f -p<strip>` in the source (or its
+/// `directory`), with `@@HOMEBREW_PREFIX@@` replaced. External patches are
+/// downloaded and checked; `:DATA` comes after `__END__` in the formula.
+fn apply_patches(
+    config: &Config,
+    formula: &TapFormula,
+    build_dir: &Path,
+    quiet: bool,
+) -> Result<()> {
+    let patches = formula
+        .record
+        .get("stable_patches")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let prefix = config.paths.prefix.to_string_lossy().into_owned();
+    for (index, patch) in patches.iter().enumerate() {
+        let text = |key: &str| patch.get(key).and_then(Value::as_str);
+        let strip = text("strip").unwrap_or("p1");
+        let dir = match text("directory") {
+            Some(sub) if sub.split('/').any(|part| part == "..") || sub.starts_with('/') => bail!(
+                "{}: the patch directory {sub} escapes the staged source tree. Report this to the tap",
+                formula.name
+            ),
+            Some(sub) => build_dir.join(sub),
+            None => build_dir.to_path_buf(),
+        };
+        let mut texts: Vec<(String, String)> = Vec::new();
+        if let Some(url) = text("url") {
+            let file_name = format!(
+                "{}--patch--{index}--{}",
+                formula.name,
+                url.rsplit('/').next().unwrap_or("patch")
+            );
+            let file = fetch_url(config, url, &file_name, text("sha256"))?;
+            let apply: Vec<String> = patch
+                .get("apply")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let archive = [".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar", ".zip"]
+                .iter()
+                .any(|ext| url.split(['?', '#']).next().unwrap_or(url).ends_with(ext));
+            if archive {
+                let unpacked = tempfile::tempdir_in(&config.paths.temp)?;
+                let root = unpack_source(&file, unpacked.path(), url)?;
+                let names = if apply.is_empty() {
+                    let entries: Vec<_> = std::fs::read_dir(&root)?.flatten().collect();
+                    match entries.as_slice() {
+                        [only] if only.path().is_file() => {
+                            vec![only.file_name().to_string_lossy().into_owned()]
+                        }
+                        _ => bail!(
+                            "{}: the patch archive {url} must hold exactly one file, or the patch block must list `apply` files",
+                            formula.name
+                        ),
+                    }
+                } else {
+                    apply
+                };
+                for name in names {
+                    let contents = std::fs::read_to_string(root.join(&name))
+                        .with_context(|| format!("read the patch {name} from {url}"))?;
+                    texts.push((name, contents));
+                }
+            } else {
+                let name = url.rsplit('/').next().unwrap_or(url).to_owned();
+                texts.push((
+                    name,
+                    std::fs::read_to_string(&file)
+                        .with_context(|| format!("read the patch {url}"))?,
+                ));
+            }
+        } else if let Some(content) = text("content") {
+            texts.push(("patch".into(), content.to_owned()));
+        } else {
+            let source = std::fs::read_to_string(&formula.file)?;
+            let data = source
+                .split_once("\n__END__\n")
+                .map(|(_, data)| data.to_owned())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "{}: `patch :DATA` but the formula has no `__END__` section",
+                        formula.name
+                    )
+                })?;
+            texts.push(("DATA".into(), data));
+        }
+        for (name, contents) in texts {
+            if !quiet {
+                ui::ohai(&format!("Applying {name}"));
+            }
+            let mut child = Command::new("patch")
+                .args(["-g", "0", "-f", &format!("-{strip}")])
+                .current_dir(&dir)
+                .stdin(std::process::Stdio::piped())
+                .stdout(if quiet {
+                    std::process::Stdio::null()
+                } else {
+                    std::process::Stdio::inherit()
+                })
+                .spawn()
+                .context(
+                    "run patch. Install patch (Xcode Command Line Tools on macOS) and try again",
+                )?;
+            {
+                use std::io::Write as _;
+                let mut stdin = child.stdin.take().context("open patch's input")?;
+                stdin.write_all(contents.replace("@@HOMEBREW_PREFIX@@", &prefix).as_bytes())?;
+            }
+            let status = child.wait()?;
+            if !status.success() {
+                bail!(
+                    "{}: applying the patch {name} failed ({status})",
+                    formula.name
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Build the keg from the formula's source download with its `def install`.
 fn build_with_ruby_subset(
     config: &Config,
@@ -913,6 +1044,7 @@ fn build_with_ruby_subset(
     std::fs::create_dir_all(&context.keg)
         .with_context(|| format!("create {}", context.keg.display()))?;
     let build_dir = unpack_source(&archive, &context.build_dir, url)?;
+    apply_patches(config, formula, &build_dir, false)?;
     // Like brew, `def install` runs in superenv: wrapper compilers, the
     // dependencies' paths and a private home, nothing else inherited.
     let shims = crate::build::env::shims_dir(config)?;
@@ -976,6 +1108,7 @@ fn build_with_ruby_subset(
         &skip_clean,
         !config.platform.is_macos(),
     )?;
+    crate::build::linkage::fix_dynamic_linkage(config, &context.keg, &formula.name)?;
     // brew copies top-level metafiles (README, LICENSE, ...) into the keg.
     if let Ok(entries) = std::fs::read_dir(&build_dir) {
         for entry in entries.flatten() {

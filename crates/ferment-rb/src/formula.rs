@@ -597,17 +597,9 @@ impl FormulaDef {
     }
 
     /// Run `def install` with `ctx.build_dir` as the working directory.
+    /// Run `def install`. The caller applies the `stable_patches` of the
+    /// record to the source first, as brew stages a formula.
     pub fn run_install(&self, ctx: &InstallContext) -> Result<(), Error> {
-        if self.patches > 0 {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                0,
-                format!(
-                    "`{}` applies {} source patch(es); ferment cannot apply patches. This version of ferment cannot install it yet; update with `fm self-update`, or report the construct",
-                    self.name, self.patches
-                ),
-            ));
-        }
         self.run_method(ctx, "install")
     }
 
@@ -1075,6 +1067,15 @@ impl<'a> Interp<'a> {
                         entry.extend(fields);
                     } else {
                         entry.insert("data".into(), json!(true));
+                        // `patch "diff text"` and `patch :p0, "diff text"` carry the
+                        // patch itself (brew's StringPatch); `:DATA` reads `__END__`.
+                        let text = args.pos.iter().find_map(|v| match v {
+                            Value::Str(text) => Some(text.to_string()),
+                            _ => None,
+                        });
+                        if let Some(text) = text {
+                            entry.insert("content".into(), json!(text));
+                        }
                     }
                     let st = self.fstate();
                     st.patches += 1;

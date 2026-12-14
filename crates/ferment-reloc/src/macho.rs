@@ -38,6 +38,31 @@ pub struct MachOOutcome {
     pub used_install_name_tool: bool,
 }
 
+/// Which load command holds a path that [`edit_macho_file`] shows its callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathCmd {
+    /// `LC_ID_DYLIB`: the install name of a dylib.
+    Id,
+    /// `LC_LOAD_DYLIB` and its weak, re-export, lazy and upward variants.
+    Load,
+    /// `LC_RPATH`.
+    Rpath,
+}
+
+/// What [`edit_macho_file`]'s callback does with one path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathEdit {
+    Keep,
+    Replace(Vec<u8>),
+    /// Remove the load command (only `LC_RPATH` commands can be removed).
+    Delete,
+}
+
+/// Mach-O `filetype` values (`MH_EXECUTE`, `MH_DYLIB`, `MH_BUNDLE`).
+pub const MH_EXECUTE: u32 = 0x2;
+pub const MH_DYLIB: u32 = 0x6;
+pub const MH_BUNDLE: u32 = 0x8;
+
 /// One rewritten path, kept for the `install_name_tool` fallback.
 #[derive(Debug, PartialEq, Eq)]
 struct PathChange {
@@ -66,6 +91,20 @@ enum Rewrite {
 /// (Homebrew's `relocated_name_for`). Only changed byte ranges are written, after all slices
 /// were checked. Returns [`io::ErrorKind::InvalidData`] when the headers do not parse.
 pub fn relocate_macho_file(path: &Path, repl: &Replacements) -> io::Result<MachOOutcome> {
+    edit_macho_file(path, &mut |_, _, old| match repl.relocate_prefix(old) {
+        Some(new) if new != old => PathEdit::Replace(new),
+        _ => PathEdit::Keep,
+    })
+}
+
+/// Shows `edit` every install name and rpath of every slice of the Mach-O
+/// file at `path`, with the slice's `filetype` ([`MH_EXECUTE`], ...), and
+/// applies the edits it returns. A callback that always returns
+/// [`PathEdit::Keep`] only reads the file.
+pub fn edit_macho_file(
+    path: &Path,
+    edit: &mut dyn FnMut(u32, PathCmd, &[u8]) -> PathEdit,
+) -> io::Result<MachOOutcome> {
     let file = File::open(path)?;
     let file_len = file.metadata()?.len();
     let mut head = [0u8; 8];
@@ -128,7 +167,7 @@ pub fn relocate_macho_file(path: &Path, repl: &Replacements) -> io::Result<MachO
         }
         let mut region = vec![0u8; region_len as usize];
         file.read_exact_at(&mut region, offset)?;
-        match rewrite_image(&region, size, repl, &mut changes)
+        match rewrite_image(&region, size, edit, &mut changes)
             .ok_or_else(|| malformed(path, "invalid load command"))?
         {
             Rewrite::Unchanged => {}
@@ -169,12 +208,14 @@ pub fn relocate_macho_file(path: &Path, repl: &Replacements) -> io::Result<MachO
 fn rewrite_image(
     region: &[u8],
     image_len: u64,
-    repl: &Replacements,
+    edit: &mut dyn FnMut(u32, PathCmd, &[u8]) -> PathEdit,
     changes: &mut Vec<PathChange>,
 ) -> Option<Rewrite> {
     let is64 = get_uint(region, 0, 4, true)? == 0xfeed_facf;
     let (header_len, align) = if is64 { (32, 8) } else { (28, 4) };
     let ncmds = get_uint(region, 16, 4, true)?;
+    let filetype = get_uint(region, 12, 4, true)? as u32;
+    let mut removed = 0u64;
     let mut out = Vec::with_capacity(region.len() + 512);
     out.extend_from_slice(region.get(..header_len)?);
     let mut limit = image_len;
@@ -217,7 +258,25 @@ fn rewrite_image(
                 let name_off = get_uint(lc, 8, 4, true)? as usize;
                 let raw = lc.get(name_off..).filter(|_| name_off >= 12)?;
                 let old = &raw[..memchr::memchr(0, raw).unwrap_or(raw.len())];
-                if let Some(new) = repl.relocate_prefix(old).filter(|new| new != old) {
+                let kind = match cmd {
+                    LC_ID_DYLIB => PathCmd::Id,
+                    LC_RPATH => PathCmd::Rpath,
+                    _ => PathCmd::Load,
+                };
+                let decision = edit(filetype, kind, old);
+                if decision == PathEdit::Delete && kind == PathCmd::Rpath {
+                    changes.push(PathChange {
+                        cmd,
+                        old: old.to_vec(),
+                        new: Vec::new(),
+                    });
+                    removed += 1;
+                    changed = true;
+                    continue;
+                }
+                if let PathEdit::Replace(new) = decision.clone()
+                    && new != old
+                {
                     let new_size = if name_off + new.len() < size {
                         size
                     } else {
@@ -247,6 +306,11 @@ fn rewrite_image(
     out.extend_from_slice(region.get(at..)?);
     let sizeofcmds = (out.len() - header_len) as u64;
     put_uint(&mut out, 20, 4, true, sizeofcmds)?;
+    put_uint(&mut out, 16, 4, true, ncmds - removed)?;
+    // Removed commands leave zeros where they were (header padding).
+    if out.len() < region.len() {
+        out.resize(region.len(), 0);
+    }
     if out.len() as u64 > limit {
         return Some(Rewrite::NoRoom {
             needed: out.len() as u64,
@@ -287,6 +351,7 @@ fn install_name_tool(
         );
         match change.cmd {
             LC_ID_DYLIB => args.extend([OsStr::new("-id"), new]),
+            LC_RPATH if change.new.is_empty() => args.extend([OsStr::new("-delete_rpath"), old]),
             LC_RPATH => args.extend([OsStr::new("-rpath"), old, new]),
             _ => args.extend([OsStr::new("-change"), old, new]),
         }
@@ -314,6 +379,46 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    fn relocate_edit(repl: &Replacements, old: &[u8]) -> PathEdit {
+        repl.relocate_prefix(old)
+            .map_or(PathEdit::Keep, PathEdit::Replace)
+    }
+
+    #[test]
+    fn edits_reads_and_deletes_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lib");
+        fs::write(&path, image(1024, 96)).unwrap();
+        let mut seen = Vec::new();
+        let outcome = edit_macho_file(&path, &mut |_, kind, old| {
+            seen.push((kind, String::from_utf8_lossy(old).into_owned()));
+            PathEdit::Keep
+        })
+        .unwrap();
+        assert!(!outcome.changed);
+        let rpaths = seen
+            .iter()
+            .filter(|(kind, _)| *kind == PathCmd::Rpath)
+            .count();
+        assert!(rpaths > 0, "{seen:?}");
+        let before = paths(&fs::read(&path).unwrap()).len();
+        let outcome = edit_macho_file(&path, &mut |_, kind, _| {
+            if kind == PathCmd::Rpath {
+                PathEdit::Delete
+            } else {
+                PathEdit::Replace(b"/new/name".to_vec())
+            }
+        })
+        .unwrap();
+        assert!(outcome.changed);
+        let after = paths(&fs::read(&path).unwrap());
+        assert_eq!(after.len(), before - rpaths);
+        assert!(
+            after.iter().all(|(_, name)| name == "/new/name"),
+            "{after:?}"
+        );
+    }
 
     fn repl(prefix: &str) -> Replacements {
         Replacements::new(vec![
@@ -474,7 +579,7 @@ mod tests {
         let result = rewrite_image(
             region,
             tight.len() as u64,
-            &repl("/a/much/longer/prefix"),
+            &mut |_, _, old| relocate_edit(&repl("/a/much/longer/prefix"), old),
             &mut changes,
         )
         .unwrap();
@@ -530,7 +635,12 @@ mod tests {
                 *byte ^= (seed.wrapping_mul(2_654_435_761).rotate_left(i as u32 % 31) & 0xff) as u8;
             }
             let mut changes = Vec::new();
-            let _ = rewrite_image(&junk[..1024], 1024, &repl("/a/long/prefix/x"), &mut changes);
+            let _ = rewrite_image(
+                &junk[..1024],
+                1024,
+                &mut |_, _, old| relocate_edit(&repl("/a/long/prefix/x"), old),
+                &mut changes,
+            );
         }
     }
 }
