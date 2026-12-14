@@ -129,13 +129,7 @@ fn app_behind(index: &Index, id: CaskId, current: &str) -> bool {
         .collect();
     let [app] = apps.as_slice() else { return false };
     let app_name = app.rsplit('/').next().unwrap_or(app);
-    let appdir = std::env::var("HOMEBREW_CASK_OPTS")
-        .ok()
-        .and_then(|opts| {
-            opts.split_whitespace()
-                .find_map(|opt| opt.strip_prefix("--appdir=").map(str::to_owned))
-        })
-        .unwrap_or_else(|| "/Applications".to_owned());
+    let appdir = crate::cask::appdir();
     let Some((short, long)) = bundle_versions(&std::path::Path::new(&appdir).join(app_name)) else {
         return false;
     };

@@ -47,6 +47,24 @@ pub const DIRS: [(&str, &str); 16] = [
     ("screen_saverdir", "~/Library/Screen Savers"),
 ];
 
+/// The `appdir` in use: `HOMEBREW_CASK_OPTS=--appdir=...`, else brew's
+/// default, `/Applications` on macOS and `~/.config/apps` on Linux.
+pub fn appdir() -> String {
+    std::env::var("HOMEBREW_CASK_OPTS")
+        .ok()
+        .and_then(|opts| {
+            opts.split_whitespace()
+                .find_map(|opt| opt.strip_prefix("--appdir=").map(str::to_owned))
+        })
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "linux") {
+                home().join(".config/apps").to_string_lossy().into_owned()
+            } else {
+                "/Applications".to_owned()
+            }
+        })
+}
+
 /// The user's home directory, from `HOME` only (so a scratch `HOME` keeps
 /// every `~` path inside the scratch directory).
 pub fn home() -> PathBuf {

@@ -120,6 +120,8 @@ pub(crate) enum Collector {
     Service(ServiceState),
     Bottle(BottleState),
     Steps(crate::steps::StepsState),
+    /// `url`, `sha256`, `directory` and `apply` inside `patch do ... end`.
+    Patch(serde_json::Map<String, serde_json::Value>),
 }
 
 pub(crate) struct Interp<'a> {
@@ -1159,7 +1161,8 @@ impl<'a> Interp<'a> {
                     // calling its helpers fails (they belong to source builds).
                     "Language" => Value::Module("Language"),
                     // Download strategy classes name brew's `using:` symbols.
-                    "CurlDownloadStrategy" => Value::sym("curl"),
+                    // brew's `info` shows no strategy for the default one.
+                    "CurlDownloadStrategy" => Value::Nil,
                     "HomebrewCurlDownloadStrategy" => Value::sym("homebrew_curl"),
                     "NoUnzipCurlDownloadStrategy" => Value::sym("nounzip"),
                     "CurlPostDownloadStrategy" => Value::sym("post"),
@@ -1179,6 +1182,7 @@ impl<'a> Interp<'a> {
             Some(Value::Module("Hardware")) if name == "CPU" => Ok(Value::Module("Hardware::CPU")),
             Some(Value::Module("OS")) if name == "Mac" => Ok(Value::Module("MacOS")),
             Some(Value::Module("Language")) => Ok(Value::Module("Language")),
+            Some(Value::Module("Utils")) if name == "Shell" => Ok(Value::Module("Utils::Shell")),
             Some(Value::Module(m)) => Err(unsupported(
                 line,
                 &format!("the constant `{m}::{name}`"),
@@ -2501,10 +2505,54 @@ impl<'a> Interp<'a> {
             (crate::steps::TEMPLATE_VERSION, "major" | "major_minor") => {
                 Value::str(format!("{{{{version.{name}}}}}"))
             }
-            ("BuildOptions", "with?" | "include?" | "head?" | "universal?" | "devel?") => {
-                Value::Bool(false)
+            // brew's `Utils::Shell.export_value` for the user's `$SHELL`.
+            ("Utils::Shell", "export_value") => {
+                let key = arg0.to_s();
+                let value = args.pos.get(1).map(Value::to_s).unwrap_or_default();
+                // Ruby's `Shellwords.escape`, keeping `~` for tilde expansion.
+                let quoted: String = value
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || "_-.,:+/@~\n".contains(c) {
+                            c.to_string()
+                        } else {
+                            format!("\\{c}")
+                        }
+                    })
+                    .collect::<String>()
+                    .replace('\n', "'\n'")
+                    // While loading, paths start with the API placeholders,
+                    // which must stay intact for `caveats`.
+                    .replace("\\$HOMEBREW_PREFIX", "$HOMEBREW_PREFIX")
+                    .replace("\\$HOMEBREW_CELLAR", "$HOMEBREW_CELLAR");
+                let shell = std::env::var("SHELL").unwrap_or_default();
+                let shell = shell.rsplit('/').next().unwrap_or("");
+                Value::str(match shell {
+                    "fish" => format!("set -gx {key} {quoted}"),
+                    "csh" | "tcsh" => format!("setenv {key} {};", quoted.replace("'\n'", "'\\\n'")),
+                    _ => format!("export {key}={quoted}"),
+                })
             }
-            ("BuildOptions", "without?" | "stable?" | "bottle?") => Value::Bool(true),
+            // brew's `BuildOptions#with?`: no options are passed, so an option is
+            // on only when the formula declares `without-<name>` (a default-on
+            // option, also added by `:recommended` dependencies).
+            ("BuildOptions", "with?" | "without?") => {
+                let option = arg0.to_s();
+                let option = option.trim_start_matches("--");
+                let options = match &self.dsl {
+                    Dsl::Formula(st) => st.option_flags(),
+                    _ => Vec::new(),
+                };
+                let on = options
+                    .iter()
+                    .any(|flag| *flag == format!("--without-{option}"))
+                    && !options
+                        .iter()
+                        .any(|flag| *flag == format!("--with-{option}"));
+                Value::Bool(if name == "with?" { on } else { !on })
+            }
+            ("BuildOptions", "include?" | "head?" | "universal?" | "devel?") => Value::Bool(false),
+            ("BuildOptions", "stable?" | "bottle?") => Value::Bool(true),
             ("BuildOptions", "used_options" | "unused_options") => Value::array(Vec::new()),
             ("ENV", _) => return self.env_method(name, args, line),
             ("Dir" | "File" | "FileUtils" | "Utils" | "Pathname", _) => {

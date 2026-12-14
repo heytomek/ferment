@@ -645,7 +645,8 @@ fn formula_object(config: &Config, record: &Value, origin: &Origin<'_>) -> Value
     let stable_args = get("stable_url_args")
         .and_then(Value::as_array)
         .filter(|args| !args.is_empty());
-    let has_bottle = get("bottle_checksum").is_some();
+    // Tap records carry brew's whole `bottle do` block as `bottle_spec`.
+    let has_bottle = get("bottle_checksum").is_some() || get("bottle_spec").is_some();
     object.insert(
         "versions".into(),
         json!({
@@ -684,12 +685,14 @@ fn formula_object(config: &Config, record: &Value, origin: &Origin<'_>) -> Value
         urls.insert("head".into(), json!({ "url": args.first().and_then(Value::as_str).map(|url| url.strip_prefix('\\').unwrap_or(url)), "branch": spec(args, ":branch"), "using": using(args) }));
     }
     object.insert("urls".into(), Value::Object(urls));
-    // Inline (`DATA`) patches cannot be loaded from the API, so brew lists none.
+    // Inline (`DATA`) patches cannot be loaded from the API, so brew lists
+    // none for core formulae; a tap formula file has them.
+    let from_api = origin.tap == "homebrew/core";
     let patches: Vec<Value> = get("stable_patches")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|patch| patch.get("data").is_none())
+        .filter(|patch| !from_api || patch.get("data").is_none())
         .map(|patch| {
             let mut out = Map::new();
             out.insert(
@@ -702,7 +705,7 @@ fn formula_object(config: &Config, record: &Value, origin: &Origin<'_>) -> Value
                     "sha256".into(),
                     patch.get("sha256").cloned().unwrap_or(Value::Null),
                 );
-                for key in ["apply", "directory"] {
+                for key in ["apply", "directory", "type"] {
                     if let Some(value) = patch.get(key) {
                         out.insert(key.into(), value.clone());
                     }
@@ -747,9 +750,15 @@ fn formula_object(config: &Config, record: &Value, origin: &Origin<'_>) -> Value
             .map(|text| unsymbol(text).to_owned())
             .into(),
     );
-    object.insert("skip_livecheck".into(), false.into());
+    object.insert(
+        "skip_livecheck".into(),
+        get("skip_livecheck").cloned().unwrap_or(Value::Bool(false)),
+    );
     let mut bottle = Map::new();
-    if let (Some(checksum), Some(_)) = (get("bottle_checksum").and_then(Value::as_str), stable_args)
+    if let (Some(spec), Some(_)) = (get("bottle_spec"), stable_args) {
+        bottle.insert("stable".into(), spec.clone());
+    } else if let (Some(checksum), Some(_)) =
+        (get("bottle_checksum").and_then(Value::as_str), stable_args)
     {
         let platform_tag = config.platform.bottle_tag();
         let tag = get("bottle_tag")
@@ -802,9 +811,16 @@ fn formula_object(config: &Config, record: &Value, origin: &Origin<'_>) -> Value
             json!({ "reason": reason, "explanation": args.get(1).and_then(Value::as_str).unwrap_or("") })
         }),
     );
-    object.insert("options".into(), json!([]));
-    let (stable_deps, stable_reqs) =
-        declared(get("stable_dependencies"), get("stable_uses_from_macos"));
+    object.insert(
+        "options".into(),
+        get("options").cloned().unwrap_or_else(|| json!([])),
+    );
+    // A head-only formula has no stable spec, so no stable dependencies.
+    let (stable_deps, stable_reqs) = if stable_args.is_some() {
+        declared(get("stable_dependencies"), get("stable_uses_from_macos"))
+    } else {
+        (Vec::new(), Vec::new())
+    };
     dependency_keys(&stable_deps, &mut object);
     let (head_deps, head_reqs) = if head_args.is_some() {
         declared(get("head_dependencies"), get("head_uses_from_macos"))
@@ -1111,6 +1127,16 @@ fn artifact_dir(key: &str, appdir: &str, home: &str, prefix: &str) -> Option<Str
         "qlplugin" => format!("{home}/Library/QuickLook"),
         "mdimporter" => format!("{home}/Library/Spotlight"),
         "dictionary" => format!("{home}/Library/Dictionaries"),
+        // brew's Linux defaults (`extend/os/linux/cask/config.rb`).
+        "font" if cfg!(target_os = "linux") => format!(
+            "{}/fonts",
+            std::env::var("HOMEBREW_XDG_DATA_HOME")
+                .ok()
+                .filter(|dir| !dir.is_empty())
+                .unwrap_or_else(|| format!("{home}/.local/share"))
+        ),
+        "vst_plugin" if cfg!(target_os = "linux") => format!("{home}/.vst"),
+        "vst3_plugin" if cfg!(target_os = "linux") => format!("{home}/.vst3"),
         "font" => format!("{home}/Library/Fonts"),
         "service" => format!("{home}/Library/Services"),
         "input_method" => format!("{home}/Library/Input Methods"),
@@ -1419,13 +1445,7 @@ fn cask_object(config: &Config, mut record: Value, origin: &CaskOrigin<'_>) -> V
     let paths = &config.paths;
     let token = origin.token;
     localize(&mut record);
-    let appdir = std::env::var("HOMEBREW_CASK_OPTS")
-        .ok()
-        .and_then(|opts| {
-            opts.split_whitespace()
-                .find_map(|opt| opt.strip_prefix("--appdir=").map(str::to_owned))
-        })
-        .unwrap_or_else(|| "/Applications".to_owned());
+    let appdir = crate::cask::appdir();
     let get = |key: &str| record.get(key);
     let mut object = Map::new();
     object.insert("token".into(), token.into());
@@ -1483,7 +1503,10 @@ fn cask_object(config: &Config, mut record: Value, origin: &CaskOrigin<'_>) -> V
         "no_autobump_message".into(),
         no_autobump.map(|text| unsymbol(text).to_owned()).into(),
     );
-    object.insert("skip_livecheck".into(), false.into());
+    object.insert(
+        "skip_livecheck".into(),
+        get("skip_livecheck").cloned().unwrap_or(Value::Bool(false)),
+    );
     let installed = InstalledCask::read(paths, token);
     object.insert(
         "installed".into(),

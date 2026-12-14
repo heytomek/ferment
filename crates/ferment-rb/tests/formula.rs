@@ -414,7 +414,8 @@ fn inline_formula_dependencies_license_and_bottle() {
     assert_eq!(rec["stable_version"], json!("1.2.3"));
     assert_eq!(
         rec["stable_dependencies"],
-        json!(["zlib", {"pkgconf": ":build"}, {"llvm": [":build", ":test"]}, {":arch": [":arm64"]}])
+        // Declaration order, as brew's `info` and `deps` list tap formula dependencies.
+        json!([{"pkgconf": ":build"}, "zlib", {"llvm": [":build", ":test"]}, {":arch": [":arm64"]}])
     );
     assert_eq!(
         rec["stable_uses_from_macos"],

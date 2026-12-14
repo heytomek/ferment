@@ -299,13 +299,71 @@ pub struct TapFormula {
     pub record: Value,
 }
 
+/// `(alias, formula)` pairs from the tap's `Aliases/` symlinks.
+fn alias_table(paths: &Paths, tap: &TapName) -> Vec<(String, String)> {
+    std::fs::read_dir(tap.path(paths).join("Aliases"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let target = std::fs::read_link(entry.path()).ok()?;
+            let formula = target.file_stem()?.to_string_lossy().into_owned();
+            Some((entry.file_name().to_string_lossy().into_owned(), formula))
+        })
+        .collect()
+}
+
+/// The tap's aliases of `name`, sorted.
+pub fn tap_aliases(paths: &Paths, tap: &TapName, name: &str) -> Vec<String> {
+    let mut aliases: Vec<String> = alias_table(paths, tap)
+        .into_iter()
+        .filter(|(_, formula)| formula == name)
+        .map(|(alias, _)| alias)
+        .collect();
+    aliases.sort();
+    aliases
+}
+
+/// `(old, new)` pairs from the tap's `formula_renames.json`.
+fn renames(paths: &Paths, tap: &TapName) -> Vec<(String, String)> {
+    std::fs::read(tap.path(paths).join("formula_renames.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|(old, new)| Some((old, new.as_str()?.to_owned())))
+        .collect()
+}
+
+/// Earlier names of `name` in the tap's `formula_renames.json`.
+pub fn tap_oldnames(paths: &Paths, tap: &TapName, name: &str) -> Vec<String> {
+    renames(paths, tap)
+        .into_iter()
+        .filter(|(_, new)| new == name)
+        .map(|(old, _)| old)
+        .collect()
+}
+
 /// `user/repo/name` of every tapped third-party formula called `name`, so
 /// a short name resolves to a tap formula when homebrew/core lacks it.
+/// Aliases (`Aliases/`) and old names (`formula_renames.json`) resolve to
+/// the formula they stand for.
 pub fn find_in_taps(paths: &Paths, name: &str) -> Vec<String> {
     installed_taps(paths)
         .into_iter()
-        .filter(|tap| !tap.is_official() && find_formula_file(paths, tap, name).is_some())
-        .map(|tap| format!("{}/{name}", tap.full()))
+        .filter(|tap| !tap.is_official())
+        .filter_map(|tap| {
+            let found = if find_formula_file(paths, &tap, name).is_some() {
+                Some(name.to_owned())
+            } else {
+                alias_table(paths, &tap)
+                    .into_iter()
+                    .chain(renames(paths, &tap))
+                    .find(|(from, _)| from == name)
+                    .map(|(_, to)| to)
+            };
+            found.map(|formula| format!("{}/{formula}", tap.full()))
+        })
         .collect()
 }
 
@@ -371,7 +429,17 @@ pub fn load_formula(config: &Config, full_name: &str, quiet: bool) -> Result<Tap
             anyhow!("{} ({}): {error}", full_name, file.display())
         }
     })?;
-    let record = def.to_api_record();
+    let mut record = def.to_api_record();
+    if let Some(object) = record.as_object_mut() {
+        let aliases = tap_aliases(&config.paths, &tap_name, &name);
+        if !aliases.is_empty() {
+            object.insert("aliases".into(), aliases.into());
+        }
+        let oldnames = tap_oldnames(&config.paths, &tap_name, &name);
+        if !oldnames.is_empty() {
+            object.insert("oldnames".into(), oldnames.into());
+        }
+    }
     Ok(TapFormula {
         tap: tap_name,
         name,
@@ -528,56 +596,6 @@ fn only_directory(dir: &Path) -> PathBuf {
     }
 }
 
-/// The bottle URL for a tap formula, by brew's rules: GitHub Packages root
-/// URLs (`https://ghcr.io/v2/<org>/<repo>`) serve `<image>/blobs/sha256:<sha>`,
-/// any other root URL serves `<name>-<version>.<tag>.bottle[.<rebuild>].tar.gz`.
-fn tap_bottle_url(
-    root: &str,
-    name: &str,
-    pkg_version: &str,
-    tag: &str,
-    rebuild: u64,
-    sha256: &str,
-) -> String {
-    let rest = root
-        .strip_prefix("https://ghcr.io/v2/")
-        .or_else(|| root.strip_prefix("docker://ghcr.io/"));
-    if let Some(rest) = rest {
-        let mut parts = rest.split('/');
-        let valid = |part: &&str| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        };
-        if let (Some(org), Some(repo)) = (parts.next().filter(valid), parts.next().filter(valid)) {
-            return format!(
-                "https://ghcr.io/v2/{}/{}/{}/blobs/sha256:{sha256}",
-                org.to_ascii_lowercase(),
-                repo.trim_start_matches("homebrew-"),
-                crate::download::image_name(name)
-            );
-        }
-    }
-    let rebuild = if rebuild > 0 {
-        format!(".{rebuild}")
-    } else {
-        String::new()
-    };
-    let file = format!("{name}-{pkg_version}.{tag}.bottle{rebuild}.tar.gz");
-    let encoded: String = file
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect();
-    format!("{}/{encoded}", root.trim_end_matches('/'))
-}
-
 /// Download, unpack and relocate the tap formula's bottle into a staging
 /// directory, then move it to `keg`. Returns the files relocation changed.
 fn pour_bottle(
@@ -614,7 +632,7 @@ fn pour_bottle(
         name: formula.name.clone(),
         pkg_version: pkg_version.to_owned(),
         sha256: sha256.to_owned(),
-        urls: vec![tap_bottle_url(
+        urls: vec![ferment_rb::bottle_url(
             &root,
             &formula.name,
             pkg_version,

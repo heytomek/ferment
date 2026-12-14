@@ -30,10 +30,10 @@ pub(crate) struct FormulaState<'a> {
     revision: i64,
     version_scheme: i64,
     compatibility_version: Option<i64>,
-    deps_plain: Vec<Json>,
-    deps_tagged: Vec<Json>,
-    requirements: Vec<Json>,
-    uses_from_macos: Vec<Json>,
+    /// Dependencies and requirements (`":macos"`, `{":xcode": [...]}`) in
+    /// declaration order, with the spec they belong to.
+    deps: Vec<(Spec, Json)>,
+    uses_from_macos: Vec<(Spec, Json)>,
     conflicts: Vec<Json>,
     keg_only: Option<Json>,
     deprecate: Option<Json>,
@@ -44,14 +44,49 @@ pub(crate) struct FormulaState<'a> {
     service: Option<Rc<Closure<'a>>>,
     incompatible: Vec<String>,
     patches: usize,
+    /// `stable_patches` entries in the internal API shape.
+    patch_list: Vec<Json>,
     resources: Vec<String>,
     post_install_steps: Vec<Json>,
+    /// `{"option", "description"}` in declaration order, including the ones
+    /// `:optional` and `:recommended` dependencies add.
+    options: Vec<Json>,
+    /// The spec of the block being evaluated (`stable do`, `head do`).
+    spec: Spec,
+    skip_livecheck: bool,
+    no_autobump: Option<Json>,
     in_head: bool,
+}
+
+impl FormulaState<'_> {
+    /// The `--with-x`/`--without-x` flags declared so far.
+    pub(crate) fn option_flags(&self) -> Vec<String> {
+        self.options
+            .iter()
+            .filter_map(|option| {
+                option
+                    .get("option")
+                    .and_then(Json::as_str)
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+}
+
+/// Which spec a dependency belongs to: both (top level), or only the one
+/// whose block declared it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Spec {
+    #[default]
+    Both,
+    Stable,
+    Head,
 }
 
 #[derive(Default)]
 pub(crate) struct BottleState {
     root_url: Option<String>,
+    manifest_sha256: Option<String>,
     rebuild: i64,
     cellar: Option<Json>,
     /// `(tag, sha256, cellar)` per `sha256` line.
@@ -165,7 +200,7 @@ pub fn load_formula(source: &str, name: &str, host: &Host) -> Result<FormulaDef,
     let Dsl::Formula(st) = &mut it.dsl else {
         unreachable!("formula DSL")
     };
-    let mut record = build_record(st, host, &version, caveats, service_json);
+    let mut record = build_record(st, host, name, &version, caveats, service_json);
     if has_post_install && let Json::Object(m) = &mut record {
         m.insert("post_install_defined".into(), json!(true));
     }
@@ -187,18 +222,27 @@ pub fn load_formula(source: &str, name: &str, host: &Host) -> Result<FormulaDef,
 fn build_record(
     st: &FormulaState<'_>,
     host: &Host,
+    name: &str,
     version: &str,
     caveats: Option<String>,
     service: Option<ServiceState>,
 ) -> Json {
     let mut rec = Map::new();
+    // An explicit empty `desc ""` stays "" like brew's.
+    for (key, value) in [("desc", &st.desc), ("homepage", &st.homepage)] {
+        if let Some(value) = value {
+            rec.insert(key.into(), json!(value));
+        }
+    }
+    // Options keep an empty description, as brew's `info` does.
+    if !st.options.is_empty() {
+        rec.insert("options".into(), Json::Array(st.options.clone()));
+    }
     let mut put = |k: &str, v: Json| {
         if let Some(v) = compact_blank(v, false) {
             rec.insert(k.to_string(), v);
         }
     };
-    put("desc", json!(st.desc));
-    put("homepage", json!(st.homepage));
     put("license", st.license.clone().unwrap_or(Json::Null));
     put("stable_version", json!(version));
     put("revision", json!(st.revision));
@@ -213,17 +257,32 @@ fn build_record(
     }
     put("stable_checksum", json!(st.sha256));
     put("head_url_args", st.head.clone().unwrap_or(Json::Null));
-    let deps: Vec<Json> = st
-        .deps_plain
-        .iter()
-        .chain(&st.deps_tagged)
-        .chain(&st.requirements)
-        .cloned()
-        .collect();
-    put("stable_dependencies", Json::Array(deps));
+    let for_spec = |list: &[(Spec, Json)], spec: Spec| -> Json {
+        Json::Array(
+            list.iter()
+                .filter(|(of, _)| *of == Spec::Both || *of == spec)
+                .map(|(_, entry)| entry.clone())
+                .collect(),
+        )
+    };
+    put("stable_dependencies", for_spec(&st.deps, Spec::Stable));
     put(
         "stable_uses_from_macos",
-        Json::Array(st.uses_from_macos.clone()),
+        for_spec(&st.uses_from_macos, Spec::Stable),
+    );
+    if st.head.is_some() {
+        put("head_dependencies", for_spec(&st.deps, Spec::Head));
+        put(
+            "head_uses_from_macos",
+            for_spec(&st.uses_from_macos, Spec::Head),
+        );
+    }
+    put("stable_patches", Json::Array(st.patch_list.clone()));
+
+    put("skip_livecheck", json!(st.skip_livecheck));
+    put(
+        "no_autobump_args",
+        st.no_autobump.clone().unwrap_or(Json::Null),
     );
     put("conflicts", Json::Array(st.conflicts.clone()));
     put("keg_only_args", st.keg_only.clone().unwrap_or(Json::Null));
@@ -258,6 +317,12 @@ fn build_record(
     }
     if let Some(b) = &st.bottle {
         bottle_fields(b, host, &mut rec);
+        let pkg_version = if st.revision > 0 {
+            format!("{version}_{}", st.revision)
+        } else {
+            version.to_owned()
+        };
+        rec.insert("bottle_spec".into(), bottle_spec(b, name, &pkg_version));
     }
     if !st.post_install_steps.is_empty() {
         rec.insert(
@@ -297,6 +362,139 @@ fn host_bottle_tag(host: &Host) -> Option<String> {
                 name.to_string()
             })
         }
+    }
+}
+
+/// The cellar brew assumes for a bottle tag without `cellar:`
+/// (`Utils::Bottles::Tag#default_cellar`).
+fn default_cellar(tag: &str) -> &'static str {
+    if tag.ends_with("_linux") {
+        "/home/linuxbrew/.linuxbrew/Cellar"
+    } else if tag.starts_with("arm64_") {
+        "/opt/homebrew/Cellar"
+    } else {
+        "/usr/local/Cellar"
+    }
+}
+
+/// The download URL of a bottle by brew's rules (`Utils::Bottles.path_resolved_basename`):
+/// a GitHub Packages root URL (`https://ghcr.io/v2/<org>/<repo>`) serves
+/// `<image>/blobs/sha256:<sha>` (`@` becomes `/`, `+` becomes `x`); any other
+/// root serves the URL-encoded `<name>-<version>.<tag>.bottle[.<rebuild>].tar.gz`.
+pub fn bottle_url(
+    root: &str,
+    name: &str,
+    pkg_version: &str,
+    tag: &str,
+    rebuild: u64,
+    sha256: &str,
+) -> String {
+    let rest = root
+        .strip_prefix("https://ghcr.io/v2/")
+        .or_else(|| root.strip_prefix("docker://ghcr.io/"));
+    if let Some(rest) = rest {
+        let mut parts = rest.split('/');
+        let valid = |part: &&str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        };
+        if let (Some(org), Some(repo)) = (parts.next().filter(valid), parts.next().filter(valid)) {
+            return format!(
+                "https://ghcr.io/v2/{}/{}/{}/blobs/sha256:{sha256}",
+                org.to_ascii_lowercase(),
+                repo.trim_start_matches("homebrew-"),
+                name.replace('@', "/").replace('+', "x")
+            );
+        }
+    }
+    let rebuild = if rebuild > 0 {
+        format!(".{rebuild}")
+    } else {
+        String::new()
+    };
+    let file = format!("{name}-{pkg_version}.{tag}.bottle{rebuild}.tar.gz");
+    let encoded: String = file
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("{root}/{encoded}")
+}
+
+/// brew's `Formula#bottle_hash` for every tag of the `bottle do` block.
+fn bottle_spec(b: &BottleState, name: &str, pkg_version: &str) -> Json {
+    let root = b
+        .root_url
+        .clone()
+        .unwrap_or_else(|| "https://ghcr.io/v2/homebrew/core".to_owned());
+    let rebuild = u64::try_from(b.rebuild).unwrap_or(0);
+    let mut files = Map::new();
+    for (tag, sha, cellar) in &b.specs {
+        let tag = &canonical_tag(tag);
+        let cellar = cellar
+            .clone()
+            .or_else(|| b.cellar.clone())
+            .unwrap_or_else(|| json!(default_cellar(tag)));
+        files.insert(
+            tag.clone(),
+            json!({
+                "cellar": cellar,
+                "url": bottle_url(&root, name, pkg_version, tag, rebuild, sha),
+                "sha256": sha,
+            }),
+        );
+    }
+    let mut spec = Map::new();
+    spec.insert("rebuild".into(), json!(rebuild));
+    spec.insert("root_url".into(), json!(root));
+    if let Some(manifest) = &b.manifest_sha256 {
+        spec.insert("manifest_sha256".into(), json!(manifest));
+    }
+    spec.insert("files".into(), Json::Object(files));
+    Json::Object(spec)
+}
+
+/// brew's `Utils::Bottles::Tag#to_sym`: an Intel macOS tag is the bare
+/// release name only while brew still supports that release (`MacOSVersion::SYMBOLS`);
+/// older ones (`sierra`) print as `x86_64_sierra`.
+fn canonical_tag(tag: &str) -> String {
+    const SUPPORTED: &[&str] = &[
+        "golden_gate",
+        "tahoe",
+        "sequoia",
+        "sonoma",
+        "ventura",
+        "monterey",
+        "big_sur",
+    ];
+    if tag == "all" {
+        return tag.to_owned();
+    }
+    let (arch, system) = if let Some(rest) = ["x86_64_", "intel_"]
+        .iter()
+        .find_map(|prefix| tag.strip_prefix(prefix))
+    {
+        ("x86_64", rest)
+    } else if let Some(rest) = ["arm64_", "arm_", "aarch64_"]
+        .iter()
+        .find_map(|prefix| tag.strip_prefix(prefix))
+    {
+        ("arm64", rest)
+    } else {
+        ("x86_64", tag)
+    };
+    let macos = SUPPORTED.contains(&system);
+    if macos && arch == "x86_64" {
+        system.to_owned()
+    } else {
+        format!("{arch}_{system}")
     }
 }
 
@@ -510,7 +708,13 @@ impl<'a> Interp<'a> {
         };
         st.version
             .clone()
-            .or_else(|| st.url.as_ref().and_then(|(u, _)| version_from_url(u)))
+            // brew's `Version.detect(url, tag:)` parses a git `tag:` instead.
+            .or_else(|| {
+                st.url.as_ref().and_then(|(u, specs)| {
+                    let tag = specs.get(":tag").and_then(Json::as_str);
+                    version_from_url(tag.unwrap_or(u))
+                })
+            })
             .unwrap_or_default()
     }
 
@@ -587,6 +791,28 @@ impl<'a> Interp<'a> {
         if matches!(self.collector, Collector::Bottle(_)) {
             return Some(self.bottle_fn(name, args, line));
         }
+        if let Collector::Patch(fields) = &mut self.collector {
+            let value = match name {
+                "url" | "sha256" | "directory" => args.pos.first().map(|v| json!(v.to_s())),
+                // `type :libtool`: brew shows it with dashes.
+                "type" => args.pos.first().map(|v| json!(v.to_s().replace('_', "-"))),
+                "apply" => Some(Json::Array(
+                    args.pos.iter().map(|v| json!(v.to_s())).collect(),
+                )),
+                _ => None,
+            };
+            return Some(match value {
+                Some(value) => {
+                    fields.insert(name.to_owned(), value);
+                    Ok(Value::Nil)
+                }
+                None => Err(unsupported(
+                    line,
+                    &format!("`{name}` inside `patch do`"),
+                    "url, sha256, directory, apply, type",
+                )),
+            });
+        }
         if let Some(p) = self.formula_path(name) {
             return Some(Ok(Value::path(p)));
         }
@@ -662,9 +888,16 @@ impl<'a> Interp<'a> {
                 "mirror" => {}
                 "head" => {
                     if let Some(blk) = args.block.take() {
-                        self.fstate().in_head = true;
+                        let st = self.fstate();
+                        let patches = st.patch_list.len();
+                        st.in_head = true;
+                        st.spec = Spec::Head;
                         let r = self.yield_block(&blk, Vec::new(), line);
-                        self.fstate().in_head = false;
+                        let st = self.fstate();
+                        st.in_head = false;
+                        st.spec = Spec::Both;
+                        // Head patches are not the stable spec's.
+                        st.patch_list.truncate(patches);
                         r?;
                     } else {
                         let u = text0(self)?;
@@ -681,7 +914,10 @@ impl<'a> Interp<'a> {
                 }
                 "stable" => {
                     if let Some(blk) = args.block.take() {
-                        self.yield_block(&blk, Vec::new(), line)?;
+                        self.fstate().spec = Spec::Stable;
+                        let r = self.yield_block(&blk, Vec::new(), line);
+                        self.fstate().spec = Spec::Both;
+                        r?;
                     }
                 }
                 "license" => {
@@ -734,7 +970,8 @@ impl<'a> Interp<'a> {
                             entry.push(Json::Object(obj));
                         }
                     }
-                    self.fstate().uses_from_macos.push(Json::Array(entry));
+                    let st = self.fstate();
+                    st.uses_from_macos.push((st.spec, Json::Array(entry)));
                 }
                 "conflicts_with" => {
                     let because = args.kw("because").map(|v| v.to_json());
@@ -799,7 +1036,59 @@ impl<'a> Interp<'a> {
                     let n = text0(self)?;
                     self.fstate().resources.push(n);
                 }
-                "patch" => self.fstate().patches += 1,
+                "patch" => {
+                    // `patch :p0, :DATA`, `patch "inline"`, `patch :p0 do url ...; sha256 ... end`.
+                    let strip = match args.pos.first() {
+                        Some(Value::Sym(s)) if s.starts_with('p') => s.to_string(),
+                        _ => "p1".to_string(),
+                    };
+                    let mut entry = Map::new();
+                    entry.insert("strip".into(), json!(strip));
+                    if let Some(blk) = args.block.take() {
+                        let saved =
+                            std::mem::replace(&mut self.collector, Collector::Patch(Map::new()));
+                        let r = self.yield_block(&blk, Vec::new(), line);
+                        let Collector::Patch(fields) =
+                            std::mem::replace(&mut self.collector, saved)
+                        else {
+                            unreachable!("patch collector")
+                        };
+                        r?;
+                        entry.extend(fields);
+                    } else {
+                        entry.insert("data".into(), json!(true));
+                    }
+                    let st = self.fstate();
+                    st.patches += 1;
+                    st.patch_list.push(Json::Object(entry));
+                }
+                "no_autobump!" => {
+                    let because = args
+                        .kw("because")
+                        .map(|v| v.to_json())
+                        .unwrap_or(Json::Null);
+                    self.fstate().no_autobump = Some(json!({":because": because}));
+                }
+                "option" => {
+                    let flag = text0(self)?;
+                    let description = args.pos.get(1).map(Value::to_s).unwrap_or_default();
+                    let st = self.fstate();
+                    let flag = format!("--{flag}");
+                    if !st.option_flags().contains(&flag) {
+                        st.options
+                            .push(json!({"option": flag, "description": description}));
+                    }
+                }
+                "livecheck" => {
+                    // Only `skip` matters (`skip_livecheck` in `info --json=v2`).
+                    if let Some(BlockArg::Closure(c)) = &args.block
+                        && c.body.iter().any(|node| {
+                            matches!(&node.kind, crate::ast::Kind::Call { recv: None, name, .. } if name == "skip")
+                        })
+                    {
+                        self.fstate().skip_livecheck = true;
+                    }
+                }
                 "post_install_steps" => {
                     let Some(blk) = args.block.take() else {
                         return Err(unsupported(
@@ -825,16 +1114,13 @@ impl<'a> Interp<'a> {
                         }
                     }
                 }
-                "livecheck"
-                | "test"
+                "test"
                 | "plist_options"
-                | "option"
                 | "deprecated_option"
                 | "fails_with"
                 | "cxxstdlib_check"
                 | "env"
                 | "skip_clean"
-                | "no_autobump!"
                 | "allow_network_access!"
                 | "deny_network_access!"
                 | "needs"
@@ -872,8 +1158,9 @@ impl<'a> Interp<'a> {
             match v {
                 Value::Str(n) => {
                     let n = json!(n.to_string());
-                    if !self.fstate().deps_plain.contains(&n) {
-                        self.fstate().deps_plain.push(n);
+                    let st = self.fstate();
+                    if !st.deps.iter().any(|(_, known)| *known == n) {
+                        st.deps.push((st.spec, n));
                     }
                 }
                 Value::Sym(s) => {
@@ -886,7 +1173,8 @@ impl<'a> Interp<'a> {
                         }
                         _ => {}
                     }
-                    self.fstate().requirements.push(json!(format!(":{s}")));
+                    let st = self.fstate();
+                    st.deps.push((st.spec, json!(format!(":{s}"))));
                 }
                 other => {
                     return Err(invalid(
@@ -902,8 +1190,30 @@ impl<'a> Interp<'a> {
         for (k, v) in args.kw_pairs() {
             match &k {
                 Value::Str(n) => {
-                    let entry = json!({ n.to_string(): sorted_tags(tags_json(&v)) });
-                    self.fstate().deps_tagged.push(entry);
+                    let tags = sorted_tags(tags_json(&v));
+                    let has = |tag: &str| tags.to_string().contains(&format!("\":{tag}\""));
+                    let short = n.rsplit('/').next().unwrap_or(n).to_string();
+                    let option = if has("optional") {
+                        Some((
+                            format!("--with-{short}"),
+                            format!("Build with {short} support"),
+                        ))
+                    } else if has("recommended") {
+                        Some((
+                            format!("--without-{short}"),
+                            format!("Build without {short} support"),
+                        ))
+                    } else {
+                        None
+                    };
+                    let st = self.fstate();
+                    if let Some((option, description)) = option
+                        && !st.option_flags().contains(&option)
+                    {
+                        st.options
+                            .push(json!({"option": option, "description": description}));
+                    }
+                    st.deps.push((st.spec, json!({ n.to_string(): tags })));
                 }
                 Value::Sym(req) => {
                     let mut values: Vec<Value<'a>> = match &v {
@@ -944,9 +1254,8 @@ impl<'a> Interp<'a> {
                         _ => {}
                     }
                     let list: Vec<Json> = values.drain(..).map(|x| x.to_json()).collect();
-                    self.fstate()
-                        .requirements
-                        .push(json!({ format!(":{req}"): list }));
+                    let st = self.fstate();
+                    st.deps.push((st.spec, json!({ format!(":{req}"): list })));
                 }
                 other => {
                     return Err(invalid(
@@ -1202,7 +1511,8 @@ impl<'a> Interp<'a> {
                 }
             }
             "cellar" => b.cellar = args.pos.first().map(Value::to_json),
-            "prefix" | "manifest_sha256" => {}
+            "prefix" => {}
+            "manifest_sha256" => b.manifest_sha256 = args.pos.first().map(Value::to_s),
             "sha256" => {
                 let mut cellar = None;
                 let mut specs = Vec::new();

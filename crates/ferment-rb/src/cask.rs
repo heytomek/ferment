@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use serde_json::{Map, Value as Json, json};
 
-use crate::interp::{Args, Dsl, Flow, Interp, R, invalid, unsupported};
+use crate::interp::{Args, BlockArg, Dsl, Flow, Interp, R, invalid, unsupported};
 use crate::parser::parse;
 use crate::value::{Scope, Value, compact_blank, compare_macos, macos_release};
 use crate::{Arch, Error, ErrorKind, Host};
@@ -33,6 +33,10 @@ pub(crate) struct CaskState {
     disable: Option<Json>,
     flight_blocks: Vec<String>,
     incompatible: bool,
+    skip_livecheck: bool,
+    /// `livecheck do strategy :extract_plist end`.
+    extract_plist: bool,
+    no_autobump: Option<Json>,
 }
 
 /// Artifact stanzas in Homebrew's install order (`AbstractArtifact#sort_order`).
@@ -133,6 +137,12 @@ pub fn load_cask(source: &str, token: &str, host: &Host) -> Result<CaskDef, Erro
 
 fn build_record(st: &mut CaskState) -> Json {
     let mut rec = Map::new();
+    // An explicit empty `desc ""` stays "" like brew's.
+    for (key, value) in [("desc", &st.desc), ("homepage", &st.homepage)] {
+        if let Some(value) = value {
+            rec.insert(key.into(), json!(value));
+        }
+    }
     let mut put = |k: &str, v: Json| {
         if let Some(v) = compact_blank(v, false) {
             rec.insert(k.to_string(), v);
@@ -145,8 +155,6 @@ fn build_record(st: &mut CaskState) -> Json {
         put("url_kwargs", kwargs.clone());
     }
     put("names", json!(st.names));
-    put("desc", json!(st.desc));
-    put("homepage", json!(st.homepage));
     put("auto_updates", json!(st.auto_updates));
     put("depends_on_args", Json::Object(st.depends_on.clone()));
     put(
@@ -165,6 +173,20 @@ fn build_record(st: &mut CaskState) -> Json {
         }),
     );
     put("caveats_rosetta", json!(st.caveats_rosetta));
+    if st.skip_livecheck {
+        rec.insert("skip_livecheck".into(), json!(true));
+    }
+    // brew sets these reasons itself (`Cask::DSL#version`, `#livecheck`).
+    let implicit = if st.version.as_deref() == Some("latest") {
+        Some(json!(":latest_version"))
+    } else if st.extract_plist {
+        Some(json!(":extract_plist"))
+    } else {
+        None
+    };
+    if let Some(because) = st.no_autobump.clone().or(implicit) {
+        rec.insert("no_autobump_message".into(), because);
+    }
     st.artifacts.sort_by_key(|(rank, _)| *rank);
     rec.insert(
         "raw_artifacts".into(),
@@ -409,7 +431,27 @@ impl<'a> Interp<'a> {
                     self.cstate().caveats_rosetta = true;
                     return Ok(Some(Value::sym("built_in_caveat")));
                 }
-                "livecheck" | "no_autobump!" | "appcast" | "auto_updates?" => {}
+                "livecheck" => {
+                    // Only `skip` matters (`skip_livecheck` in `info --json=v2`).
+                    if let Some(BlockArg::Closure(c)) = &args.block {
+                        let calls = |wanted: &str| {
+                            c.body.iter().any(|node| {
+                                matches!(&node.kind, crate::ast::Kind::Call { recv: None, name, args, .. }
+                                    if name == wanted
+                                        && (wanted != "strategy"
+                                            || matches!(args.first().map(|a| &a.kind), Some(crate::ast::Kind::Sym(s)) if s == "extract_plist")))
+                            })
+                        };
+                        let st = self.cstate();
+                        st.skip_livecheck |= calls("skip");
+                        st.extract_plist |= calls("strategy");
+                    }
+                }
+                "no_autobump!" => {
+                    let because = args.kw("because").map(|v| v.to_json());
+                    self.cstate().no_autobump = Some(because.unwrap_or(Json::Null));
+                }
+                "appcast" | "auto_updates?" => {}
                 "language" => {
                     return Err(unsupported(
                         line,
@@ -460,10 +502,15 @@ impl<'a> Interp<'a> {
                         return Ok(None);
                     };
                     let mut entry = vec![json!(format!(":{name}"))];
+                    // `zap :not_required` is an empty stanza in brew's API.
+                    let not_required = name == "zap"
+                        && matches!(args.pos.as_slice(), [Value::Sym(s)] if &**s == "not_required");
                     if let Some(a) = compact_blank(
                         Json::Array(args.pos.iter().map(Value::to_json).collect()),
                         true,
-                    ) {
+                    )
+                    .filter(|_| !not_required)
+                    {
                         entry.push(a);
                     }
                     let mut kw = args.kw.as_ref().map_or_else(|| json!({}), Value::to_json);

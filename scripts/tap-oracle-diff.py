@@ -48,6 +48,18 @@ IGNORED: set[str] = {
 }
 
 
+def normalise_cellars(value: Any) -> None:
+    """`brew ruby` lacks the default prefixes `brew info` has, so it prints
+    `/Cellar` where `brew info --json=v2` prints `/opt/homebrew/Cellar` or
+    `/home/linuxbrew/.linuxbrew/Cellar` (checked by hand); map it back."""
+    files = (((value or {}).get("bottle") or {}).get("stable") or {}).get("files") or {}
+    for tag, spec in files.items():
+        if spec.get("cellar") == "/Cellar":
+            spec["cellar"] = (
+                "/home/linuxbrew/.linuxbrew/Cellar" if tag.endswith("_linux") else "/opt/homebrew/Cellar"
+            )
+
+
 def load(path: Path) -> dict[tuple[str, str], Line]:
     lines: dict[tuple[str, str], Line] = {}
     for raw in path.read_text().splitlines():
@@ -55,6 +67,8 @@ def load(path: Path) -> dict[tuple[str, str], Line]:
             line: Line = json.loads(raw)
         except json.JSONDecodeError:
             continue
+        if "hash" in line:
+            normalise_cellars(line["hash"])
         lines[(line["kind"], line["name"])] = line
     return lines
 

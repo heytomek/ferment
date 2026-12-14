@@ -165,8 +165,12 @@ impl Paths {
     /// from `HOMEBREW_*` variables.
     pub fn resolve(platform: &Platform, env: impl Fn(&str) -> Option<PathBuf>) -> Paths {
         let prefix = env("FERMENT_PREFIX").unwrap_or_else(|| Paths::default_prefix(platform));
-        // Intel macOS keeps the repository in /usr/local/Homebrew.
-        let repository = if prefix == Path::new("/usr/local") {
+        // brew's repository is `<prefix>/Homebrew` on Intel macOS
+        // (/usr/local/Homebrew) and on Linux (/home/linuxbrew/.linuxbrew/Homebrew),
+        // and the prefix itself on Apple Silicon (/opt/homebrew).
+        let repository = if prefix == Path::new("/usr/local")
+            || prefix.join("Homebrew/Library/Homebrew").is_dir()
+        {
             prefix.join("Homebrew")
         } else {
             prefix.clone()
