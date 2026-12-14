@@ -20,6 +20,7 @@ mod fsops;
 mod interp;
 mod lexer;
 mod parser;
+mod steps;
 mod value;
 
 use std::fmt;

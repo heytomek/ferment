@@ -71,6 +71,12 @@ pub(crate) enum Kind {
         name: String,
         value: Box<Node>,
     },
+    /// `a, *b, c = value`: `splat` is the index of the `*` target.
+    MultiAssign {
+        targets: Vec<String>,
+        splat: Option<usize>,
+        value: Box<Node>,
+    },
     /// `target op= value`, including `||=` and `&&=`.
     OpAssign {
         target: Box<Node>,

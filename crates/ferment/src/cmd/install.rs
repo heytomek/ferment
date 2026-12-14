@@ -116,12 +116,12 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
             Ok(formula) => formula,
             Err(error) => {
                 let needs = error.downcast::<ferment_core::tap::NeedsBrew>()?;
-                code |= install_with_brew(&config, &needs, options)?;
+                code |= install_with_brew(&config, &needs, false, options)?;
                 continue;
             }
         };
         if let Some(needs) = ferment_core::tap::needs_brew(&formula) {
-            code |= install_with_brew(&config, &needs, options)?;
+            code |= install_with_brew(&config, &needs, false, options)?;
             continue;
         }
         // A bare name that homebrew/core lacks is a formula of the same tap.
@@ -175,7 +175,7 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
             Ok(keg) => keg,
             Err(error) => {
                 let needs = error.downcast::<ferment_core::tap::NeedsBrew>()?;
-                code |= install_with_brew(&config, &needs, options)?;
+                code |= install_with_brew(&config, &needs, false, options)?;
                 continue;
             }
         };
@@ -192,32 +192,39 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
     Ok(code)
 }
 
-/// Hand a tap formula that builds from source (or uses Ruby outside
-/// ferment's subset) to the real brew of the same prefix.
-fn install_with_brew(
+/// Hand a tap formula that builds from source (or a tap formula or cask
+/// whose Ruby is outside ferment's subset) to the real brew of the same prefix.
+pub(super) fn install_with_brew(
     config: &ferment_core::config::Config,
     needs: &ferment_core::tap::NeedsBrew,
+    cask: bool,
     options: &InstallOptions,
 ) -> Result<u8> {
+    let what = if cask { "cask" } else { "formula" };
+    let flag = if cask { " --cask" } else { "" };
     let Some(brew) = super::real_brew(config) else {
         bail!(
-            "{needs}\nferment installs bottles and prebuilt downloads itself, but this formula needs Homebrew's build environment.\nInstall Homebrew into {} (see https://brew.sh), then run `fm install {}` again: ferment hands such formulae to brew",
+            "{needs}\nferment installs bottles, prebuilt downloads and casks without Ruby blocks itself, but this {what} needs Homebrew.\nInstall Homebrew into {} (see https://brew.sh), then run `fm install{flag} {}` again: ferment hands such packages to brew",
             config.paths.prefix.display(),
             needs.full_name
         );
     };
+    let verb = if options.force {
+        "reinstall"
+    } else {
+        "install"
+    };
     if !options.quiet {
         ui::ohai(&format!(
-            "{} needs Homebrew's build environment; running `brew install {}`",
+            "{} needs Homebrew; running `brew {verb}{flag} {}`",
             needs.full_name, needs.full_name
         ));
     }
     let mut command = std::process::Command::new(&brew);
-    command.arg(if options.force {
-        "reinstall"
-    } else {
-        "install"
-    });
+    command.arg(verb);
+    if cask {
+        command.arg("--cask");
+    }
     if options.quiet {
         command.arg("--quiet");
     }
@@ -226,7 +233,7 @@ fn install_with_brew(
     }
     let status = command.arg(&needs.full_name).status().map_err(|error| {
         anyhow::anyhow!(
-            "run {} install {}: {error}",
+            "run {} {verb}{flag} {}: {error}",
             brew.display(),
             needs.full_name
         )

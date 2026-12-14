@@ -145,11 +145,17 @@ pub fn install(
             };
             let (canonical, json) = match source {
                 Ok(found) => found,
-                Err(error) => {
-                    ui::error(&format!("{token}: {error:#}"));
-                    code = 1;
-                    continue;
-                }
+                Err(error) => match error.downcast::<ferment_core::tap::NeedsBrew>() {
+                    Ok(needs) => {
+                        code |= super::install::install_with_brew(&config, &needs, true, options)?;
+                        continue;
+                    }
+                    Err(error) => {
+                        ui::error(&format!("{token}: {error:#}"));
+                        code = 1;
+                        continue;
+                    }
+                },
             };
             if seen.contains(&canonical) {
                 continue;

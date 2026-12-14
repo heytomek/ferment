@@ -212,7 +212,63 @@ impl Parser {
     }
 
     fn stmt(&mut self) -> R<Node> {
-        let mut node = self.expr_stmt()?;
+        let mut node = if self.at_op("*") && matches!(self.peek_at(1), Tok::Ident(_)) {
+            // `*a, b = value`
+            let line = self.line();
+            self.advance();
+            let first = self.expr_stmt()?;
+            self.multi_assign(Some(first), line)?
+        } else {
+            self.expr_stmt()?
+        };
+        if self.at_op(",") {
+            let line = node.line;
+            node = match node.kind {
+                // `x = a, b` assigns an array.
+                Kind::Assign { name, value } => {
+                    let mut items = vec![*value];
+                    while self.eat_op(",") {
+                        self.skip_nl();
+                        items.push(self.expr()?);
+                    }
+                    let value = Box::new(Node::new(Kind::Array(items), line));
+                    Node::new(Kind::Assign { name, value }, line)
+                }
+                Kind::Var(_) | Kind::Call { recv: None, .. } => {
+                    let mut targets = vec![node];
+                    let mut splat = None;
+                    while self.eat_op(",") {
+                        if self.at_op("=") {
+                            break;
+                        }
+                        if self.eat_op("*") {
+                            splat = Some(targets.len());
+                        }
+                        targets.push(self.ternary()?);
+                    }
+                    let names = targets
+                        .into_iter()
+                        .map(|t| match t.kind {
+                            Kind::Var(name) => Ok(name),
+                            Kind::Call {
+                                recv: None,
+                                name,
+                                args,
+                                block: None,
+                                ..
+                            } if args.is_empty() => Ok(name),
+                            _ => Err(Error::new(
+                                ErrorKind::Unsupported,
+                                line,
+                                "multiple assignment to something other than local variables is not supported by ferment's Ruby subset. Install this package with brew, or report the construct".to_string(),
+                            )),
+                        })
+                        .collect::<R<Vec<String>>>()?;
+                    self.finish_multi_assign(names, splat, line)?
+                }
+                _ => node,
+            };
+        }
         loop {
             let line = self.line();
             let Tok::Kw(kw) = self.peek() else { break };
@@ -262,6 +318,57 @@ impl Parser {
             }
         }
         Ok(node)
+    }
+
+    /// After `*first`: the rest of `*a, b = value`.
+    fn multi_assign(&mut self, first: Option<Node>, line: usize) -> R<Node> {
+        let mut names = Vec::new();
+        if let Some(Node {
+            kind: Kind::Var(name) | Kind::Call { name, .. },
+            ..
+        }) = first
+        {
+            names.push(name);
+        }
+        while self.eat_op(",") {
+            match self.advance() {
+                Tok::Ident(name) => names.push(name),
+                _ => return Err(self.unexpected("a variable name")),
+            }
+        }
+        self.finish_multi_assign(names, Some(0), line)
+    }
+
+    /// `= value[, value...]` of a multiple assignment to `names`.
+    fn finish_multi_assign(
+        &mut self,
+        names: Vec<String>,
+        splat: Option<usize>,
+        line: usize,
+    ) -> R<Node> {
+        self.expect_op("=")?;
+        self.skip_nl();
+        let mut items = vec![self.expr()?];
+        while self.eat_op(",") {
+            self.skip_nl();
+            items.push(self.expr()?);
+        }
+        let value = if items.len() == 1 {
+            items.pop().expect("one value")
+        } else {
+            Node::new(Kind::Array(items), line)
+        };
+        for name in &names {
+            self.declare(name);
+        }
+        Ok(Node::new(
+            Kind::MultiAssign {
+                targets: names,
+                splat,
+                value: Box::new(value),
+            },
+            line,
+        ))
     }
 
     fn expr_stmt(&mut self) -> R<Node> {

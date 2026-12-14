@@ -431,7 +431,25 @@ impl<'a> Interp<'a> {
                 | "postflight_steps"
                 | "uninstall_preflight_steps"
                 | "uninstall_postflight_steps" => {
-                    return Err(unsupported(line, &format!("`{name}` in a tap cask"), ""));
+                    let Some(blk) = args.block.take() else {
+                        return Err(unsupported(
+                            line,
+                            &format!("`{name}` without a block"),
+                            &format!("`{name} do ... end`"),
+                        ));
+                    };
+                    let steps = self.collect_steps(&blk, crate::steps::CASK_DEFAULTS, line)?;
+                    // brew's `AbstractArtifact.sort_order`.
+                    let rank = match name {
+                        "preflight_steps" => 0,
+                        "uninstall_preflight_steps" => 1,
+                        "postflight_steps" => 12,
+                        _ => 13,
+                    };
+                    self.cstate().artifacts.push((
+                        rank,
+                        json!([format!(":{name}"), {":steps": crate::steps::cask_keys(Json::Array(steps))}]),
+                    ));
                 }
                 _ => {
                     let Some(rank) = ARTIFACT_RANKS

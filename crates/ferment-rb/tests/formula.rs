@@ -560,7 +560,7 @@ fn post_install_is_flagged_and_runs() {
 #[test]
 fn syntax_errors_suggest_brew() {
     let err = load_formula(
-        "class Demo < Formula\n  a, b = 1, 2\nend\n",
+        "class Demo < Formula\n  foo(1,, 2)\nend\n",
         "demo",
         &mac_arm(),
     )

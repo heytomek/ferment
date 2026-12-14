@@ -228,3 +228,83 @@ fn cask_errors_name_the_problem() {
         "{err}"
     );
 }
+
+/// Steps blocks give brew's step objects (checked against brew's own
+/// `with-install-steps` test cask), with the cask API's `:` key prefix.
+#[test]
+fn install_steps_match_brew() {
+    let src = r#"cask "with-install-steps" do
+  version "1.2.3"
+  sha256 "67cdb184572d137c3fbd7adc93b707117f0bfb0096684a43f82aa75f924d2c63"
+  url "https://example.com/container.zip"
+  name "With Install Steps"
+  homepage "https://brew.sh/with-install-steps"
+
+  app "container"
+
+  preflight_steps do
+    mkdir_p "Prepared"
+    set_permissions "Prepared", "0755"
+    touch "Prepared/touched"
+  end
+
+  postflight_steps do
+    move "move-source", "Prepared/moved"
+    symlink "Prepared/moved", "PreparedLink", source_base: :relative, remove_on_uninstall: true
+  end
+
+  uninstall_preflight_steps do
+    mkdir_p "UninstallPrepared"
+    set_ownership "UninstallPrepared", user: "root", group: "wheel"
+    touch "UninstallPrepared/touched"
+  end
+
+  uninstall_postflight_steps do
+    move_contents "UninstallPrepared", "UninstallMoved"
+    if_path_exists "{{temp}}/#{token}-envs" do
+      on_macos do
+        run "/usr/bin/true", args: ["-x", version.major], must_succeed: false
+      end
+    end
+  end
+end
+"#;
+    let cask = load_cask(src, "with-install-steps", &mac_arm()).unwrap();
+    let artifacts = cask.to_api_record()["raw_artifacts"].clone();
+    let steps: Vec<String> = artifacts
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a[0].as_str().is_some_and(|k| k.ends_with("_steps")))
+        .map(|a| a.to_string())
+        .collect();
+    let base = |p: &str| format!(r#"{{":base":"staged_path",":path":"{p}"}}"#);
+    assert_eq!(
+        steps,
+        [
+            format!(
+                r#"[":preflight_steps",{{":steps":[{{":path":{},":type":"mkdir_p"}},{{":paths":[{}],":permissions":"0755",":type":"set_permissions"}},{{":path":{},":type":"touch"}}]}}]"#,
+                base("Prepared"),
+                base("Prepared"),
+                base("Prepared/touched")
+            ),
+            format!(
+                r#"[":uninstall_preflight_steps",{{":steps":[{{":path":{},":type":"mkdir_p"}},{{":paths":[{}],":user":"root",":group":"wheel",":type":"set_ownership"}},{{":path":{},":type":"touch"}}]}}]"#,
+                base("UninstallPrepared"),
+                base("UninstallPrepared"),
+                base("UninstallPrepared/touched")
+            ),
+            format!(
+                r#"[":postflight_steps",{{":steps":[{{":source":{},":target":{},":type":"move",":overwrite":true}},{{":source":{{":base":"relative",":path":"Prepared/moved"}},":target":{},":uninstall":true,":type":"symlink"}}]}}]"#,
+                base("move-source"),
+                base("Prepared/moved"),
+                base("PreparedLink")
+            ),
+            format!(
+                r#"[":uninstall_postflight_steps",{{":steps":[{{":source":{},":target":{},":type":"move_contents"}},{{":command":{{":path":"/usr/bin/true"}},":allow_failure":true,":guards":[{{":path":"{{{{temp}}}}/{{{{token}}}}-envs",":condition":"if_exists",":id":"1"}},{{":condition":"on",":value":"macos",":id":"2"}}],":type":"run",":args":["-x","{{{{version.major}}}}"]}}]}}]"#,
+                base("UninstallPrepared"),
+                base("UninstallMoved")
+            ),
+        ]
+    );
+}

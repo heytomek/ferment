@@ -45,6 +45,7 @@ pub(crate) struct FormulaState<'a> {
     incompatible: Vec<String>,
     patches: usize,
     resources: Vec<String>,
+    post_install_steps: Vec<Json>,
     in_head: bool,
 }
 
@@ -257,6 +258,12 @@ fn build_record(
     }
     if let Some(b) = &st.bottle {
         bottle_fields(b, host, &mut rec);
+    }
+    if !st.post_install_steps.is_empty() {
+        rec.insert(
+            "post_install_steps".into(),
+            Json::Array(st.post_install_steps.clone()),
+        );
     }
     if let Some(d) = &st.disable {
         rec.insert("disable_args".into(), d.clone());
@@ -793,6 +800,17 @@ impl<'a> Interp<'a> {
                     self.fstate().resources.push(n);
                 }
                 "patch" => self.fstate().patches += 1,
+                "post_install_steps" => {
+                    let Some(blk) = args.block.take() else {
+                        return Err(unsupported(
+                            line,
+                            "`post_install_steps` without a block",
+                            "`post_install_steps do ... end`",
+                        ));
+                    };
+                    let steps = self.collect_steps(&blk, crate::steps::FORMULA_DEFAULTS, line)?;
+                    self.fstate().post_install_steps.extend(steps);
+                }
                 "define_method" => {
                     let n = text0(self)?;
                     match args.block.take() {
@@ -1184,7 +1202,7 @@ impl<'a> Interp<'a> {
                 }
             }
             "cellar" => b.cellar = args.pos.first().map(Value::to_json),
-            "prefix" => {}
+            "prefix" | "manifest_sha256" => {}
             "sha256" => {
                 let mut cellar = None;
                 let mut specs = Vec::new();

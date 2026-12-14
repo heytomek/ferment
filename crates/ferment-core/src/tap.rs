@@ -633,12 +633,25 @@ pub fn needs_brew(formula: &TapFormula) -> Option<NeedsBrew> {
         .filter(|dep| dep.tags.has(crate::api::DepTags::BUILD))
         .map(|dep| dep.name)
         .collect();
-    (!build_deps.is_empty()).then(|| NeedsBrew {
-        full_name: format!("{}/{}", formula.tap.full(), formula.name),
-        reason: format!(
-            "it builds from source (build dependencies: {})",
-            build_deps.join(", ")
-        ),
+    let full_name = format!("{}/{}", formula.tap.full(), formula.name);
+    if !build_deps.is_empty() {
+        return Some(NeedsBrew {
+            full_name,
+            reason: format!(
+                "it builds from source (build dependencies: {})",
+                build_deps.join(", ")
+            ),
+        });
+    }
+    // ferment downloads sources over HTTP only.
+    let using = formula
+        .record
+        .pointer("/stable_url_args/1/:using")
+        .and_then(Value::as_str)
+        .filter(|using| !matches!(*using, ":curl" | ":homebrew_curl"));
+    using.map(|using| NeedsBrew {
+        full_name,
+        reason: format!("its source downloads with `using: {using}`"),
     })
 }
 
@@ -852,12 +865,13 @@ pub fn install_formula(
     if poured {
         crate::install::install_etc_var(config, &keg)?;
     }
-    if let Ok(record) = serde_json::from_value::<crate::api::FormulaRecord>(formula.record.clone())
+    let record = serde_json::from_value::<crate::api::FormulaRecord>(formula.record.clone()).ok();
+    if let Some(record) = &record
         && (record.service_run_args.is_some()
             || record.service_run_kwargs.is_some()
             || record.service_name_args.is_some())
     {
-        crate::services::write_keg_service_files(config, &keg.path, &formula.name, &record)?;
+        crate::services::write_keg_service_files(config, &keg.path, &formula.name, record)?;
     }
     // Replace any older linked version.
     if let Some(old) =
@@ -878,6 +892,13 @@ pub fn install_formula(
         prebuilt_only: false,
         ..context
     };
+    if let Some(record) = record.filter(|record| !record.post_install_steps.is_empty())
+        && let Err(error) = crate::post_install::run(config, &keg, &record)
+    {
+        ui::warn(&format!(
+            "The post-install step did not complete successfully\n{error:#}\nYou can try again using:\n  fm postinstall {full_name}"
+        ));
+    }
     if formula.def.has_post_install()
         && let Err(error) = formula.def.run_post_install(&context)
     {
@@ -1024,8 +1045,28 @@ pub fn load_cask_json(config: &Config, full_name: &str, quiet: bool) -> Result<(
     })?;
     let source =
         std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
-    let def = ferment_rb::load_cask(&source, &token, &host(config))
-        .map_err(|error| anyhow!("{full_name} ({}): {error}", file.display()))?;
+    let needs_brew = |reason: String| {
+        anyhow::Error::new(NeedsBrew {
+            full_name: format!("{}/{token}", tap_name.full()),
+            reason,
+        })
+    };
+    let def = ferment_rb::load_cask(&source, &token, &host(config)).map_err(|error| {
+        if matches!(
+            error.kind,
+            ferment_rb::ErrorKind::Unsupported | ferment_rb::ErrorKind::Syntax
+        ) {
+            needs_brew(format!("{} {error}", file.display()))
+        } else {
+            anyhow!("{full_name} ({}): {error}", file.display())
+        }
+    })?;
+    if !def.ruby_blocks().is_empty() {
+        return Err(needs_brew(format!(
+            "it runs Ruby `{}` blocks",
+            def.ruby_blocks().join("`, `")
+        )));
+    }
     let mut record = def.to_api_record();
     if let Some(object) = record.as_object_mut() {
         object

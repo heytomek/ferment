@@ -119,6 +119,7 @@ pub(crate) enum Collector {
     None,
     Service(ServiceState),
     Bottle(BottleState),
+    Steps(crate::steps::StepsState),
 }
 
 pub(crate) struct Interp<'a> {
@@ -384,6 +385,37 @@ impl<'a> Interp<'a> {
             Kind::Assign { name, value } => {
                 let v = self.eval(value, scope)?;
                 Scope::set(scope, name, v.clone());
+                Ok(v)
+            }
+            Kind::MultiAssign {
+                targets,
+                splat,
+                value,
+            } => {
+                let v = self.eval(value, scope)?;
+                let items = match &v {
+                    Value::Array(items) => items.borrow().clone(),
+                    other => vec![other.clone()],
+                };
+                let after = splat.map_or(0, |at| targets.len() - at - 1);
+                for (i, name) in targets.iter().enumerate() {
+                    let item = match *splat {
+                        Some(at) if i == at => Value::array(
+                            items
+                                .get(at..items.len().saturating_sub(after).max(at))
+                                .unwrap_or_default()
+                                .to_vec(),
+                        ),
+                        Some(at) if i > at => items
+                            .len()
+                            .checked_sub(targets.len() - i)
+                            .and_then(|j| items.get(j.max(at)))
+                            .cloned()
+                            .unwrap_or(Value::Nil),
+                        _ => items.get(i).cloned().unwrap_or(Value::Nil),
+                    };
+                    Scope::set(scope, name, item);
+                }
                 Ok(v)
             }
             Kind::IVarAssign { name, value } => {
@@ -957,6 +989,9 @@ impl<'a> Interp<'a> {
         line: usize,
         scope: &Shared<Scope<'a>>,
     ) -> R<'a> {
+        if matches!(self.collector, Collector::Steps(_)) {
+            return self.steps_fn(name, args, line);
+        }
         if let Some(m) = self.methods.get(name).cloned() {
             return self.call_user(name, m, args, line);
         }
@@ -1066,6 +1101,19 @@ impl<'a> Interp<'a> {
                 Ok(Value::str(format_string(&fmt, &args.pos[1..], line)?))
             }
             "block_given?" => Ok(Value::Bool(false)),
+            // `include Language::Python::Virtualenv` in a class body.
+            "include" | "extend" if args.pos.iter().all(|v| matches!(v, Value::Module(_))) => {
+                Ok(Value::Nil)
+            }
+            // `on_arch_conditional arm: "a", intel: "b"` and the OS form.
+            "on_arch_conditional" => Ok(args
+                .kw(if self.is_arm() { "arm" } else { "intel" })
+                .unwrap_or(Value::Nil)),
+            "on_system_conditional" => Ok(args
+                .kw(if self.is_mac() { "macos" } else { "linux" })
+                .unwrap_or(Value::Nil)),
+            // Formula build options; no options are ever passed.
+            "build" if args.pos.is_empty() => Ok(Value::Module("BuildOptions")),
             "binding" | "eval" | "instance_eval" | "class_eval" | "send" | "public_send"
             | "lambda" | "proc" | "loop" | "exit" | "exit!" | "sleep" | "fork" | "exec"
             | "spawn" | "at_exit" | "catch" | "throw" | "rand" | "gets" | "open" | "load" => {
@@ -1107,6 +1155,16 @@ impl<'a> Interp<'a> {
                     "RuntimeError" | "StandardError" | "ArgumentError" => {
                         Value::Module("RuntimeError")
                     }
+                    // Opaque: `include Language::Python::Virtualenv` is a no-op;
+                    // calling its helpers fails (they belong to source builds).
+                    "Language" => Value::Module("Language"),
+                    // Download strategy classes name brew's `using:` symbols.
+                    "CurlDownloadStrategy" => Value::sym("curl"),
+                    "HomebrewCurlDownloadStrategy" => Value::sym("homebrew_curl"),
+                    "NoUnzipCurlDownloadStrategy" => Value::sym("nounzip"),
+                    "CurlPostDownloadStrategy" => Value::sym("post"),
+                    "GitDownloadStrategy" => Value::sym("git"),
+                    "SubversionDownloadStrategy" => Value::sym("svn"),
                     "HOMEBREW_PREFIX" => Value::path(self.prefix.clone()),
                     "HOMEBREW_CELLAR" => Value::path(self.cellar.clone()),
                     _ => {
@@ -1120,6 +1178,7 @@ impl<'a> Interp<'a> {
             }
             Some(Value::Module("Hardware")) if name == "CPU" => Ok(Value::Module("Hardware::CPU")),
             Some(Value::Module("OS")) if name == "Mac" => Ok(Value::Module("MacOS")),
+            Some(Value::Module("Language")) => Ok(Value::Module("Language")),
             Some(Value::Module(m)) => Err(unsupported(
                 line,
                 &format!("the constant `{m}::{name}`"),
@@ -1682,6 +1741,14 @@ impl<'a> Interp<'a> {
                     "all?" => results.iter().all(|r| *r),
                     _ => !results.iter().any(|r| *r),
                 })
+            }
+            "second" | "third" | "fourth" | "fifth" => {
+                let at = ["second", "third", "fourth", "fifth"]
+                    .iter()
+                    .position(|n| *n == name)
+                    .unwrap_or(0)
+                    + 1;
+                items.get(at).cloned().unwrap_or(Value::Nil)
             }
             "first" | "last" => match arg0 {
                 Value::Int(n) => {
@@ -2431,6 +2498,14 @@ impl<'a> Interp<'a> {
             ("Array", "new") => Value::array(Vec::new()),
             ("Hash", "new") => Value::hash(Vec::new()),
             ("String", "new") => Value::str(arg0.to_s()),
+            (crate::steps::TEMPLATE_VERSION, "major" | "major_minor") => {
+                Value::str(format!("{{{{version.{name}}}}}"))
+            }
+            ("BuildOptions", "with?" | "include?" | "head?" | "universal?" | "devel?") => {
+                Value::Bool(false)
+            }
+            ("BuildOptions", "without?" | "stable?" | "bottle?") => Value::Bool(true),
+            ("BuildOptions", "used_options" | "unused_options") => Value::array(Vec::new()),
             ("ENV", _) => return self.env_method(name, args, line),
             ("Dir" | "File" | "FileUtils" | "Utils" | "Pathname", _) => {
                 return self.fs_module_method(m, name, args, line);

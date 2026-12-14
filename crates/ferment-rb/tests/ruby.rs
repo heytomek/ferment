@@ -184,3 +184,18 @@ fn errors_point_at_the_line() {
     let err = eval("\"a\".gsub(/\\d+/, \"\")").unwrap_err();
     assert!(err.message.contains("regular expression"), "{err}");
 }
+
+#[test]
+fn multiple_assignment() {
+    check("a, b = [1, 2]\n\"#{a}#{b}\"", "12");
+    check("a, b = 1, 2\n\"#{a}#{b}\"", "12");
+    check("out, = [\"x\", \"y\"]\nout", "x");
+    check("_, err, status = [1, 2, 3]\n\"#{err}#{status}\"", "23");
+    check("a, *rest = [1, 2, 3]\n\"#{a}#{rest.inspect}\"", "1[2, 3]");
+    check(
+        "*init, last = [1, 2, 3]\n\"#{init.inspect}#{last}\"",
+        "[1, 2]3",
+    );
+    check("a, b = 5\n\"#{a}#{b.inspect}\"", "5nil");
+    check("x = \"a\", \"b\"\nx.join(\"-\")", "a-b");
+}

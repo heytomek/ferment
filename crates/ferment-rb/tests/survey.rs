@@ -251,13 +251,29 @@ fn survey_tap_corpus() {
             per_tap.len()
         );
     }
-    let mut sorted: Vec<_> = groups.into_iter().collect();
-    sorted.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
-    for (message, files) in &sorted {
+    // Rank by the number of taps a failure affects, then by files.
+    let tap_of = |entry: &String| -> String {
+        let path = entry.split_once(' ').map_or("", |(_, p)| p);
+        Path::new(path)
+            .strip_prefix(&root)
+            .ok()
+            .and_then(|p| p.components().next())
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    let mut sorted: Vec<_> = groups
+        .into_iter()
+        .map(|(message, files)| {
+            let taps: std::collections::BTreeSet<String> = files.iter().map(tap_of).collect();
+            (message, files, taps)
+        })
+        .collect();
+    sorted.sort_by_key(|(_, files, taps)| std::cmp::Reverse((taps.len(), files.len())));
+    for (message, files, taps) in &sorted {
         if !only.is_empty() && !message.contains(&only) {
             continue;
         }
-        eprintln!("{:5} {message}", files.len());
+        eprintln!("{:4} taps {:5} files  {message}", taps.len(), files.len());
         for f in files.iter().take(if only.is_empty() { 2 } else { 20 }) {
             eprintln!("        {f}");
         }
