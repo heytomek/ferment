@@ -491,7 +491,8 @@ pub fn fetch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
         ids.push(id);
     }
-    ids.dedup();
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| seen.insert(*id));
     let mut jobs = Vec::new();
     for id in ids {
         let record = index.formula_record(id)?;

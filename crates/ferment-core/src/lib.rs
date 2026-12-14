@@ -18,6 +18,23 @@ pub fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
         .build()
         .context("start the async runtime")
 }
+
+/// Lower-case hexadecimal, as Homebrew writes checksums and cache keys.
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// The SHA-256 of `data` in lower-case hexadecimal.
+pub fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest as _;
+    hex(&sha2::Sha256::digest(data))
+}
 pub mod advisories;
 pub mod build;
 pub mod ca_bundle;

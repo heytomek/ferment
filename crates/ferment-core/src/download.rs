@@ -10,7 +10,6 @@ use crate::unpack::{self, HashingReader, Unpacked};
 use anyhow::{Context as _, Result, anyhow, bail};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
-use sha2::Digest as _;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -65,22 +64,13 @@ pub fn image_name(name: &str) -> String {
     name.replace('@', "/").replace('+', "x")
 }
 
-fn sha256_hex(data: &[u8]) -> String {
-    let digest = sha2::Sha256::digest(data);
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
-}
 
 /// brew's cache file for a URL: `downloads/<sha256(url)>--<file_name>`.
 pub fn cache_path(config: &Config, url: &str, file_name: &str) -> PathBuf {
     config
         .paths
         .downloads()
-        .join(format!("{}--{file_name}", sha256_hex(url.as_bytes())))
+        .join(format!("{}--{file_name}", crate::sha256_hex(url.as_bytes())))
 }
 
 /// The bottle URLs to try, honouring `HOMEBREW_ARTIFACT_DOMAIN`,
@@ -174,7 +164,7 @@ async fn fetch_tab(
 ) -> Result<serde_json::Value> {
     let cached = cache_path(config, url, file_name);
     let body = match std::fs::read(&cached) {
-        Ok(body) if sha256_hex(&body) == sha256 => Bytes::from(body),
+        Ok(body) if crate::sha256_hex(&body) == sha256 => Bytes::from(body),
         _ => {
             let mut request = client
                 .get(url)
@@ -183,7 +173,7 @@ async fn fetch_tab(
                 request = request.header("Authorization", auth);
             }
             let body = request.send().await?.error_for_status()?.bytes().await?;
-            let actual = sha256_hex(&body);
+            let actual = crate::sha256_hex(&body);
             if actual != sha256 {
                 bail!("manifest {url} has sha256 {actual}, expected {sha256}");
             }
@@ -215,7 +205,7 @@ fn fetch_cached(config: &Config, job: &BottleJob, staging: &Path) -> Option<Stag
     let tab = match &job.manifest {
         Some((url, sha256, file_name)) => {
             let body = std::fs::read(cache_path(config, url, file_name)).ok()?;
-            if sha256_hex(&body) != *sha256 {
+            if crate::sha256_hex(&body) != *sha256 {
                 return None;
             }
             tab_from_manifest(&body, url).ok()
@@ -463,7 +453,10 @@ async fn download_and_unpack(
         });
     }
 
-    let incomplete = cache_file.with_extension("incomplete");
+    // Per process: two installs of the same bottle must not share it.
+    let mut incomplete = cache_file.as_os_str().to_owned();
+    incomplete.push(format!(".{}.incomplete", std::process::id()));
+    let incomplete = PathBuf::from(incomplete);
     let copy = std::fs::File::create(&incomplete).map_err(|error| {
         DownloadError::Fatal(anyhow!("create {}: {error}", incomplete.display()))
     })?;
@@ -596,6 +589,6 @@ mod tests {
     fn cache_path_matches_brew() {
         // Verified against a real file in ~/Library/Caches/Homebrew/downloads.
         let url = "https://ghcr.io/v2/homebrew/core/ast-grep/blobs/sha256:f1e02388";
-        assert_eq!(sha256_hex(url.as_bytes()).len(), 64);
+        assert_eq!(crate::sha256_hex(url.as_bytes()).len(), 64);
     }
 }

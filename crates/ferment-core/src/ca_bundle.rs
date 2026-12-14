@@ -66,11 +66,7 @@ const SECP521R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.35")
 /// reproduces byte for byte.
 pub fn is_known_script(script: &Path) -> bool {
     std::fs::read(script).is_ok_and(|bytes| {
-        Sha256::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-            == KNOWN_SCRIPT_SHA256
+        crate::sha256_hex(&bytes) == KNOWN_SCRIPT_SHA256
     })
 }
 
@@ -358,10 +354,7 @@ impl Parsed {
             .context("a certificate's public key is not a whole number of bytes")?;
         aws_lc_rs::signature::ParsedPublicKey::new(algorithm, key)
             .map_err(|error| anyhow::anyhow!("a certificate's public key is invalid: {error}"))?;
-        let spki_hash: String = Sha256::digest(spki.to_der()?)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let spki_hash = crate::sha256_hex(&spki.to_der()?);
         Ok(Self {
             fingerprint: Sha256::digest(&der).into(),
             excluded: EXCLUDED_SPKI_SHA256.contains(&spki_hash.as_str()),

@@ -12,7 +12,6 @@
 use crate::config::Config;
 use crate::index::{CaskId, FormulaId, Index};
 use anyhow::{Context as _, Result, anyhow, bail};
-use sha2::Digest as _;
 use std::path::{Path, PathBuf};
 
 /// The local path of a core formula's Ruby file, downloading it if needed.
@@ -72,7 +71,7 @@ fn fetch(config: &Config, tap: &str, git_head: &str, path: &str, sha256: &str) -
         );
     }
     let matches = |file: &Path| {
-        std::fs::read(file).is_ok_and(|bytes| hex(&sha2::Sha256::digest(&bytes)) == sha256)
+        std::fs::read(file).is_ok_and(|bytes| crate::sha256_hex(&bytes) == sha256)
     };
     let local = config
         .paths
@@ -113,7 +112,7 @@ fn fetch(config: &Config, tap: &str, git_head: &str, path: &str, sha256: &str) -
                 .with_context(|| format!("read {url}"))?,
         )
     })?;
-    let actual = hex(&sha2::Sha256::digest(&bytes));
+    let actual = crate::sha256_hex(&bytes);
     if actual != sha256 {
         bail!(
             "{url} has SHA256 {actual}, but the API data expects {sha256}. Run `fm update` to refresh the API data and try again"
@@ -126,6 +125,3 @@ fn fetch(config: &Config, tap: &str, git_head: &str, path: &str, sha256: &str) -
     Ok(cached)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}

@@ -58,18 +58,9 @@ pub fn sha256_file(path: &Path) -> Result<String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hex(&hasher.finalize()))
+    Ok(crate::hex(&hasher.finalize()))
 }
 
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
-}
 
 /// Whether a URL is a git checkout (Google Fonts casks), which ferment
 /// does not download.
@@ -191,7 +182,7 @@ pub fn quarantine_value(flags: &str) -> String {
         std::process::id(),
         std::thread::current().id()
     );
-    let digest = hex(&sha2::Sha256::digest(seed.as_bytes())).to_uppercase();
+    let digest = crate::hex(&sha2::Sha256::digest(seed.as_bytes())).to_uppercase();
     let uuid = format!(
         "{}-{}-{}-{}-{}",
         &digest[0..8],
@@ -301,7 +292,7 @@ enum Failure {
     Fatal(anyhow::Error),
 }
 
-/// Download into `<prefix><basename>.incomplete`, hashing as bytes arrive,
+/// Download into `<prefix><basename>.<pid>.incomplete`, hashing as bytes arrive,
 /// then rename. Returns the final path and its sha256.
 async fn download(
     client: &reqwest::Client,
@@ -341,7 +332,8 @@ async fn download(
         sanitize(&name)
     ));
     let mut incomplete = target.clone().into_os_string();
-    incomplete.push(".incomplete");
+    // Per process: two installs of the same cask must not share it.
+    incomplete.push(format!(".{}.incomplete", std::process::id()));
     let incomplete = PathBuf::from(incomplete);
     let fatal = |error: std::io::Error, what: &str| {
         Failure::Fatal(anyhow!("{what} {}: {error}", incomplete.display()))
@@ -373,7 +365,7 @@ async fn download(
     tokio::fs::rename(&incomplete, &target)
         .await
         .map_err(|error| fatal(error, "rename"))?;
-    Ok((target, hex(&hasher.finalize())))
+    Ok((target, crate::hex(&hasher.finalize())))
 }
 
 fn mismatch(job: &FetchJob, expected: &str, actual: &str) -> anyhow::Error {

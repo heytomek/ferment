@@ -6,7 +6,6 @@ use super::Ctx;
 use crate::args::Args;
 use anyhow::{Context as _, Result, bail};
 use ferment_core::ui;
-use sha2::Digest as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -235,10 +234,7 @@ fn install_release(
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    let actual: String = sha2::Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let actual = ferment_core::sha256_hex(&bytes);
     if expected.len() != 64 || actual != expected {
         bail!(
             "{archive} failed checksum verification (expected {expected}, got {actual}). Nothing was replaced; try again later"

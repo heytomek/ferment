@@ -157,10 +157,9 @@ pub fn plan(
         let id = index.resolve_formula(name).ok_or_else(|| {
             anyhow!("No available formula with the name \"{name}\".\nSearch for it with `fm search {name}`, or check the spelling")
         })?;
-        let canonical = index.formula_name(id);
-        if canonical != name.trim_start_matches("homebrew/core/")
-            && index.formula_alias(name).is_none()
-        {
+        let short = name.trim_start_matches("homebrew/core/").to_ascii_lowercase();
+        if index.formula_rename(&short).is_some() {
+            let canonical = index.formula_name(id);
             ui::warn(&format!("Formula {name} was renamed to {canonical}."));
         }
         targets.push(id);
@@ -276,7 +275,17 @@ pub fn plan(
                 });
             }
         }
-        if options.only_dependencies || !planned.insert(id) {
+        if options.only_dependencies {
+            continue;
+        }
+        // A named formula that another named formula already planned as a
+        // dependency is still named; one that was planned but skipped (up to
+        // date as a dependency) still gets its own reinstall or upgrade.
+        planned.insert(id);
+        if let Some(step) = plan.steps.iter_mut().find(|step| step.id == id) {
+            step.named = true;
+            step.on_request = !options.as_dependency;
+            step.dependent_of = None;
             continue;
         }
         plan.steps.push(Step {
@@ -825,8 +834,13 @@ fn pour_step(
     ));
     if keg.path.exists() {
         let _ = std::fs::remove_dir_all(&aside);
-        std::fs::rename(&keg.path, &aside)
-            .with_context(|| format!("move the old keg {} aside", keg.path.display()))?;
+        if let Err(error) = std::fs::rename(&keg.path, &aside) {
+            if let Some(old) = &previously_linked {
+                let _ = link::link(paths, old, LinkOptions::default());
+            }
+            return Err(error)
+                .with_context(|| format!("move the old keg {} aside", keg.path.display()));
+        }
     }
     let result = (|| -> Result<()> {
         std::fs::create_dir_all(paths.cellar.join(&step.name))
@@ -914,8 +928,12 @@ fn pour_step(
             if aside.exists() {
                 let _ = std::fs::rename(&aside, &keg.path);
             }
+            // Restore the links as they were: a keg-only or unlinked keg
+            // gets its opt link back, but is not linked into the prefix.
+            if let Some(old) = &previously_linked {
+                let _ = link::link(paths, old, LinkOptions::default());
+            }
             if let Some(old) = previously_linked.or(previous) {
-                let _ = link::link(paths, &old, LinkOptions::default());
                 let _ = link::optlink(paths, &old, &[]);
             }
             Err(error)

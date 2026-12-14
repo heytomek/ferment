@@ -466,12 +466,19 @@ impl Runner<'_> {
                 if let Some(input) = step.get("stdin_path") {
                     process.stdin(std::fs::File::open(self.path(input)?)?);
                 }
-                if !flag("print_stdout") && step.get("stdout_path").is_none() {
-                    process.stdout(std::process::Stdio::null());
+                // `output()` captures both streams unless they are set here.
+                if step.get("stdout_path").is_none() {
+                    process.stdout(if flag("print_stdout") {
+                        std::process::Stdio::inherit()
+                    } else {
+                        std::process::Stdio::null()
+                    });
                 }
-                if flag("suppress_stderr") {
-                    process.stderr(std::process::Stdio::null());
-                }
+                process.stderr(if flag("suppress_stderr") {
+                    std::process::Stdio::null()
+                } else {
+                    std::process::Stdio::inherit()
+                });
                 let output = process
                     .output()
                     .with_context(|| format!("run {}", program.display()))?;

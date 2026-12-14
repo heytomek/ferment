@@ -220,14 +220,6 @@ impl FormulaRecord {
     pub fn license_text(&self) -> Option<String> {
         self.license.as_ref().map(license_to_string)
     }
-
-    /// Whether the bottle may be poured into `cellar`.
-    pub fn bottle_fits_cellar(&self, cellar: &std::path::Path) -> bool {
-        match self.bottle_cellar.as_deref() {
-            None | Some(":any") | Some(":any_skip_relocation") => true,
-            Some(path) => std::path::Path::new(path) == cellar,
-        }
-    }
 }
 
 /// A deprecation or disable date in the future means "not yet".

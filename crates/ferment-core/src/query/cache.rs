@@ -9,7 +9,6 @@
 
 use crate::api::{CaskRecord, FormulaRecord};
 use crate::config::Paths;
-use sha2::{Digest as _, Sha256};
 use std::path::PathBuf;
 
 /// `HOMEBREW_BOTTLE_DOMAIN` or GitHub Packages.
@@ -41,17 +40,11 @@ pub fn bottle_url(name: &str, checksum: &str) -> String {
     )
 }
 
-fn hex_sha256(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
 
 /// `downloads/<sha256(url)>--<basename>`, or the one existing download
 /// whose name starts with that hash (brew's `cached_location`).
 fn cached_location(paths: &Paths, url: &str, basename: &str) -> PathBuf {
-    let prefix = format!("{}--", hex_sha256(url));
+    let prefix = format!("{}--", crate::sha256_hex(url.as_bytes()));
     let downloads = paths.downloads();
     if let Ok(entries) = std::fs::read_dir(&downloads) {
         let found: Vec<PathBuf> = entries

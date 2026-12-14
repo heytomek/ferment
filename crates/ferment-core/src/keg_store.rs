@@ -50,10 +50,7 @@ pub fn key(
         hasher.update(format!("build {from}\0{to}\n"));
     }
     let digest = hasher.finalize();
-    let suffix: String = digest[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let suffix = crate::hex(&digest[..8]);
     format!("{bottle_sha256}-{suffix}")
 }
 

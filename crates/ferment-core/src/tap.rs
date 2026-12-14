@@ -478,11 +478,7 @@ pub fn load_formula(config: &Config, full_name: &str, quiet: bool) -> Result<Tap
             if let Some(file) = patch.get("file").and_then(Value::as_str)
                 && let Ok(bytes) = std::fs::read(root.join(file))
             {
-                use sha2::Digest as _;
-                let sum: String = sha2::Sha256::digest(&bytes)
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
+                let sum = crate::sha256_hex(&bytes);
                 sums.insert(file.to_owned(), Value::String(sum));
             }
         }
@@ -792,12 +788,8 @@ fn fetch_url(config: &Config, url: &str, file_name: &str, sha256: Option<&str>) 
         let Some(expected) = sha256 else {
             return Ok(true);
         };
-        use sha2::Digest as _;
         let bytes = std::fs::read(path)?;
-        let actual: String = sha2::Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let actual = crate::sha256_hex(&bytes);
         Ok(actual == expected)
     };
     if cache.is_file() && check(&cache)? {
@@ -1762,7 +1754,11 @@ pub fn install_formula(
         link::unlink(paths, &Keg::new(paths, &formula.name, &old), false)?;
     }
     link::optlink(paths, &keg, &[])?;
-    let keg_only = formula.record.get("keg_only_args").is_some();
+    // brew's rule, as for core formulae: macOS reasons do not apply on Linux.
+    let keg_only = record.as_ref().map_or_else(
+        || formula.record.get("keg_only_args").is_some(),
+        |record| record.is_keg_only_on(&config.platform),
+    );
     if !keg_only && let Err(error) = link::link(paths, &keg, LinkOptions::default()) {
         ui::error(&format!(
             "The `fm link` step did not complete successfully\nThe formula built, but is not symlinked into {}\n{error:#}",

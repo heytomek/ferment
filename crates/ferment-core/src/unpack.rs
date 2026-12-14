@@ -33,12 +33,7 @@ impl<R: Read> HashingReader<R> {
         let mut sink = [0u8; 64 * 1024];
         while self.read(&mut sink)? > 0 {}
         let digest = self.hasher.finalize();
-        let mut hex = String::with_capacity(64);
-        for byte in digest {
-            use std::fmt::Write as _;
-            let _ = write!(hex, "{byte:02x}");
-        }
-        Ok((hex, self.copy))
+        Ok((crate::hex(&digest), self.copy))
     }
 }
 
@@ -533,10 +528,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.tar.gz");
         fs::write(&path, &bytes).unwrap();
-        let sha: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let sha = crate::sha256_hex(&bytes);
         let root = dir.path().join("out");
         let unpacked = unpack_file(&path, &sha, &root, &[b"@@HOMEBREW_"]).unwrap();
         assert_eq!(unpacked.candidates, vec![PathBuf::from("a/1/bin/x")]);
@@ -701,10 +693,7 @@ mod bench {
             let started = std::time::Instant::now();
             super::unpack_file(
                 std::path::Path::new(&path),
-                &<sha2::Sha256 as sha2::Digest>::digest(&bytes)
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>(),
+                &crate::sha256_hex(&bytes),
                 dir2.path(),
                 &[b"@@HOMEBREW_"],
             )
