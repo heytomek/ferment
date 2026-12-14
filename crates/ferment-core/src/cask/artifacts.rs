@@ -300,7 +300,8 @@ pub fn install(env: &Env<'_>, artifact: &Artifact) -> Result<bool> {
         "installer" => run_installer(env, artifact)?,
         "generated_script" => write_generated_script(env, artifact)?,
         "preflight_steps" | "postflight_steps" => super::steps::run(env, artifact)?,
-        // Uninstall-time stanzas and Ruby blocks the API cannot carry.
+        "preflight" | "postflight" => super::flight::run(env, key)?,
+        // Uninstall-time stanzas.
         _ => {}
     }
     Ok(false)
@@ -330,6 +331,7 @@ pub fn uninstall(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
             }
         }
         "preflight_steps" | "postflight_steps" => super::steps::undo_symlinks(env, artifact)?,
+        "uninstall_preflight" | "uninstall_postflight" => super::flight::run(env, key)?,
         "uninstall_preflight_steps" | "uninstall_postflight_steps" => {
             super::steps::run(env, artifact)?
         }

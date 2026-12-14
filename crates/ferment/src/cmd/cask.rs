@@ -118,7 +118,7 @@ pub fn install(
         while let Some((token, named)) = stack.pop() {
             // `user/repo/token` comes from a tap's Ruby file, everything else from the API.
             let source = if ferment_core::tap::split_full_name(&token).is_some() {
-                ferment_core::tap::load_cask_json(&config, &token, options.quiet, true)
+                ferment_core::tap::load_cask_json(&config, &token, options.quiet)
             } else {
                 match index.resolve_cask(&token) {
                     Some(id) => index
@@ -144,7 +144,7 @@ pub fn install(
             if seen.contains(&canonical) {
                 continue;
             }
-            let prepared = match Prepared::new(&config, &canonical, &json, &cask_options) {
+            let mut prepared = match Prepared::new(&config, &canonical, &json, &cask_options) {
                 Ok(prepared) => prepared,
                 Err(error) => {
                     ui::error(&format!("{canonical}: {error:#}"));
@@ -152,6 +152,33 @@ pub fn install(
                     continue;
                 }
             };
+            // Flight blocks run from the cask's Ruby file: the tap's file, or
+            // homebrew/cask's source checked against the API's checksum.
+            if prepared.has_ruby_blocks() {
+                let source = if ferment_core::tap::split_full_name(&token).is_some() {
+                    ferment_core::tap::cask_ruby_source(&config, &token)
+                } else {
+                    index
+                        .resolve_cask(&canonical)
+                        .ok_or_else(|| anyhow::anyhow!("{canonical} is not in the package index"))
+                        .and_then(|id| ferment_core::source::core_cask(&config, index, id))
+                        .and_then(|path| {
+                            std::fs::read_to_string(&path).map_err(|error| {
+                                anyhow::anyhow!("read {}: {error}", path.display())
+                            })
+                        })
+                };
+                match source {
+                    Ok(source) => prepared.ruby_source = Some(source),
+                    Err(error) => {
+                        ui::error(&format!(
+                            "{canonical}: its preflight/postflight blocks need the cask's Ruby file: {error:#}"
+                        ));
+                        code = 1;
+                        continue;
+                    }
+                }
+            }
             let installed = state::installed_version(&paths, &canonical);
             let current = prepared.version().to_owned();
             let action = match (mode, &installed) {

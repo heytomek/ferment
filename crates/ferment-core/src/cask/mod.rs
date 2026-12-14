@@ -13,6 +13,7 @@ pub mod artifacts;
 pub mod container;
 pub mod directives;
 pub mod fetch;
+pub mod flight;
 pub mod installer;
 pub mod record;
 pub mod state;

@@ -46,6 +46,8 @@ pub struct Prepared {
     pub artifacts: Vec<Artifact>,
     pub url_kwargs: Map<String, Value>,
     pub container: Option<Map<String, Value>>,
+    /// The cask's Ruby file, when it has flight blocks to run.
+    pub ruby_source: Option<String>,
 }
 
 fn reason_text(args: Option<&Value>) -> String {
@@ -71,6 +73,16 @@ fn reason_text(args: Option<&Value>) -> String {
 }
 
 impl Prepared {
+    /// Whether the cask has Ruby flight blocks (`preflight`, ...).
+    pub fn has_ruby_blocks(&self) -> bool {
+        self.artifacts.iter().any(|artifact| {
+            matches!(
+                artifact.key.as_str(),
+                "preflight" | "postflight" | "uninstall_preflight" | "uninstall_postflight"
+            )
+        })
+    }
+
     /// Parse the record, pick the language, and build the effective config
     /// (saved settings of an installed version, `HOMEBREW_CASK_OPTS`, flags).
     pub fn new(
@@ -119,6 +131,7 @@ impl Prepared {
             artifacts,
             url_kwargs,
             container,
+            ruby_source: None,
         })
     }
 
@@ -576,7 +589,11 @@ fn stage_and_install(
     }
     std::fs::rename(&stage, staged)
         .with_context(|| format!("move the staged files into {}", staged.display()))?;
-    state::write_caskfile(paths, token, version, &json!({}))?;
+    let caskfile = state::write_caskfile(paths, token, version, &json!({}))?;
+    if let Some(source) = &prepared.ruby_source {
+        let ruby = caskfile.with_extension("rb");
+        std::fs::write(&ruby, source).with_context(|| format!("write {}", ruby.display()))?;
+    }
 
     let env = Env {
         paths,
@@ -1076,6 +1093,71 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("is not installed")
+        );
+    }
+
+    /// Flight blocks run from the cask's Ruby file: postflight during the
+    /// install, uninstall_preflight during the uninstall, with the file kept
+    /// in the Caskroom metadata in between.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn flight_blocks_run_at_install_and_uninstall() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let config = config(&root);
+        let archive = zip(&root, &[("tool", b"#!/bin/sh\necho hi\n")]);
+        let mut options = CaskOptions::default();
+        options.quarantine = false;
+        let marker = root.join("marker");
+        let record = serde_json::to_vec(&json!({
+            "version": "1.0", "sha256": ":no_check", "url_args": ["https://example.invalid/tool.zip"],
+            "names": ["Tool"], "tap_string": "homebrew/cask",
+            "raw_artifacts": [[":binary", ["tool"]], [":postflight", ":empty_block"], [":uninstall_preflight", ":empty_block"]],
+        }))
+        .unwrap();
+        let mut prepared = Prepared::new(&config, "tool", &record, &options).unwrap();
+        assert!(prepared.has_ruby_blocks());
+        prepared.ruby_source = Some(format!(
+            r#"cask "tool" do
+  version "1.0"
+  sha256 :no_check
+  url "https://example.invalid/tool.zip"
+  binary "tool"
+  postflight do
+    File.write "{m}", "post #{{staged_path.basename}}"
+  end
+  uninstall_preflight do
+    File.write "{m}", File.read("{m}") + " uninstall"
+  end
+end
+"#,
+            m = marker.display()
+        ));
+        let meta = Meta {
+            homebrew_version: "7.0.21".into(),
+            tap_git_head: None,
+            source_path: root.join("api.json"),
+        };
+        let fetched = Fetched {
+            path: archive,
+            sha256: "x".into(),
+            from_cache: true,
+        };
+        install(
+            &config,
+            &prepared,
+            &fetched,
+            Action::Install,
+            &options,
+            &meta,
+            true,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "post 1.0");
+        uninstall(&config, "tool", &options, false, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            "post 1.0 uninstall"
         );
     }
 

@@ -287,16 +287,21 @@ pub fn command_names(paths: &Paths, tap: &TapName) -> Vec<String> {
 
 /// The `ferment-rb` view of this machine.
 pub fn host(config: &Config) -> ferment_rb::Host {
+    host_for(&config.platform)
+}
+
+/// The interpreter's view of a platform.
+pub fn host_for(platform: &crate::config::Platform) -> ferment_rb::Host {
     ferment_rb::Host {
-        os: match config.platform.os {
+        os: match platform.os {
             Os::Macos => ferment_rb::Os::Macos,
             Os::Linux => ferment_rb::Os::Linux,
         },
-        arch: match config.platform.arch {
+        arch: match platform.arch {
             Arch::Arm64 => ferment_rb::Arch::Arm64,
             Arch::X86_64 => ferment_rb::Arch::X86_64,
         },
-        macos_version: config.platform.macos_version,
+        macos_version: platform.macos_version,
         avx2: {
             #[cfg(target_arch = "x86_64")]
             let avx2 = std::arch::is_x86_feature_detected!("avx2");
@@ -1884,14 +1889,7 @@ pub fn update_all(paths: &Paths) -> (Vec<String>, Vec<String>) {
 /// Load `user/repo/token` from its tap (tapping it first) and return the
 /// token and the cask in Homebrew's API JSON shape.
 /// Load `user/repo/token` and return its token and API-shaped record.
-/// `for_install` refuses casks with Ruby flight blocks (`NotYetSupported`), which
-/// ferment cannot run; `info` and other readers still get the record.
-pub fn load_cask_json(
-    config: &Config,
-    full_name: &str,
-    quiet: bool,
-    for_install: bool,
-) -> Result<(String, Vec<u8>)> {
+pub fn load_cask_json(config: &Config, full_name: &str, quiet: bool) -> Result<(String, Vec<u8>)> {
     let (tap_name, token) = split_full_name(full_name)
         .ok_or_else(|| anyhow!("{full_name} is not a tap cask name. Use user/repo/token"))?;
     tap(&config.paths, &tap_name, None, quiet)?;
@@ -1920,12 +1918,6 @@ pub fn load_cask_json(
             anyhow!("{full_name} ({}): {error}", file.display())
         }
     })?;
-    if for_install && !def.ruby_blocks().is_empty() {
-        return Err(not_yet(format!(
-            "it runs Ruby `{}` blocks",
-            def.ruby_blocks().join("`, `")
-        )));
-    }
     let mut record = def.to_api_record();
     if let Some(object) = record.as_object_mut() {
         object
@@ -2004,4 +1996,13 @@ mod tests {
         );
         assert!(split_full_name("wget").is_none());
     }
+}
+
+/// The Ruby file of the tap cask `user/repo/token` (for its flight blocks).
+pub fn cask_ruby_source(config: &Config, full_name: &str) -> Result<String> {
+    let (tap_name, token) = split_full_name(full_name)
+        .ok_or_else(|| anyhow!("{full_name} is not a tap cask name. Use user/repo/token"))?;
+    let file = find_cask_file(&config.paths, &tap_name, &token)
+        .ok_or_else(|| anyhow!("The tap {} has no Casks/{token}.rb", tap_name.full()))?;
+    std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))
 }

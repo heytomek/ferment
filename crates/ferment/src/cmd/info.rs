@@ -1421,7 +1421,7 @@ fn tap_package(
         }
     };
     if cask {
-        let (token, bytes) = ferment_core::tap::load_cask_json(config, full, true, false)?;
+        let (token, bytes) = ferment_core::tap::load_cask_json(config, full, true)?;
         let record = serde_json::from_slice(&bytes)?;
         return Ok(TapPackage::Cask(json::tap_cask(
             config, &tap, &token, record,
