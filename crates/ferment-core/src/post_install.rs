@@ -309,7 +309,13 @@ impl Runner<'_> {
                         path.display()
                     );
                 }
+                // brew's atomic_write keeps the file's mode (pear stays executable).
+                let mode = std::fs::metadata(&path).map(|meta| meta.permissions());
                 crate::store::write_atomic(&path, replaced.as_bytes())?;
+                if let Ok(mode) = mode {
+                    std::fs::set_permissions(&path, mode)
+                        .with_context(|| format!("restore the mode of {}", path.display()))?;
+                }
             }
             "symlink" => {
                 let source_spec = field("source")?;

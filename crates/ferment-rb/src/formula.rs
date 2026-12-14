@@ -1621,6 +1621,9 @@ impl<'a> Interp<'a> {
             "`",
             "virtualenv_create",
             "virtualenv_install_with_resources",
+            "detected_node_shebang",
+            "detected_python_shebang",
+            "rewrite_shebang",
             "shell_output",
             "pipe_output",
             "testpath",
@@ -1685,6 +1688,112 @@ impl<'a> Interp<'a> {
                     line,
                 )
                 .expect("cd")
+            })(),
+            // brew's Utils::Shebang: a rewrite is [regex, max length, replacement].
+            "detected_node_shebang" | "detected_python_shebang" => (|| {
+                let node = name == "detected_node_shebang";
+                let deps: Vec<String> = self
+                    .runtime_dep_names()
+                    .into_iter()
+                    .filter(|n| {
+                        if node {
+                            n == "node" || n.starts_with("node@")
+                        } else {
+                            n == "python" || n == "python3" || n.starts_with("python@")
+                        }
+                    })
+                    .collect();
+                let [dep] = deps.as_slice() else {
+                    return Err(invalid(
+                        line,
+                        format!(
+                            "{name}: the formula must depend on exactly one {} formula (it depends on {})",
+                            if node { "Node" } else { "Python" },
+                            if deps.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                deps.join(", ")
+                            }
+                        ),
+                    ));
+                };
+                let opt_bin = self.prefix.join("opt").join(dep).join("bin");
+                let (regex, max, program) = if node {
+                    (
+                        r"\A#! ?(?:/usr/bin/(?:env )?)?node( |$)",
+                        21,
+                        opt_bin.join("node"),
+                    )
+                } else {
+                    let version = dep.strip_prefix("python@").unwrap_or("3");
+                    (
+                        r"\A#! ?(?:/usr/bin/(?:env )?)?python(?:[23](?:\.\d{1,2})?)?( |$)",
+                        28,
+                        opt_bin.join(format!("python{version}")),
+                    )
+                };
+                Ok(Value::array(vec![
+                    Value::Regex(regex.into()),
+                    Value::Int(max),
+                    Value::str(format!("{}\\1", program.display())),
+                ]))
+            })(),
+            "rewrite_shebang" => (|| {
+                let mut pos = args.pos.iter();
+                let info = match pos.next() {
+                    Some(Value::Array(items)) if items.borrow().len() == 3 => {
+                        items.borrow().clone()
+                    }
+                    _ => {
+                        return Err(invalid(
+                            line,
+                            "`rewrite_shebang` needs detected_node_shebang or detected_python_shebang first",
+                        ));
+                    }
+                };
+                let Value::Regex(regex) = &info[0] else {
+                    return Err(invalid(line, "`rewrite_shebang` got a malformed rewrite"));
+                };
+                let max = match &info[1] {
+                    Value::Int(n) => *n as usize,
+                    _ => 64,
+                };
+                let replacement = format!("#!{}", info[2].to_s());
+                let re = self.regex(regex, line)?;
+                let mut files: Vec<PathBuf> = Vec::new();
+                for value in pos {
+                    match value {
+                        Value::Array(items) => files.extend(
+                            items
+                                .borrow()
+                                .iter()
+                                .map(|v| self.abs(std::path::Path::new(&v.to_s()))),
+                        ),
+                        other => files.push(self.abs(std::path::Path::new(&other.to_s()))),
+                    }
+                }
+                for file in files {
+                    let Ok(text) = std::fs::read_to_string(&file) else {
+                        continue;
+                    };
+                    let head: String = text.chars().take(max).collect();
+                    if !re.is_match(&head) {
+                        continue;
+                    }
+                    let new = crate::ruby_replace(&re, &text, &replacement, true);
+                    let mode = std::fs::metadata(&file).map(|m| m.permissions());
+                    std::fs::write(&file, new).map_err(|e| {
+                        crate::interp::fail(
+                            ErrorKind::Io,
+                            line,
+                            format!("rewrite the shebang of {}: {e}", file.display()),
+                        )
+                    })?;
+                    if let Ok(mode) = mode {
+                        let _ = std::fs::set_permissions(&file, mode);
+                    }
+                }
+                Ok(Value::Nil)
             })(),
             "virtualenv_create" => (|| {
                 let root = args.pos.first().map(Value::to_s).ok_or_else(|| {

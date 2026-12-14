@@ -1897,6 +1897,8 @@ impl<'a> Interp<'a> {
             Some(Value::Module("Language")) if name == "Node" => {
                 Ok(Value::Module("Language::Node"))
             }
+            // `include Language::Node::Shebang` and friends are mixins.
+            Some(Value::Module("Language::Node")) => Ok(Value::Module("Language")),
             Some(Value::Module("Language")) => Ok(Value::Module("Language")),
             Some(Value::Module("Utils")) if name == "Shell" => Ok(Value::Module("Utils::Shell")),
             Some(Value::Module(m)) => Err(unsupported(

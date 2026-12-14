@@ -837,3 +837,39 @@ end
     assert_eq!(def.source_url(), Some("https://x/tool-2.5.tgz"));
     assert_eq!(def.source_sha256(), Some("ab"));
 }
+
+/// brew's rewrite_shebang with detected_node_shebang: the first line points
+/// at the node formula's opt bin, the file keeps its mode.
+#[test]
+fn rewrite_node_shebang() {
+    let src = r##"class Demo < Formula
+  include Language::Node::Shebang
+  url "https://x/demo-1.0.tgz"
+  depends_on "node"
+  def install
+    (bin/"tool").write "#!/usr/bin/env node\nconsole.log(1)\n"
+    chmod 0755, bin/"tool"
+    rewrite_shebang detected_node_shebang, bin/"tool"
+  end
+end
+"##;
+    let def = load_formula(src, "demo", &mac_arm()).unwrap();
+    let tmp = TempDir::new("shebang");
+    let ctx = install_context(&tmp.0, "demo", "1.0");
+    def.run_install(&ctx).unwrap();
+    let text = std::fs::read_to_string(ctx.keg.join("bin/tool")).unwrap();
+    let expected = format!(
+        "#!{}/opt/node/bin/node\nconsole.log(1)\n",
+        ctx.homebrew_prefix.display()
+    );
+    assert_eq!(text, expected);
+    use std::os::unix::fs::PermissionsExt as _;
+    assert_eq!(
+        std::fs::metadata(ctx.keg.join("bin/tool"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+}

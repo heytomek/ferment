@@ -931,6 +931,33 @@ impl<'a> Interp<'a> {
             ("File", "chmod") => self
                 .fileutils("chmod", args, line)
                 .expect("chmod is handled"),
+            // brew's Utils.git_head / git_short_head of a git checkout (the
+            // build directory when the source came from git).
+            ("Utils", "git_head" | "git_short_head") => {
+                let repo = match args.pos.first() {
+                    Some(v) => self.abs(&self.arg_path(v, line, "a repository path")?),
+                    None => self.cwd.clone(),
+                };
+                let mut command = vec![
+                    Value::str("git"),
+                    Value::str("-C"),
+                    Value::path(repo),
+                    Value::str("rev-parse"),
+                ];
+                if name == "git_short_head" {
+                    let length = args
+                        .kw("length")
+                        .map_or_else(String::new, |v| format!("={}", v.to_s()));
+                    command.push(Value::str(format!("--short{length}")));
+                }
+                command.push(Value::str("HEAD"));
+                let (out, ok) = self.run_command(&command, &[], true, line)?;
+                Ok(if ok {
+                    Value::str(out.trim())
+                } else {
+                    Value::Nil
+                })
+            }
             ("Utils", "safe_popen_read" | "popen_read") => {
                 let (out, ok) = self.run_command(&args.pos, &[], true, line)?;
                 if !ok && name == "safe_popen_read" {
