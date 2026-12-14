@@ -567,7 +567,7 @@ impl Cmd {
         match mode {
             Mode::Ld => true,
             Mode::CcLd | Mode::CxxLd => {
-                match self.args.iter().filter(|arg| arg.starts_with("-fuse-ld=")).last() {
+                match self.args.iter().rfind(|arg| arg.starts_with("-fuse-ld=")) {
                     None => true,
                     Some(flag) => {
                         let value = flag.trim().split_once('=').map_or("", |(_, v)| v);
