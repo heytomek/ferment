@@ -539,18 +539,12 @@ fn dependency_names(
         .into_iter()
         .flatten()
     {
-        let entries = match value {
-            Value::Array(items) => items.clone(),
-            other => vec![other.clone()],
-        };
-        for entry in entries {
-            if let Some((name, tags, since)) = crate::api::parse_uses_from_macos(&entry)
-                && wanted(tags)
-                && crate::index::uses_from_macos_needed(platform, since.as_deref())
-                && !names.contains(&name)
-            {
-                names.push(name);
-            }
+        if let Some((name, tags, since)) = crate::api::parse_uses_from_macos(value)
+            && wanted(tags)
+            && crate::index::uses_from_macos_needed(platform, since.as_deref())
+            && !names.contains(&name)
+        {
+            names.push(name);
         }
     }
     names
@@ -1961,6 +1955,33 @@ pub fn load_cask_json(config: &Config, full_name: &str, quiet: bool) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uses_from_macos_dependencies_count_on_linux() {
+        let record = serde_json::json!({
+            "stable_dependencies": ["apr", {"bison": [":build"]}],
+            "stable_uses_from_macos": [["libxml2"], [{"cyrus-sasl": ":build"}], [{"zlib": null, ":since": ":sonoma"}]],
+        });
+        let linux = crate::config::Platform {
+            os: crate::config::Os::Linux,
+            arch: crate::config::Arch::Arm64,
+            macos_version: None,
+        };
+        assert_eq!(
+            runtime_dependency_names(&record, &linux),
+            ["apr", "libxml2", "zlib"]
+        );
+        assert_eq!(
+            build_dependency_names(&record, &linux),
+            ["bison", "cyrus-sasl"]
+        );
+        let sonoma = crate::config::Platform {
+            os: crate::config::Os::Macos,
+            arch: crate::config::Arch::Arm64,
+            macos_version: Some((14, 0)),
+        };
+        assert_eq!(runtime_dependency_names(&record, &sonoma), ["apr"]);
+    }
+
     use super::*;
 
     #[test]
