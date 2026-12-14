@@ -260,3 +260,19 @@ fn ruby_regex_for_steps() {
     );
     assert!(ferment_rb::ruby_regex("a(?=b)", 0).is_err());
 }
+
+#[test]
+fn ranges() {
+    check(r#"(1..4).map { |i| i * 2 }.join(",")"#, "2,4,6,8");
+    check(r#"(1...4).to_a.size.to_s"#, "3");
+    check(r#""abcdef"[1..3]"#, "bcd");
+    check(r#""abcdef"[2..]"#, "cdef");
+    check(r#""abcdef"[0...-2]"#, "abcd");
+    check(r#"[1, 2, 3, 4][1..-2].join"#, "23");
+    check(r#"(1..10).include?(10) ? "in" : "out""#, "in");
+    check(
+        r#"case 7 when 1..5 then "low" when 6.. then "high" end"#,
+        "high",
+    );
+    check(r#"(..3).cover?(-50) ? "yes" : "no""#, "yes");
+}

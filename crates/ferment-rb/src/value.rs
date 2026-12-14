@@ -31,6 +31,8 @@ pub(crate) enum Value<'a> {
     Module(&'static str),
     /// `Formula["name"]`: another formula, known only by name.
     FormulaRef(Rc<str>),
+    /// `lo..hi` or `lo...hi` (exclusive); nil ends are endless.
+    Range(Rc<(Value<'a>, Value<'a>, bool)>),
     /// A class or module the formula's files define.
     Class(Rc<str>),
     /// `resource("name")` during install.
@@ -148,6 +150,7 @@ impl<'a> Value<'a> {
             Value::FormulaRef(_) => "Formula",
             Value::Resource(_) => "Resource",
             Value::Class(_) => "Class",
+            Value::Range(_) => "Range",
             Value::Venv(_) => "Virtualenv",
             Value::Match(_) => "MatchData",
             Value::Inreplace(_) => "String",
@@ -172,6 +175,12 @@ impl<'a> Value<'a> {
             Value::Path(p) => p.to_string_lossy().into_owned(),
             Value::Venv(venv) => venv.0.to_string_lossy().into_owned(),
             Value::Match(m) => m.groups[0].clone().unwrap_or_default(),
+            Value::Range(r) => format!(
+                "{}{}{}",
+                r.0.to_s(),
+                if r.2 { "..." } else { ".." },
+                r.1.to_s()
+            ),
             Value::Inreplace(s) => s.borrow().clone(),
             Value::Module(m) => m.to_string(),
             Value::Array(_) | Value::Hash(_) => self.inspect(),

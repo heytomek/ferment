@@ -647,6 +647,17 @@ impl<'a> Interp<'a> {
                 self.in_sclass = saved;
                 r.map(|_| Value::Nil)
             }
+            Kind::Range { lo, hi, exclusive } => {
+                let lo = match lo {
+                    Some(n) => self.eval(n, scope)?,
+                    None => Value::Nil,
+                };
+                let hi = match hi {
+                    Some(n) => self.eval(n, scope)?,
+                    None => Value::Nil,
+                };
+                Ok(Value::Range(Rc::new((lo, hi, *exclusive))))
+            }
             Kind::Magic(which) => {
                 if self.file.as_os_str().is_empty() {
                     return Err(unsupported(
@@ -872,6 +883,7 @@ impl<'a> Interp<'a> {
     fn case_eq(&mut self, pattern: &Value<'a>, v: &Value<'a>) -> bool {
         match pattern {
             Value::Module(m) => v.type_name() == *m,
+            Value::Range(range) => range_covers(range, v),
             Value::Regex(src) if matches!(v, Value::Str(_) | Value::Sym(_)) => {
                 let src = src.clone();
                 let subject = Value::str(v.to_s());
@@ -884,6 +896,42 @@ impl<'a> Interp<'a> {
             }
             _ => pattern.eq_value(v),
         }
+    }
+
+    /// Methods of a Range: membership directly, everything else on the
+    /// integers it holds (as an Array).
+    fn range_method(
+        &mut self,
+        range: &Rc<(Value<'a>, Value<'a>, bool)>,
+        name: &str,
+        args: Args<'a>,
+        line: usize,
+    ) -> R<'a> {
+        let (lo, hi, exclusive) = (&range.0, &range.1, range.2);
+        match name {
+            "include?" | "cover?" | "member?" | "===" => {
+                let v = args.pos.first().cloned().unwrap_or(Value::Nil);
+                return Ok(Value::Bool(range_covers(range, &v)));
+            }
+            "begin" | "first" if args.pos.is_empty() => return Ok(lo.clone()),
+            "end" => return Ok(hi.clone()),
+            "exclude_end?" => return Ok(Value::Bool(exclusive)),
+            _ => {}
+        }
+        let (Value::Int(start), Value::Int(end)) = (lo, hi) else {
+            return Err(unsupported(
+                line,
+                &format!("`Range#{name}` on {}", Value::Range(range.clone()).to_s()),
+                "include?, cover?, ===, begin, end; other methods on integer ranges with both ends",
+            ));
+        };
+        let end = if exclusive { *end - 1 } else { *end };
+        if end - start > 1_000_000 {
+            return Err(invalid(line, "a range of more than a million integers"));
+        }
+        let items: Vec<Value<'a>> = (*start..=end).map(Value::Int).collect();
+        let name = if name == "entries" { "to_a" } else { name };
+        self.call_method(Value::array(items), name, args, line)
     }
 
     /// `super` inside a method: the definition the current one replaced,
@@ -1574,6 +1622,10 @@ impl<'a> Interp<'a> {
                 let n = n.clone();
                 self.resource_method(&n, name, args, line)
             }
+            Value::Range(range) if !matches!(name, "to_s" | "inspect" | "class" | "is_a?") => {
+                let range = range.clone();
+                self.range_method(&range, name, args, line)
+            }
             Value::Class(class)
                 if !matches!(name, "to_s" | "name" | "inspect" | "==" | "class") =>
             {
@@ -1739,6 +1791,15 @@ impl<'a> Interp<'a> {
         {
             let src = src.clone();
             return self.string_regex_method(&recv, &src, name, args, line);
+        }
+        if matches!(name, "[]" | "slice")
+            && let Some(Value::Range(range)) = args.pos.first()
+        {
+            let chars: Vec<char> = recv.to_s().chars().collect();
+            return Ok(match range_bounds(range, chars.len()) {
+                Some((start, end)) => Value::str(chars[start..end].iter().collect::<String>()),
+                None => Value::Nil,
+            });
         }
         let s = recv.to_s();
         let arg = |i: usize| args.pos.get(i).cloned().unwrap_or(Value::Nil);
@@ -2119,6 +2180,15 @@ impl<'a> Interp<'a> {
         let Value::Array(arr) = &recv else {
             unreachable!("array_method on non-array")
         };
+        if matches!(name, "[]" | "slice")
+            && let Some(Value::Range(range)) = args.pos.first()
+        {
+            let items = arr.borrow();
+            return Ok(match range_bounds(range, items.len()) {
+                Some((start, end)) => Value::array(items[start..end].to_vec()),
+                None => Value::Nil,
+            });
+        }
         let items: Vec<Value<'a>> = arr.borrow().clone();
         let arg0 = args.pos.first().cloned().unwrap_or(Value::Nil);
         let block = args.block.clone();
@@ -3359,4 +3429,60 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Whether a Range covers a value (Integers, Floats and Strings).
+pub(crate) fn range_covers(range: &(Value<'_>, Value<'_>, bool), v: &Value<'_>) -> bool {
+    use std::cmp::Ordering;
+    let number = |v: &Value<'_>| match v {
+        Value::Int(n) => Some(*n as f64),
+        Value::Float(f) => Some(*f),
+        _ => None,
+    };
+    let cmp = |a: &Value<'_>, b: &Value<'_>| -> Option<Ordering> {
+        match (a, b) {
+            (Value::Int(x), Value::Int(y)) => Some(x.cmp(y)),
+            (Value::Str(x), Value::Str(y)) => Some(x.cmp(y)),
+            _ => number(a)?.partial_cmp(&number(b)?),
+        }
+    };
+    let above = match &range.0 {
+        Value::Nil => true,
+        lo => cmp(v, lo).is_some_and(|o| o != Ordering::Less),
+    };
+    let below = match &range.1 {
+        Value::Nil => true,
+        hi => cmp(v, hi).is_some_and(|o| {
+            if range.2 {
+                o == Ordering::Less
+            } else {
+                o != Ordering::Greater
+            }
+        }),
+    };
+    above && below
+}
+
+/// `[start, end)` element bounds of `str[range]` / `ary[range]`, with Ruby's
+/// negative and endless ends; `None` when the start is out of range.
+pub(crate) fn range_bounds(
+    range: &(Value<'_>, Value<'_>, bool),
+    len: usize,
+) -> Option<(usize, usize)> {
+    let len = len as i64;
+    let at = |v: &Value<'_>, default: i64| match v {
+        Value::Int(n) if *n < 0 => n + len,
+        Value::Int(n) => *n,
+        _ => default,
+    };
+    let start = at(&range.0, 0);
+    let mut end = at(&range.1, len - 1);
+    if !matches!(range.1, Value::Nil) && range.2 {
+        end -= 1;
+    }
+    if start < 0 || start > len {
+        return None;
+    }
+    let end = (end + 1).clamp(start, len);
+    Some((start as usize, end as usize))
 }

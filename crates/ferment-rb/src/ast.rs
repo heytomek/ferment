@@ -111,6 +111,12 @@ pub(crate) enum Kind {
         superclass: Option<Box<Node>>,
         body: Vec<Node>,
     },
+    /// `a..b`, `a...b`, `a..` and `..b`.
+    Range {
+        lo: Option<Box<Node>>,
+        hi: Option<Box<Node>>,
+        exclusive: bool,
+    },
     /// `module Name ... end`.
     Module {
         name: String,

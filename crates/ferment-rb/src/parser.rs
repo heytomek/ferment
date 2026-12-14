@@ -524,11 +524,35 @@ impl Parser {
         let lhs = self.binary(0)?;
         if self.at_op("..") || self.at_op("...") {
             let line = self.line();
+            let exclusive = self.at_op("...");
             self.advance();
-            self.binary(0)?;
-            return Ok(Node::new(Kind::Unsupported("ranges (`a..b`)".into()), line));
+            let hi = if self.range_ends_here() {
+                None
+            } else {
+                Some(Box::new(self.binary(0)?))
+            };
+            return Ok(Node::new(
+                Kind::Range {
+                    lo: Some(Box::new(lhs)),
+                    hi,
+                    exclusive,
+                },
+                line,
+            ));
         }
         Ok(lhs)
+    }
+
+    /// After `..`: an endless range ends at a closing bracket, a separator
+    /// or the end of the line.
+    fn range_ends_here(&self) -> bool {
+        matches!(
+            self.peek(),
+            Tok::Nl
+                | Tok::Eof
+                | Tok::Op(")" | "]" | "," | ";" | "}")
+                | Tok::Kw("then" | "do" | "end")
+        )
     }
 
     fn binary(&mut self, level: usize) -> R<Node> {
@@ -1252,10 +1276,11 @@ impl Parser {
                 r?;
                 Kind::Unsupported("lambdas (`->`)".into())
             }
-            Tok::Op("..") | Tok::Op("...") => {
-                self.binary(0)?;
-                Kind::Unsupported("ranges (`..`)".into())
-            }
+            Tok::Op(op @ (".." | "...")) => Kind::Range {
+                lo: None,
+                hi: Some(Box::new(self.binary(0)?)),
+                exclusive: op == "...",
+            },
             Tok::Kw(kw) => return self.keyword(kw, line, spaced),
             Tok::Label(name) => {
                 return Err(Error::new(
