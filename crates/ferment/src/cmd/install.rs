@@ -20,6 +20,7 @@ fn options(ctx: &Ctx, args: &mut Args) -> InstallOptions {
         verbose: ctx.verbose,
         quiet: ctx.quiet,
         timings: ctx.debug,
+        for_dependent: false,
     };
     // Flags brew accepts that change nothing for a bottle install.
     args.flag(&[
@@ -158,6 +159,8 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
         if !deps.is_empty() && !options.ignore_dependencies {
             let dep_options = InstallOptions {
                 as_dependency: true,
+                for_dependent: true,
+                force: false,
                 ..options.clone()
             };
             code |= run_formulae(ctx, &deps, Mode::Install, &dep_options)?;
@@ -177,6 +180,9 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
             _ => version.to_owned(),
         };
         if installed.iter().any(|keg| keg.version == version) && !options.force {
+            if options.for_dependent {
+                continue;
+            }
             ui::warn(&format!(
                 "{name} {version} is already installed and up-to-date.\nTo reinstall {version}, run:\n  fm reinstall {name}"
             ));
@@ -244,6 +250,9 @@ pub(super) fn run_formulae(
     let index = ctx.index()?;
     let plan = install::plan(&config, index, names, mode, options)?;
     for (name, version) in &plan.up_to_date {
+        if options.for_dependent {
+            continue;
+        }
         if mode == Mode::Upgrade {
             ui::warn(&format!("{name} {version} already installed"));
         } else {

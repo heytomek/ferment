@@ -1601,6 +1601,103 @@ impl<'a> Interp<'a> {
                 }
                 out
             }
+            "std_npm_args" => {
+                // brew's Language::Node.std_npm_install_args / local_npm_install_args.
+                let ignore_scripts = args.kw("ignore_scripts").is_none_or(|v| v.truthy());
+                let prefix = match args.kw("prefix") {
+                    Some(Value::Nil) | Some(Value::Bool(false)) => None,
+                    Some(value) => Some(value.to_s()),
+                    None => Some(path(self, "libexec")),
+                };
+                let node_bin = self.prefix.join("opt/node/libexec/bin");
+                if node_bin.is_dir() {
+                    let current = self.env_get("PATH").unwrap_or_default();
+                    let node_bin = node_bin.to_string_lossy().into_owned();
+                    if !current.split(':').any(|dir| dir == node_bin) {
+                        self.env_set("PATH".into(), format!("{node_bin}:{current}"));
+                    }
+                }
+                let cache = self.env_get("HOMEBREW_CACHE").unwrap_or_default();
+                let mut security = vec![
+                    "--min-release-age=1".to_string(),
+                    format!("--cache={cache}/npm_cache"),
+                ];
+                if ignore_scripts {
+                    security.push("--ignore-scripts".into());
+                }
+                match prefix {
+                    None => {
+                        let mut out =
+                            vec!["--loglevel=silly".to_string(), "--build-from-source".into()];
+                        out.extend(security);
+                        out
+                    }
+                    Some(prefix) => {
+                        // Pack the package first, without its prepare/prepack/postpack scripts.
+                        let manifest = self.cwd.join("package.json");
+                        if let Ok(text) = std::fs::read_to_string(&manifest) {
+                            let mut json: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+                                invalid(line, format!("package.json in {} does not parse ({error}); fix the source or the formula", self.cwd.display()))
+                            })?;
+                            let removed = json
+                                .get_mut("scripts")
+                                .and_then(serde_json::Value::as_object_mut)
+                                .map(|scripts| {
+                                    ["prepare", "prepack", "postpack"]
+                                        .iter()
+                                        .filter(|key| scripts.remove(**key).is_some())
+                                        .count()
+                                })
+                                .unwrap_or(0);
+                            if removed > 0 {
+                                let pretty = serde_json::to_string_pretty(&json).unwrap_or(text);
+                                std::fs::write(&manifest, pretty).map_err(|error| {
+                                    invalid(
+                                        line,
+                                        format!(
+                                            "could not rewrite {}: {error}",
+                                            manifest.display()
+                                        ),
+                                    )
+                                })?;
+                            }
+                        }
+                        let (output, ok) = self.run_command(
+                            &[
+                                Value::str("npm"),
+                                Value::str("pack"),
+                                Value::str("--ignore-scripts"),
+                            ],
+                            &[],
+                            true,
+                            line,
+                        )?;
+                        let pack = output
+                            .lines()
+                            .last()
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .to_owned();
+                        if !ok || pack.is_empty() {
+                            return Err(crate::interp::fail(
+                                ErrorKind::Command,
+                                line,
+                                format!("npm failed to pack {}", self.cwd.display()),
+                            ));
+                        }
+                        let _ = std::fs::create_dir_all(PathBuf::from(&prefix).join("lib"));
+                        let mut out = vec![
+                            "--loglevel=silly".to_string(),
+                            "--global".into(),
+                            "--build-from-source".into(),
+                        ];
+                        out.extend(security);
+                        out.push(format!("--prefix={prefix}"));
+                        out.push(format!("{}/{pack}", self.cwd.display()));
+                        out
+                    }
+                }
+            }
             "std_zig_args" => {
                 let prefix = kw_text("prefix").unwrap_or_else(|| path(self, "prefix"));
                 let mode = kw_text("release_mode").unwrap_or_else(|| "fast".into());
@@ -1626,7 +1723,7 @@ impl<'a> Interp<'a> {
                 return Err(unsupported(
                     line,
                     &format!("`{name}`"),
-                    "std_configure_args, std_cmake_args, std_cargo_args, std_go_args, std_meson_args, std_pip_args, std_cabal_v2_args, std_zig_args",
+                    "std_configure_args, std_cmake_args, std_cargo_args, std_go_args, std_meson_args, std_npm_args, std_pip_args, std_cabal_v2_args, std_zig_args",
                 ));
             }
         };

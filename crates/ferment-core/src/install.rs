@@ -34,6 +34,9 @@ pub struct InstallOptions {
     pub quiet: bool,
     /// Print per-phase timings to standard error (`--debug`).
     pub timings: bool,
+    /// Installing the dependencies of another package: an up-to-date
+    /// dependency is not reported, as brew does not report it.
+    pub for_dependent: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -418,7 +418,7 @@ impl std::fmt::Display for NotYetSupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} cannot be installed by this version of ferment: {}.\nferment installs bottles, prebuilt downloads and casks; building from source and the rest of tap Ruby are not implemented yet. Update ferment with `fm self-update` and try again later",
+            "{} cannot be installed by this version of ferment: {}.\nferment does not yet implement this part of Homebrew's formula language. Update ferment with `fm self-update` and try again, or report the formula",
             self.full_name, self.reason
         )
     }

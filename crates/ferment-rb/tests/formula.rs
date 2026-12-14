@@ -463,7 +463,7 @@ fn inline_formula_dependencies_license_and_bottle() {
 
 #[test]
 fn unsupported_construct_names_line_and_fix() {
-    let src = "class Demo < Formula\n  url \"https://x/demo-1.0.tgz\"\n  def install\n    system \"npm\", \"install\", *std_npm_args\n  end\nend\n";
+    let src = "class Demo < Formula\n  url \"https://x/demo-1.0.tgz\"\n  def install\n    system \"npm\", \"install\", *std_foo_args\n  end\nend\n";
     let def = load_formula(src, "demo", &mac_arm()).unwrap();
     let tmp = TempDir::new("unsupported");
     let ctx = install_context(&tmp.0, "demo", "1.0");
@@ -471,7 +471,7 @@ fn unsupported_construct_names_line_and_fix() {
     assert_eq!(err.kind, ErrorKind::Unsupported);
     assert_eq!(err.line, 4);
     let msg = err.to_string();
-    assert!(msg.starts_with("line 4: `std_npm_args`"), "{msg}");
+    assert!(msg.starts_with("line 4: `std_foo_args`"), "{msg}");
     assert!(
         msg.contains("not supported by ferment's Ruby subset"),
         "{msg}"
