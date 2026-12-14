@@ -126,11 +126,10 @@ pub fn tap_with(
     }
     let parent = dir.parent().context("a tap path has no parent")?;
     std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    let status = Command::new("git")
+    let status = crate::http::git_command(paths)
         .args(["clone", "--origin=origin", "--template=", "--config", "core.fsmonitor=false", "--quiet", "--end-of-options"])
         .arg(&remote)
         .arg(&dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .status()
         .with_context(|| "run git to clone the tap. Install git (Xcode Command Line Tools on macOS) and try again".to_owned())?;
     if !status.success() {
@@ -654,8 +653,8 @@ impl GitRef {
 fn fetch_git(config: &Config, name: &str, url: &str, git_ref: GitRef) -> Result<PathBuf> {
     let cache = config.paths.cache.join(format!("{name}--git"));
     let git = |args: &[&str], dir: Option<&Path>| -> Result<String> {
-        let mut command = Command::new("git");
-        command.args(args).env("GIT_TERMINAL_PROMPT", "0");
+        let mut command = crate::http::git_command(&config.paths);
+        command.args(args);
         if let Some(dir) = dir {
             command.current_dir(dir);
         }
@@ -1877,11 +1876,10 @@ pub fn update_all(paths: &Paths) -> (Vec<String>, Vec<String>) {
                             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
                     };
                     let before = head(&dir);
-                    let output = Command::new("git")
+                    let output = crate::http::git_command(paths)
                         .arg("-C")
                         .arg(&dir)
                         .args(["pull", "--quiet", "--ff-only"])
-                        .env("GIT_TERMINAL_PROMPT", "0")
                         .output();
                     let after = head(&dir);
                     (

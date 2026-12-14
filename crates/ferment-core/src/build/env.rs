@@ -140,6 +140,14 @@ pub fn build_environment(
                 && key != "HOMEBREW_PATH"
         })
         .collect();
+    // git in a build (git sources, Go and Cargo git dependencies) verifies
+    // TLS with the certificates the OS trusts, as ferment's own git does.
+    if let Some(file) = crate::http::git_ca_file(paths) {
+        env.push((
+            "GIT_SSL_CAINFO".to_owned(),
+            file.to_string_lossy().into_owned(),
+        ));
+    }
     let mut set = |key: &str, value: String| {
         env.retain(|(k, _)| k != key);
         env.push((key.to_owned(), value));

@@ -207,6 +207,70 @@ pub fn build(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The certificates the operating system trusts for TLS servers, as PEM: on
+/// macOS the keychain roots and admin-installed certificates (MDM profiles,
+/// corporate proxies) that pass the same checks as [`build`]; on Linux the
+/// system CA bundle. Tools with their own TLS stack, such as git, use it.
+pub fn os_trusted_pem() -> Result<Vec<u8>> {
+    let mut bundle = Bundle::default();
+    if cfg!(target_os = "macos") {
+        let keychains = [
+            (
+                "/System/Library/Keychains/SystemRootCertificates.keychain",
+                "basic",
+            ),
+            ("/Library/Keychains/System.keychain", "ssl"),
+        ];
+        for (keychain, purpose) in keychains {
+            let output = Command::new("/usr/bin/security")
+                .args(["find-certificate", "-a", "-p", keychain])
+                .stderr(Stdio::null())
+                .output()
+                .context("run /usr/bin/security find-certificate")?;
+            ensure!(
+                output.status.success(),
+                "`security find-certificate -a -p {keychain}` failed with {}",
+                output.status
+            );
+            let blocks = split_certificates(&output.stdout)?;
+            let trusted: Vec<Option<Parsed>> = blocks
+                .par_iter()
+                .map(|block| {
+                    // A certificate this module cannot check is left out.
+                    let certificate = Parsed::new(block).ok()?;
+                    keychain_trusts(block, &certificate, purpose)
+                        .ok()?
+                        .then_some(certificate)
+                })
+                .collect();
+            for (block, certificate) in blocks.iter().zip(&trusted) {
+                if let Some(certificate) = certificate {
+                    bundle.append(block, certificate);
+                }
+            }
+        }
+    } else {
+        let system = [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+            "/etc/ssl/ca-bundle.pem",
+            "/etc/ssl/cert.pem",
+        ]
+        .into_iter()
+        .find_map(|path| std::fs::read(path).ok())
+        .context("no readable system CA bundle in /etc/ssl or /etc/pki")?;
+        bundle.text = system;
+        if !bundle.text.ends_with(b"\n") {
+            bundle.text.push(b'\n');
+        }
+    }
+    ensure!(
+        !bundle.text.is_empty(),
+        "the operating system trusts no certificates that ferment can read"
+    );
+    Ok(bundle.text)
+}
+
 /// The output bundle and the fingerprints already in it.
 #[derive(Default)]
 struct Bundle {
