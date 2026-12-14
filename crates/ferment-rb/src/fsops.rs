@@ -832,7 +832,9 @@ impl<'a> Interp<'a> {
                     Some(b) => self.abs(&self.arg_path(b, line, "a base directory")?),
                     None => self.cwd.clone(),
                 };
-                Ok(Value::str(base.join(p).to_string_lossy()))
+                Ok(Value::str(
+                    crate::interp::normalize(&base.join(p)).to_string_lossy(),
+                ))
             }
             (
                 "File",

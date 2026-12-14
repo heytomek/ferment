@@ -130,7 +130,10 @@ const DEP_TAG_ORDER: &[&str] = &["build", "test", "recommended", "optional", "no
 /// A loaded formula. It keeps the parsed file so that `run_install` and
 /// `caveats` can evaluate `def install` and `def caveats` later.
 pub struct FormulaDef {
-    program: Vec<Node>,
+    /// The formula file first, then the tap files it requires.
+    files: Vec<(PathBuf, Vec<Node>)>,
+    /// `Formulary.class_s(name)` when the formula file defines that class.
+    formula_class: Option<String>,
     name: String,
     host: Host,
     record: Json,
@@ -155,10 +158,145 @@ impl std::fmt::Debug for FormulaDef {
 /// Evaluate a formula file for `host`. `name` is the formula name (the file
 /// name without `.rb`), used by `pkgshare`, `doc`, `opt_prefix` and friends.
 pub fn load_formula(source: &str, name: &str, host: &Host) -> Result<FormulaDef, Error> {
+    load(source, None, name, host)
+}
+
+/// [`load_formula`] for the file at `file` in the tap at `tap_root`: the
+/// formula can `require` and `require_relative` the tap's own Ruby files,
+/// and `__dir__`/`__FILE__` work.
+pub fn load_formula_file(
+    source: &str,
+    file: &std::path::Path,
+    tap_root: &std::path::Path,
+    name: &str,
+    host: &Host,
+) -> Result<FormulaDef, Error> {
+    load(source, Some((file, tap_root)), name, host)
+}
+
+/// brew's `Formulary.class_s`: the class name a formula file must define.
+pub(crate) fn class_s(name: &str) -> String {
+    let mut chars = name.chars();
+    let capitalized: String = match chars.next() {
+        Some(first) => first
+            .to_uppercase()
+            .chain(chars.flat_map(char::to_lowercase))
+            .collect(),
+        None => String::new(),
+    };
+    let mut out = String::new();
+    let mut upper_next = false;
+    for c in capitalized.chars() {
+        if matches!(c, '-' | '_' | '.' | ' ' | '\t' | '\n') && !upper_next {
+            upper_next = true;
+            continue;
+        }
+        if upper_next {
+            if c.is_ascii_alphanumeric() {
+                out.extend(c.to_uppercase());
+                upper_next = false;
+                continue;
+            }
+            out.push('-');
+            upper_next = false;
+        }
+        out.push(c);
+    }
+    let out = out.replace('+', "x");
+    // `(.)@(\d)` -> `\1AT\2`, first occurrence.
+    match out.char_indices().find(|(i, c)| {
+        *c == '@' && *i > 0 && out[i + 1..].starts_with(|d: char| d.is_ascii_digit())
+    }) {
+        Some((i, _)) => format!("{}AT{}", &out[..i], &out[i + 1..]),
+        None => out,
+    }
+}
+
+/// Paths the Ruby file `source` (at `file`) requires by a literal path
+/// relative to its own directory.
+fn required_paths(source: &str, file: &std::path::Path) -> Vec<PathBuf> {
+    const PATTERNS: &[&str] = &[
+        r#"require_relative\s*\(?\s*["']([^"'#\n]+)["']"#,
+        r#"require\s*\(?\s*File\.expand_path\(\s*["']([^"'#\n]+)["']\s*,\s*(?:__dir__|File\.dirname\(\s*__FILE__\s*\))\s*\)"#,
+        r#"require\s*\(?\s*File\.join\(\s*(?:__dir__|File\.dirname\(\s*__FILE__\s*\))\s*,\s*["']([^"'#\n]+)["']"#,
+        r#"require\s*\(?\s*["']#\{__dir__\}/([^"'\n]+)["']"#,
+    ];
+    let base = file.parent().unwrap_or(file);
+    let mut out = Vec::new();
+    // `File.expand_path("../x", __FILE__)` is relative to the file itself.
+    let from_file = regex::Regex::new(
+        r#"require\s*\(?\s*File\.expand_path\(\s*["']([^"'#\n]+)["']\s*,\s*__FILE__\s*\)"#,
+    )
+    .expect("require pattern");
+    for caps in from_file.captures_iter(source) {
+        let mut path = crate::interp::normalize(&file.join(&caps[1]));
+        if path.extension().is_none() {
+            path.set_extension("rb");
+        }
+        out.push(path);
+    }
+    for pattern in PATTERNS {
+        let re = regex::Regex::new(pattern).expect("require pattern");
+        for caps in re.captures_iter(source) {
+            let mut path = crate::interp::normalize(&base.join(&caps[1]));
+            if path.extension().is_none() {
+                path.set_extension("rb");
+            }
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn load(
+    source: &str,
+    file: Option<(&std::path::Path, &std::path::Path)>,
+    name: &str,
+    host: &Host,
+) -> Result<FormulaDef, Error> {
     let program = parse(source)?;
+    let expected = class_s(name);
+    let formula_class = program
+        .iter()
+        .any(|node| matches!(&node.kind, crate::ast::Kind::Class { name, .. } if *name == expected))
+        .then_some(expected);
+    let mut files: Vec<(PathBuf, Vec<Node>)> = vec![(
+        file.map(|(f, _)| crate::interp::normalize(f))
+            .unwrap_or_default(),
+        program,
+    )];
+    if let Some((main, tap_root)) = file {
+        // The tap's own files only, at most 64 of them.
+        let root = std::fs::canonicalize(tap_root).unwrap_or_else(|_| tap_root.to_path_buf());
+        let mut queue = required_paths(source, main);
+        while let Some(path) = queue.pop() {
+            if files.len() >= 64 || files.iter().any(|(p, _)| *p == path) {
+                continue;
+            }
+            let inside = std::fs::canonicalize(&path).is_ok_and(|real| real.starts_with(&root));
+            let Ok(text) = std::fs::read_to_string(&path)
+                .map_err(|_| ())
+                .and_then(|t| inside.then_some(t).ok_or(()))
+            else {
+                continue;
+            };
+            let parsed = parse(&text).map_err(|mut e| {
+                e.message = format!("{}: {}", path.display(), e.message);
+                e
+            })?;
+            queue.extend(required_paths(&text, &path));
+            files.push((path, parsed));
+        }
+    }
     let mut it = Interp::new(host, name, Dsl::Formula(Box::default()), None);
+    it.files = files
+        .iter()
+        .map(|(p, body)| (p.clone(), body.as_slice()))
+        .collect();
+    it.file = files[0].0.clone();
+    it.formula_class = formula_class.clone();
     let scope = Scope::root();
-    it.eval_body(&program, &scope)
+    it.eval_body(&files[0].1, &scope)
         .map_err(|f| f.into_error(0))?;
     let Dsl::Formula(st) = &mut it.dsl else {
         unreachable!("formula DSL")
@@ -217,7 +355,8 @@ pub fn load_formula(source: &str, name: &str, host: &Host) -> Result<FormulaDef,
         has_fetch,
         resources: st.resources.clone(),
         record,
-        program,
+        files,
+        formula_class,
     })
 }
 
@@ -588,8 +727,15 @@ impl FormulaDef {
             Dsl::Formula(Box::default()),
             Some(ctx),
         );
+        it.files = self
+            .files
+            .iter()
+            .map(|(p, body)| (p.clone(), body.as_slice()))
+            .collect();
+        it.file = self.files[0].0.clone();
+        it.formula_class = self.formula_class.clone();
         let scope = Scope::root();
-        it.eval_body(&self.program, &scope)
+        it.eval_body(&self.files[0].1, &scope)
             .map_err(|f| f.into_error(0))?;
         Ok(it)
     }
@@ -645,7 +791,7 @@ impl FormulaDef {
         };
         let line = match &m {
             Method::Proc(c) => c.line,
-            Method::Def(..) => 0,
+            Method::Def(..) | Method::Reader(_) | Method::Writer(_) => 0,
         };
         it.call_user(method, m, Args::default(), line)
             .map(|_| ())
@@ -1214,14 +1360,40 @@ impl<'a> Interp<'a> {
                 | "include"
                 | "extend"
                 | "private"
+                | "delegate"
+                | "sig"
+                | "abstract!"
+                | "interface!"
+                | "sealed!"
+                | "pypi_packages"
+                | "private_constant"
                 | "protected"
                 | "public"
-                | "attr_reader"
-                | "attr_accessor"
                 | "preserve_rpath"
                 | "link_overwrite?"
                 | "bottle_prefix"
                 | "autobump?" => {}
+                "name" if self.class_context => {
+                    let class = self.current_class.clone().unwrap_or_default();
+                    return Ok(Some(Value::str(class)));
+                }
+                "attr_reader" | "attr_writer" | "attr_accessor" => {
+                    for attr in &args.pos {
+                        let attr = attr.to_s();
+                        let ivar: Rc<str> = format!("@{attr}").into();
+                        let table = if self.in_sclass() {
+                            &mut self.smethods
+                        } else {
+                            &mut self.methods
+                        };
+                        if name != "attr_writer" {
+                            table.insert(attr.clone(), Method::Reader(ivar.clone()));
+                        }
+                        if name != "attr_reader" {
+                            table.insert(format!("{attr}="), Method::Writer(ivar));
+                        }
+                    }
+                }
                 "name" | "full_name" => return Ok(Some(Value::str(&self.name))),
                 "pkg_version" => {
                     let rev = self.fstate().revision;

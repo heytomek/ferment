@@ -1357,9 +1357,9 @@ impl Parser {
                     self.scopes.push((Vec::new(), true));
                     let r = self.stmts(&["end"]);
                     self.scopes.pop();
-                    r?;
+                    let body = r?;
                     self.expect_kw("end", line)?;
-                    return Ok(Node::new(Kind::Unsupported("`class << self`".into()), line));
+                    return Ok(Node::new(Kind::SClass(body), line));
                 }
                 let mut name = match self.advance() {
                     Tok::Const(n) => n,
@@ -1444,7 +1444,9 @@ impl Parser {
                     _ => Kind::Break(value),
                 }
             }
-            "yield" | "super" => {
+            // `super` is a call the interpreter sends to the overridden method.
+            "super" => return self.call_rest(None, kw.to_string(), line, false),
+            "yield" => {
                 self.call_rest(None, kw.to_string(), line, false)?;
                 Kind::Unsupported(format!("`{kw}`"))
             }
@@ -1470,9 +1472,10 @@ impl Parser {
                 }
                 Kind::Unsupported(format!("`{kw}`"))
             }
-            "__FILE__" | "__LINE__" | "__dir__" | "__method__" => {
-                Kind::Unsupported(format!("`{kw}`"))
-            }
+            "__FILE__" => Kind::Magic("__FILE__"),
+            "__dir__" => Kind::Magic("__dir__"),
+            "__LINE__" => Kind::Int(line as i64),
+            "__method__" => Kind::Unsupported(format!("`{kw}`")),
             "not" => {
                 let e = self.expr()?;
                 Kind::Not(Box::new(e))

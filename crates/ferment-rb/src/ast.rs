@@ -111,6 +111,10 @@ pub(crate) enum Kind {
         superclass: Option<Box<Node>>,
         body: Vec<Node>,
     },
+    /// `class << self ... end`: class methods.
+    SClass(Vec<Node>),
+    /// `__dir__` or `__FILE__`.
+    Magic(&'static str),
     Return(Option<Box<Node>>),
     Next(Option<Box<Node>>),
     Break(Option<Box<Node>>),

@@ -3,7 +3,7 @@
 //! modules and hook in through [`Interp::call_fn`].
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use crate::ast::{Kind, Node, Param};
@@ -106,6 +106,19 @@ impl<'a> Args<'a> {
 pub(crate) enum Method<'a> {
     Def(&'a [Param], &'a [Node]),
     Proc(Rc<Closure<'a>>),
+    /// `attr_reader`: returns the instance variable.
+    Reader(Rc<str>),
+    /// `attr_writer`: sets the instance variable.
+    Writer(Rc<str>),
+}
+
+/// A class of the formula file or of a file it requires.
+#[derive(Clone)]
+pub(crate) struct ClassDef<'a> {
+    pub superclass: Option<String>,
+    pub body: &'a [Node],
+    /// The file that defines it, for `__dir__` in its body.
+    pub file: PathBuf,
 }
 
 pub(crate) enum Dsl<'a> {
@@ -148,6 +161,28 @@ pub(crate) struct Interp<'a> {
     /// Inside `service do`, `bin` and friends point at `opt_prefix`.
     pub service_paths: bool,
     depth: usize,
+    /// The Ruby file being evaluated (`__FILE__`); empty when unknown.
+    pub file: PathBuf,
+    /// Files of the tap that the formula requires, parsed with it.
+    pub files: Vec<(PathBuf, &'a [Node])>,
+    loaded: Vec<PathBuf>,
+    /// Classes defined so far, by name.
+    pub classes: HashMap<String, ClassDef<'a>>,
+    /// The formula's class name (`Formulary.class_s`) when the main file
+    /// defines it; else the main file's class that descends from Formula.
+    pub formula_class: Option<String>,
+    /// The class whose body or class method runs (`name` there is its name).
+    pub current_class: Option<String>,
+    /// Class methods (`def self.x`, `class << self`).
+    pub smethods: HashMap<String, Method<'a>>,
+    pub(crate) in_sclass: bool,
+    /// A class method runs: `name` is the class name, class methods first.
+    pub class_context: bool,
+    /// Definitions a later `def` of the same name replaced, for `super`.
+    supers: HashMap<String, Vec<Method<'a>>>,
+    /// The running methods: name, `super` depth and positional arguments.
+    super_stack: Vec<(String, usize, Vec<Value<'a>>)>,
+    pending_super_level: Option<usize>,
 }
 
 const STRING_METHODS: &str = "to_s, to_sym, to_i, to_f, length, size, empty?, include?, start_with?, end_with?, sub, gsub, split, strip, lstrip, rstrip, chomp, delete_prefix, delete_suffix, downcase, upcase, capitalize, tr, lines, each_line, chars, +, *, %, ==, <=>, [], index, reverse, ljust, rjust, match?, present?, blank?";
@@ -191,6 +226,18 @@ impl<'a> Interp<'a> {
             collector: Collector::None,
             service_paths: false,
             depth: 0,
+            file: PathBuf::new(),
+            files: Vec::new(),
+            loaded: Vec::new(),
+            classes: HashMap::new(),
+            formula_class: None,
+            current_class: None,
+            smethods: HashMap::new(),
+            in_sclass: false,
+            class_context: false,
+            supers: HashMap::new(),
+            super_stack: Vec::new(),
+            pending_super_level: None,
         }
     }
 
@@ -543,8 +590,43 @@ impl<'a> Interp<'a> {
                 Ok(Value::Nil)
             }
             Kind::Def { name, params, body } => {
-                self.methods.insert(name.clone(), Method::Def(params, body));
-                Ok(Value::sym(name))
+                let (class_method, plain) = match name.strip_prefix("self.") {
+                    Some(plain) => (true, plain),
+                    None => (self.in_sclass, name.as_str()),
+                };
+                let table = if class_method {
+                    &mut self.smethods
+                } else {
+                    &mut self.methods
+                };
+                if let Some(old) = table.insert(plain.to_owned(), Method::Def(params, body)) {
+                    self.supers.entry(plain.to_owned()).or_default().push(old);
+                }
+                Ok(Value::sym(plain))
+            }
+            Kind::SClass(body) => {
+                let saved = std::mem::replace(&mut self.in_sclass, true);
+                let r = self.eval_body(body, &Scope::root());
+                self.in_sclass = saved;
+                r.map(|_| Value::Nil)
+            }
+            Kind::Magic(which) => {
+                if self.file.as_os_str().is_empty() {
+                    return Err(unsupported(
+                        line,
+                        &format!("`{which}` in a formula read without its file"),
+                        "",
+                    ));
+                }
+                Ok(Value::str(match *which {
+                    "__dir__" => self
+                        .file
+                        .parent()
+                        .unwrap_or(&self.file)
+                        .to_string_lossy()
+                        .into_owned(),
+                    _ => self.file.to_string_lossy().into_owned(),
+                }))
             }
             Kind::Class {
                 name,
@@ -767,31 +849,192 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// `super` inside a method: the definition the current one replaced,
+    /// with the same arguments when `super` passes none.
+    fn call_super(&mut self, args: Args<'a>, line: usize) -> R<'a> {
+        let Some((name, level, current)) = self.super_stack.last().cloned() else {
+            return Err(invalid(line, "`super` outside a method"));
+        };
+        let chain = self.supers.get(&name).cloned().unwrap_or_default();
+        let Some(m) = chain
+            .len()
+            .checked_sub(level + 1)
+            .and_then(|i| chain.get(i).cloned())
+        else {
+            // The method replaced a built-in one (`initialize`, `caveats`, ...).
+            return Ok(Value::Nil);
+        };
+        let args = if args.pos.is_empty() && args.kw.is_none() && args.block.is_none() {
+            Args {
+                pos: current,
+                ..Args::default()
+            }
+        } else {
+            args
+        };
+        self.pending_super_level = Some(level + 1);
+        self.call_user(&name, m, args, line)
+    }
+
+    /// Whether `class` is Formula or descends from it through known classes.
+    fn descends_from_formula(&self, class: &str) -> bool {
+        let mut current = class.to_owned();
+        for _ in 0..32 {
+            if current == "Formula" {
+                return true;
+            }
+            match self
+                .classes
+                .get(&current)
+                .and_then(|c| c.superclass.clone())
+            {
+                Some(parent) => current = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
     fn eval_class(
         &mut self,
         name: &str,
         superclass: Option<&'a Node>,
         body: &'a [Node],
-        line: usize,
+        _line: usize,
         _scope: &Shared<Scope<'a>>,
     ) -> R<'a> {
-        let is_formula = matches!(
-            superclass.map(|s| &s.kind),
-            Some(Kind::Const { scope: None, name }) if name == "Formula"
+        let superclass = superclass.and_then(|s| match &s.kind {
+            Kind::Const { scope: None, name } => Some(name.clone()),
+            Kind::Const {
+                scope: Some(_),
+                name,
+            } => Some(name.clone()),
+            _ => None,
+        });
+        let short = name.rsplit("::").next().unwrap_or(name).to_owned();
+        self.classes.insert(
+            short.clone(),
+            ClassDef {
+                superclass: superclass.clone(),
+                body,
+                file: self.file.clone(),
+            },
         );
-        if !is_formula || !matches!(self.dsl, Dsl::Formula(_)) {
-            return Err(unsupported(
-                line,
-                &format!("`class {name}`"),
-                "one `class Name < Formula` per formula file",
-            ));
+        if !matches!(self.dsl, Dsl::Formula(_))
+            || !superclass
+                .as_deref()
+                .is_some_and(|s| self.descends_from_formula(s))
+        {
+            // Helper classes (base formulae, download strategies) are recorded.
+            return Ok(Value::Nil);
+        }
+        let is_formula = match &self.formula_class {
+            Some(expected) => *expected == short,
+            None => self.loaded.is_empty() || self.file == self.main_file(),
+        };
+        if !is_formula {
+            return Ok(Value::Nil);
         }
         if let Dsl::Formula(st) = &mut self.dsl {
-            st.class_name = Some(name.to_string());
+            st.class_name = Some(short.clone());
         }
-        let class_scope = Scope::root();
-        self.eval_body(body, &class_scope)?;
+        // Ancestor bodies first (root to leaf), then this class's own.
+        let mut chain = vec![short.clone()];
+        let mut current = superclass;
+        while let Some(parent) = current.filter(|p| p != "Formula") {
+            if chain.contains(&parent) {
+                break;
+            }
+            current = self.classes.get(&parent).and_then(|c| c.superclass.clone());
+            chain.push(parent);
+        }
+        let saved_class = self.current_class.replace(short);
+        for class in chain.iter().rev() {
+            let Some(def) = self.classes.get(class).cloned() else {
+                continue;
+            };
+            let saved_file = std::mem::replace(&mut self.file, def.file);
+            let r = self.eval_body(def.body, &Scope::root());
+            self.file = saved_file;
+            if let Err(error) = r {
+                self.current_class = saved_class;
+                return Err(error);
+            }
+        }
+        self.current_class = saved_class.or_else(|| chain.first().cloned());
+        // brew instantiates the class: a tap's `initialize(name, path, spec, ...)` runs.
+        if let Some(init) = self.methods.get("initialize").cloned() {
+            let args = Args {
+                pos: vec![
+                    Value::str(&self.name),
+                    Value::str(self.file.to_string_lossy()),
+                    Value::sym("stable"),
+                ],
+                ..Args::default()
+            };
+            self.call_user("initialize", init, args, _line)?;
+        }
         Ok(Value::Nil)
+    }
+
+    pub(crate) fn in_sclass(&self) -> bool {
+        self.in_sclass
+    }
+
+    /// The formula's own file (the first file evaluated).
+    fn main_file(&self) -> PathBuf {
+        self.files
+            .first()
+            .map(|(p, _)| p.clone())
+            .unwrap_or_default()
+    }
+
+    /// `require` / `require_relative` of a file of the tap: evaluate it once.
+    /// Library requires (`"formula"`, `"json"`, ...) do nothing.
+    fn require_file(&mut self, name: &str, target: &str, line: usize) -> R<'a> {
+        let base = self
+            .file
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let raw = if name == "require_relative"
+            || target.starts_with("./")
+            || target.starts_with("../")
+        {
+            base.join(target)
+        } else {
+            PathBuf::from(target)
+        };
+        let mut path = normalize(&raw);
+        if path.extension().is_none() {
+            path.set_extension("rb");
+        }
+        let found = self
+            .files
+            .iter()
+            .find(|(p, _)| *p == path)
+            .map(|(p, body)| (p.clone(), *body));
+        match found {
+            Some((file, body)) => {
+                if self.loaded.contains(&file) {
+                    return Ok(Value::Bool(false));
+                }
+                self.loaded.push(file.clone());
+                let saved_file = std::mem::replace(&mut self.file, file);
+                let r = self.eval_body(body, &Scope::root());
+                self.file = saved_file;
+                r.map(|_| Value::Bool(true))
+            }
+            None if name == "require_relative" || raw.is_absolute() => Err(unsupported(
+                line,
+                &format!(
+                    "`{name}` of {} (not a file of this tap, or not found when the formula was read)",
+                    path.display()
+                ),
+                "requiring the tap's own files by a literal path",
+            )),
+            None => Ok(Value::Bool(true)),
+        }
     }
 
     // ----- calls -----
@@ -897,14 +1140,25 @@ impl<'a> Interp<'a> {
                 format!("`{name}` recursed more than 200 levels deep"),
             ));
         }
+        let level = self.pending_super_level.take().unwrap_or(0);
         let r = match m {
             Method::Proc(c) => self.yield_block(&BlockArg::Closure(c), args.all(), line),
             Method::Def(params, body) => {
                 let scope = Scope::root();
-                match self.bind_method_params(name, params, args, &scope, line) {
+                self.super_stack
+                    .push((name.to_owned(), level, args.pos.clone()));
+                let r = match self.bind_method_params(name, params, args, &scope, line) {
                     Ok(()) => self.eval_body(body, &scope),
                     Err(e) => Err(e),
-                }
+                };
+                self.super_stack.pop();
+                r
+            }
+            Method::Reader(ivar) => Ok(self.ivars.get(&*ivar).cloned().unwrap_or(Value::Nil)),
+            Method::Writer(ivar) => {
+                let value = args.pos.into_iter().next().unwrap_or(Value::Nil);
+                self.ivars.insert(ivar.to_string(), value.clone());
+                Ok(value)
             }
         };
         self.depth -= 1;
@@ -1009,8 +1263,27 @@ impl<'a> Interp<'a> {
         if matches!(self.collector, Collector::Steps(_)) {
             return self.steps_fn(name, args, line);
         }
-        if let Some(m) = self.methods.get(name).cloned() {
-            return self.call_user(name, m, args, line);
+        if name == "super" {
+            return self.call_super(args, line);
+        }
+        // `self.class`: the formula and its class share one method table.
+        if name == "class" && args.pos.is_empty() {
+            return Ok(Value::SelfObj);
+        }
+        let (first, second) = if self.class_context {
+            (&self.smethods, &self.methods)
+        } else {
+            (&self.methods, &self.smethods)
+        };
+        let found = match first.get(name) {
+            Some(m) => Some((m.clone(), self.class_context)),
+            None => second.get(name).map(|m| (m.clone(), !self.class_context)),
+        };
+        if let Some((m, class_method)) = found {
+            let saved = std::mem::replace(&mut self.class_context, class_method);
+            let r = self.call_user(name, m, args, line);
+            self.class_context = saved;
+            return r;
         }
         if let Some(yes) = self.on_condition(name, &args, line)? {
             if yes && let Some(blk) = args.block.take() {
@@ -1038,16 +1311,13 @@ impl<'a> Interp<'a> {
         };
         match name {
             "require" | "require_relative"
-                if args.pos.first().is_some_and(|v| matches!(v, Value::Str(_))) =>
+                if args
+                    .pos
+                    .first()
+                    .is_some_and(|v| matches!(v, Value::Str(_) | Value::Path(_))) =>
             {
-                if name == "require_relative" {
-                    return Err(unsupported(
-                        line,
-                        "`require_relative` (loading other Ruby files from the tap)",
-                        "",
-                    ));
-                }
-                Ok(Value::Bool(true))
+                let target = args.pos[0].to_s();
+                self.require_file(name, &target, line)
             }
             "puts" | "print" | "p" | "pp" => {
                 for v in &args.pos {
@@ -1175,6 +1445,8 @@ impl<'a> Interp<'a> {
                     // Opaque: `include Language::Python::Virtualenv` is a no-op;
                     // calling its helpers fails (they belong to source builds).
                     "Language" => Value::Module("Language"),
+                    // Sorbet: `T.unsafe(x)` and friends are `x`; types are nil.
+                    "T" => Value::Module("T"),
                     // Download strategy classes name brew's `using:` symbols.
                     // brew's `info` shows no strategy for the default one.
                     "CurlDownloadStrategy" => Value::Nil,
@@ -1264,6 +1536,8 @@ impl<'a> Interp<'a> {
                 let c = c.clone();
                 self.yield_block(&BlockArg::Closure(c), args.pos, line)
             }
+            // The formula and its class share one method table here.
+            Value::SelfObj if name == "class" => Ok(Value::SelfObj),
             Value::SelfObj => {
                 let scope = Scope::root();
                 self.call_fn(name, args, line, &scope)
@@ -2525,6 +2799,8 @@ impl<'a> Interp<'a> {
     fn module_method(&mut self, m: &'static str, name: &str, args: Args<'a>, line: usize) -> R<'a> {
         let arg0 = args.pos.first().cloned().unwrap_or(Value::Nil);
         Ok(match (m, name) {
+            ("T", "unsafe" | "must" | "let" | "cast" | "bind" | "assert_type!") => arg0,
+            ("T", _) => Value::Nil,
             ("OS", "mac?") => Value::Bool(self.is_mac()),
             ("OS", "linux?") => Value::Bool(!self.is_mac()),
             ("OS", "kernel_name") => Value::str(if self.is_mac() { "Darwin" } else { "Linux" }),
@@ -2979,4 +3255,19 @@ fn format_string<'a>(fmt: &str, values: &[Value<'a>], line: usize) -> Result<Str
         }
     }
     Ok(out)
+}
+
+/// Resolve `.` and `..` in a path without touching the file system.
+pub(crate) fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }

@@ -676,3 +676,73 @@ end
         "extra"
     );
 }
+
+/// A formula that requires a base class from its tap: the base body runs
+/// first, class methods (`class << self`, `def self.x`) see the class name,
+/// `super` reaches the base method, `attr_reader` reads the ivar, and the
+/// base's `initialize` runs.
+#[test]
+fn tap_base_classes_load_like_brew() {
+    let tmp = TempDir::new("tap-classes");
+    let tap = tmp.0.join("homebrew-demo");
+    std::fs::create_dir_all(tap.join("Formula")).unwrap();
+    std::fs::create_dir_all(tap.join("Abstract")).unwrap();
+    std::fs::write(
+        tap.join("Abstract/base.rb"),
+        r##"class AbstractTool < Formula
+  homepage "https://example.com/base"
+  def initialize(*)
+    super
+    @flavor = self.class.flavor || "plain"
+  end
+  attr_reader :flavor
+  def caveats
+    "#{label} #{flavor}"
+  end
+  def label
+    "base"
+  end
+  class << self
+    attr_reader :major
+    def flavor(val = T.unsafe(nil))
+      return @flavor_set if val.nil?
+      @flavor_set = val
+    end
+    def init
+      m = /(\w+)AT(\d)/.match(name)
+      @major = m[2]
+      depends_on "dep@#{@major}"
+    end
+  end
+end
+"##,
+    )
+    .unwrap();
+    let main = tap.join("Formula/tool@3.rb");
+    let source = r##"require File.expand_path("../Abstract/base", __dir__)
+class ToolAT3 < AbstractTool
+  init
+  desc "Demo"
+  url "https://example.com/tool-3.0.tar.gz"
+  def label
+    "child+" + super
+  end
+end
+"##;
+    std::fs::write(&main, source).unwrap();
+    let def = ferment_rb::load_formula_file(source, &main, &tap, "tool@3", &mac_arm()).unwrap();
+    let record = def.to_api_record();
+    assert_eq!(record["homepage"], "https://example.com/base");
+    assert_eq!(record["stable_dependencies"][0], "dep@3", "{record}");
+    let ctx = install_context(&tmp.0, "tool@3", "3.0");
+    assert_eq!(
+        def.caveats(&ctx).unwrap().as_deref(),
+        Some("child+base plain")
+    );
+    // A require outside the tap is refused.
+    let outside =
+        "require File.expand_path(\"../../../etc/x\", __dir__)\nclass ToolAT3 < Formula\nend\n";
+    let err =
+        ferment_rb::load_formula_file(outside, &main, &tap, "tool@3", &mac_arm()).unwrap_err();
+    assert!(err.message.contains("not a file of this tap"), "{err}");
+}

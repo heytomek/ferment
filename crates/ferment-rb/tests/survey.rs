@@ -202,9 +202,10 @@ fn survey_tap_corpus() {
                 .and_then(|p| p.components().next())
                 .map(|c| c.as_os_str().to_string_lossy().to_string())
                 .unwrap_or_default();
+            let tap_root = Path::new(&root).join(&tap);
             let entry = per_tap.entry(tap).or_default();
             entry.0 += 1;
-            match load_formula(&src, &name, host) {
+            match ferment_rb::load_formula_file(&src, f, &tap_root, &name, host) {
                 Ok(def) => {
                     ok += 1;
                     entry.1 += 1;

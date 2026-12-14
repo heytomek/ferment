@@ -437,19 +437,21 @@ pub fn load_formula(config: &Config, full_name: &str, quiet: bool) -> Result<Tap
     crate::trust::require(&config.paths, crate::trust::Kind::Formula, &tap_name, &name)?;
     let source =
         std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
-    let def = ferment_rb::load_formula(&source, &name, &host(config)).map_err(|error| {
-        if matches!(
-            error.kind,
-            ferment_rb::ErrorKind::Unsupported | ferment_rb::ErrorKind::Syntax
-        ) {
-            anyhow::Error::new(NotYetSupported {
-                full_name: format!("{}/{name}", tap_name.full()),
-                reason: format!("{} {error}", file.display()),
-            })
-        } else {
-            anyhow!("{} ({}): {error}", full_name, file.display())
-        }
-    })?;
+    let tap_root = tap_name.path(&config.paths);
+    let def = ferment_rb::load_formula_file(&source, &file, &tap_root, &name, &host(config))
+        .map_err(|error| {
+            if matches!(
+                error.kind,
+                ferment_rb::ErrorKind::Unsupported | ferment_rb::ErrorKind::Syntax
+            ) {
+                anyhow::Error::new(NotYetSupported {
+                    full_name: format!("{}/{name}", tap_name.full()),
+                    reason: format!("{} {error}", file.display()),
+                })
+            } else {
+                anyhow!("{} ({}): {error}", full_name, file.display())
+            }
+        })?;
     let mut record = def.to_api_record();
     if let Some(object) = record.as_object_mut() {
         let aliases = tap_aliases(&config.paths, &tap_name, &name);
@@ -1763,7 +1765,9 @@ pub fn outdated_formulae(config: &Config) -> Vec<(String, String, String)> {
         let Ok(source) = std::fs::read_to_string(&file) else {
             continue;
         };
-        let Ok(def) = ferment_rb::load_formula(&source, &name, &host) else {
+        let Ok(def) =
+            ferment_rb::load_formula_file(&source, &file, &tap_name.path(paths), &name, &host)
+        else {
             continue;
         };
         let Some(latest) = def.version().map(str::to_owned) else {
