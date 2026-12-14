@@ -7,6 +7,9 @@ use anyhow::{Result, bail};
 pub struct Args {
     pub command: String,
     items: Vec<Option<String>>,
+    /// Arguments after `--`, or after the program name of `exec`, `x` and
+    /// `run`: passed on untouched, never read as flags.
+    verbatim: Vec<String>,
     pub verbose: bool,
     pub debug: bool,
     pub quiet: bool,
@@ -21,6 +24,7 @@ impl Args {
         let mut args = Args {
             command: String::new(),
             items: Vec::with_capacity(argv.len()),
+            verbatim: Vec::new(),
             verbose: std::env::var_os("HOMEBREW_VERBOSE").is_some(),
             debug: std::env::var_os("HOMEBREW_DEBUG").is_some(),
             quiet: false,
@@ -29,7 +33,14 @@ impl Args {
         let mut rest_is_named = false;
         for arg in argv {
             if rest_is_named {
-                args.items.push(Some(arg));
+                args.verbatim.push(arg);
+                continue;
+            }
+            // `fm exec [--formulae=x] program args...`: the program's own
+            // arguments start at its name.
+            if matches!(args.command.as_str(), "exec" | "x" | "run") && !arg.starts_with('-') {
+                args.verbatim.push(arg);
+                rest_is_named = true;
                 continue;
             }
             match arg.as_str() {
@@ -107,6 +118,7 @@ impl Args {
             }
             named.push(item);
         }
+        named.append(&mut self.verbatim);
         Ok(named)
     }
 }

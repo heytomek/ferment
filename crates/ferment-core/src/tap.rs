@@ -140,6 +140,7 @@ pub fn tap_with(
             tap.full()
         );
     }
+    crate::completions::link_tap(paths, tap, quiet)?;
     if !quiet {
         let formulae = rb_files(&formula_dir(&dir), true).len();
         let casks = rb_files(&dir.join("Casks"), true).len();
@@ -180,6 +181,7 @@ pub fn untap(paths: &Paths, tap: &TapName, force: bool) -> Result<()> {
         }
     }
     let files = rb_files(&formula_dir(&dir), true).len() + rb_files(&dir.join("Casks"), true).len();
+    crate::completions::unlink_tap(paths, tap);
     std::fs::remove_dir_all(&dir).with_context(|| format!("remove {}", dir.display()))?;
     if let Some(user_dir) = dir.parent() {
         let _ = std::fs::remove_dir(user_dir);
@@ -562,7 +564,9 @@ fn fetch_source(
 
 /// Unpack a source archive into `dir` and return the build directory:
 /// the single top-level directory if there is exactly one, else `dir`.
-fn unpack_source(archive: &Path, dir: &Path) -> Result<PathBuf> {
+/// `url` names a bare (non-archive) download: brew stages it under the
+/// URL's basename without query or fragment.
+fn unpack_source(archive: &Path, dir: &Path, url: &str) -> Result<PathBuf> {
     let name = archive.to_string_lossy();
     let status = if name.ends_with(".zip") {
         // Native, so Linux needs no `unzip` (brew installs one as a dependency).
@@ -584,15 +588,16 @@ fn unpack_source(archive: &Path, dir: &Path) -> Result<PathBuf> {
             .status()
     } else {
         // A bare file (for example a single binary download).
-        let target = dir.join(
-            archive
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .split("--")
-                .last()
-                .unwrap_or("download"),
-        );
+        let basename = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+            .unwrap_or("download");
+        let target = dir.join(basename);
         std::fs::copy(archive, &target)?;
         return Ok(dir.to_path_buf());
     }
@@ -856,7 +861,7 @@ fn build_with_ruby_subset(
     )?;
     std::fs::create_dir_all(&context.keg)
         .with_context(|| format!("create {}", context.keg.display()))?;
-    let build_dir = unpack_source(&archive, &context.build_dir)?;
+    let build_dir = unpack_source(&archive, &context.build_dir, url)?;
     let context = ferment_rb::InstallContext {
         build_dir: build_dir.clone(),
         ..context.clone()

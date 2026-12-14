@@ -377,3 +377,130 @@ pub fn command(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
     Ok(0)
 }
+
+/// `completions [state|link|unlink]`: whether external tap completions are
+/// linked into the prefix, as brew's command.
+pub fn completions(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    let named = args.named()?;
+    let paths = &ctx.config.paths;
+    match named.first().map(String::as_str) {
+        None | Some("state") => {
+            if ferment_core::completions::linked(paths) {
+                println!("Completions are linked.");
+            } else {
+                println!("Completions are not linked.");
+            }
+        }
+        Some("link") => {
+            ferment_core::completions::link_all(paths)?;
+            println!("Completions are now linked.");
+        }
+        Some("unlink") => {
+            ferment_core::completions::unlink_all(paths)?;
+            println!("Completions are no longer linked.");
+        }
+        Some(other) => bail!(
+            "Invalid usage: unknown subcommand `{other}` for `fm completions`. Use state, link or unlink"
+        ),
+    }
+    Ok(0)
+}
+
+/// Commands whose arguments are package names, and installed-package ones.
+const PACKAGE_COMMANDS: &str = "install info abv desc home homepage deps uses fetch cat edit formula options log exec run --cache --prefix";
+const INSTALLED_COMMANDS: &str =
+    "uninstall remove rm reinstall upgrade link ln unlink pin unpin postinstall";
+
+/// `completion bash|zsh|fish`: a shell completion script for fm itself
+/// (zerobrew's `zb completion`).
+pub fn completion(_: &mut Ctx, args: &mut Args) -> Result<u8> {
+    let named = args.named()?;
+    let commands: Vec<&str> = super::command_names()
+        .filter(|name| !name.starts_with('-'))
+        .collect();
+    let commands = commands.join(" ");
+    let script = match named.first().map(String::as_str) {
+        Some("bash") => format!(
+            r#"# bash completion for fm and ferment
+_fm() {{
+  local cur=${{COMP_WORDS[COMP_CWORD]}}
+  if [ "$COMP_CWORD" -eq 1 ]; then
+    COMPREPLY=($(compgen -W "{commands}" -- "$cur"))
+    return
+  fi
+  case " {PACKAGE_COMMANDS} " in *" ${{COMP_WORDS[1]}} "*)
+    COMPREPLY=($(compgen -W "$(fm formulae 2>/dev/null) $(fm casks 2>/dev/null)" -- "$cur")); return ;;
+  esac
+  case " {INSTALLED_COMMANDS} " in *" ${{COMP_WORDS[1]}} "*)
+    COMPREPLY=($(compgen -W "$(fm list -1 2>/dev/null)" -- "$cur")); return ;;
+  esac
+}}
+complete -o default -F _fm fm ferment
+"#
+        ),
+        Some("zsh") => format!(
+            r#"#compdef fm ferment
+_fm() {{
+  if (( CURRENT == 2 )); then
+    compadd -- {commands}
+    return
+  fi
+  case " {PACKAGE_COMMANDS} " in *" ${{words[2]}} "*)
+    compadd -- $(fm formulae 2>/dev/null) $(fm casks 2>/dev/null); return ;;
+  esac
+  case " {INSTALLED_COMMANDS} " in *" ${{words[2]}} "*)
+    compadd -- $(fm list -1 2>/dev/null); return ;;
+  esac
+  _files
+}}
+compdef _fm fm ferment
+"#
+        ),
+        Some("fish") => {
+            let mut out = String::from("# fish completion for fm and ferment\n");
+            for program in ["fm", "ferment"] {
+                out.push_str(&format!(
+                    "complete -c {program} -f -n '__fish_use_subcommand' -a '{commands}'\n"
+                ));
+                out.push_str(&format!(
+                    "complete -c {program} -f -n '__fish_seen_subcommand_from {PACKAGE_COMMANDS}' -a '(fm formulae 2>/dev/null; fm casks 2>/dev/null)'\n"
+                ));
+                out.push_str(&format!(
+                    "complete -c {program} -f -n '__fish_seen_subcommand_from {INSTALLED_COMMANDS}' -a '(fm list -1 2>/dev/null)'\n"
+                ));
+            }
+            out
+        }
+        other => bail!(
+            "Invalid usage: `fm completion` needs a shell: bash, zsh or fish (got {}). Example: fm completion zsh > ~/.zfunc/_fm",
+            other.unwrap_or("nothing")
+        ),
+    };
+    print!("{script}");
+    Ok(0)
+}
+
+/// `man [directory]`: write the fm(1) manual page (zerobrew's `zb man`),
+/// to standard output without a directory.
+pub fn man(_: &mut Ctx, args: &mut Args) -> Result<u8> {
+    let named = args.named()?;
+    let mut page = String::from(
+        ".TH FM 1 \"\" \"ferment\" \"User Commands\"\n.SH NAME\nfm, ferment \\- a fast, drop-in replacement for Homebrew\n.SH SYNOPSIS\n.B fm\n\\fICOMMAND\\fR [\\fIOPTIONS\\fR] [\\fIFORMULA\\fR|\\fICASK\\fR ...]\n.SH DESCRIPTION\nferment installs Homebrew formulae and casks into Homebrew's prefix with brew's commands, options, output and environment variables.\n.SH COMMANDS\n",
+    );
+    for name in super::command_names() {
+        page.push_str(&format!(".TP\n.B {}\n", name.replace('-', "\\-")));
+    }
+    page.push_str(".SH SEE ALSO\nhttps://docs.brew.sh\n");
+    match named.first() {
+        None => print!("{page}"),
+        Some(dir) => {
+            let dir = std::path::Path::new(dir).join("man1");
+            std::fs::create_dir_all(&dir)?;
+            for name in ["fm.1", "ferment.1"] {
+                std::fs::write(dir.join(name), &page)?;
+            }
+            println!("{}", dir.join("fm.1").display());
+        }
+    }
+    Ok(0)
+}

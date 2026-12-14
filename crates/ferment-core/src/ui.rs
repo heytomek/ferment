@@ -40,6 +40,17 @@ pub fn ohai(title: &str) {
     };
 }
 
+/// `==> title` on standard error, for commands whose standard output
+/// belongs to another program (`fm exec`).
+pub fn ohai_stderr(title: &str) {
+    let mut out = std::io::stderr().lock();
+    let _ = if stderr_color() {
+        writeln!(out, "\x1b[34m==>\x1b[0m \x1b[1m{title}\x1b[0m")
+    } else {
+        writeln!(out, "==> {title}")
+    };
+}
+
 /// `==> title` in bold green arrows, used for successful completion.
 pub fn oh1(title: &str) {
     let mut out = std::io::stdout().lock();

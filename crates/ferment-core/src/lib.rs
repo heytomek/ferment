@@ -22,6 +22,7 @@ pub mod advisories;
 pub mod ca_bundle;
 pub mod cask;
 pub mod cellar;
+pub mod completions;
 pub mod download;
 pub mod install;
 pub mod keg_store;

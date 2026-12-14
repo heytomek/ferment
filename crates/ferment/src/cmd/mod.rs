@@ -11,6 +11,7 @@ mod cask;
 mod deps;
 mod dev;
 mod doctor;
+mod exec;
 mod info;
 mod install;
 mod link;
@@ -127,6 +128,12 @@ const COMMANDS: &[(&str, Command)] = &[
     ("edit", dev::edit),
     ("log", dev::log),
     ("command", dev::command),
+    ("exec", exec::exec),
+    ("x", exec::exec),
+    ("run", exec::run),
+    ("completions", dev::completions),
+    ("completion", dev::completion),
+    ("man", dev::man),
     ("untrust", tap::untrust),
     ("tap-info", tap::tap_info),
     ("self-update", self_update::self_update),
@@ -158,11 +165,9 @@ const PLANNED: &[&str] = &[
     "bump-unversioned-casks",
     "bump-compatibility-version",
     "command-not-found-init",
-    "completions",
     "contributions",
     "create",
     "developer",
-    "exec",
     "extract",
     "find-appcast",
     "generate-cask-token",
@@ -194,7 +199,6 @@ const PLANNED: &[&str] = &[
     "verify",
     "version-install",
     "which-update",
-    "x",
     "as-brew-user",
     "as-console-user",
     "benchmark",

@@ -102,52 +102,11 @@ pub fn which_formula(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             "Invalid usage: This command requires at least 1 command argument.\nExample: fm which-formula wget"
         );
     }
-    let file = ctx
-        .config
-        .paths
-        .api_cache()
-        .join("internal/executables.txt");
-    let stale = std::fs::metadata(&file)
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-        .is_none_or(|age| {
-            let seconds = std::env::var("HOMEBREW_API_AUTO_UPDATE_SECS")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(450u64);
-            age > Duration::from_secs(seconds)
-        });
-    let auto_update = std::env::var_os("HOMEBREW_NO_AUTO_UPDATE").is_none()
-        && std::env::var_os("FERMENT_NO_AUTO_UPDATE").is_none();
-    if !file.exists() || (stale && auto_update) {
-        let fetched =
-            ferment_core::runtime().and_then(|runtime| runtime.block_on(fetch_executables(&file)));
-        if let Err(error) = fetched {
-            if !file.exists() {
-                return Err(error.context(
-                    "The Homebrew executables database is unavailable. Run `fm which-formula` again with network access",
-                ));
-            }
-            if ctx.verbose {
-                ui::warn(&format!("could not refresh {}: {error:#}", file.display()));
-            }
-        }
-    }
-    let text = std::fs::read_to_string(&file)
-        .with_context(|| format!("read the executables database {}", file.display()))?;
+    let text = executables_database(ctx)?;
     let tty = std::io::stdout().is_terminal();
     let color = ui::stdout_color();
     for command in &commands {
-        let formulae: Vec<&str> = text
-            .lines()
-            .filter_map(|line| {
-                let (formula, executables) = line.split_once(':')?;
-                let formula = formula.rsplit_once('(').map_or(formula, |(name, _)| name);
-                (!formula.is_empty() && executables.split(' ').any(|name| name == command))
-                    .then_some(formula)
-            })
-            .collect();
+        let formulae = providers(&text, command);
         if formulae.is_empty() {
             return Ok(1);
         }
@@ -197,6 +156,57 @@ pub fn which_formula(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
     }
     Ok(0)
+}
+
+/// Homebrew's `internal/executables.txt` (`formula(version):exe exe ...`),
+/// refreshed like brew when stale.
+pub(super) fn executables_database(ctx: &mut Ctx) -> Result<String> {
+    let file = ctx
+        .config
+        .paths
+        .api_cache()
+        .join("internal/executables.txt");
+    let stale = std::fs::metadata(&file)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_none_or(|age| {
+            let seconds = std::env::var("HOMEBREW_API_AUTO_UPDATE_SECS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(450u64);
+            age > Duration::from_secs(seconds)
+        });
+    let auto_update = std::env::var_os("HOMEBREW_NO_AUTO_UPDATE").is_none()
+        && std::env::var_os("FERMENT_NO_AUTO_UPDATE").is_none();
+    if !file.exists() || (stale && auto_update) {
+        let fetched =
+            ferment_core::runtime().and_then(|runtime| runtime.block_on(fetch_executables(&file)));
+        if let Err(error) = fetched {
+            if !file.exists() {
+                return Err(error.context(
+                    "The Homebrew executables database is unavailable. Run `fm which-formula` again with network access",
+                ));
+            }
+            if ctx.verbose {
+                ui::warn(&format!("could not refresh {}: {error:#}", file.display()));
+            }
+        }
+    }
+    std::fs::read_to_string(&file)
+        .with_context(|| format!("read the executables database {}", file.display()))
+}
+
+/// Formulae whose executables include `command`.
+pub(super) fn providers<'a>(text: &'a str, command: &str) -> Vec<&'a str> {
+    text.lines()
+        .filter_map(|line| {
+            let (formula, executables) = line.split_once(':')?;
+            let formula = formula.rsplit_once('(').map_or(formula, |(name, _)| name);
+            (!formula.is_empty() && executables.split(' ').any(|name| name == command))
+                .then_some(formula)
+        })
+        .collect()
 }
 
 /// Download `internal/executables.txt` into the API cache, with the stored
