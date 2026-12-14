@@ -31,6 +31,8 @@ pub(crate) enum Value<'a> {
     Module(&'static str),
     /// `Formula["name"]`: another formula, known only by name.
     FormulaRef(Rc<str>),
+    /// `resource("name")` during install.
+    Resource(Rc<str>),
     /// The string an `inreplace` block edits.
     Inreplace(Shared<String>),
     /// `self` in a formula, cask or Brewfile body.
@@ -138,6 +140,7 @@ impl<'a> Value<'a> {
             Value::Proc(_) => "Proc",
             Value::Module(m) => m,
             Value::FormulaRef(_) => "Formula",
+            Value::Resource(_) => "Resource",
             Value::Inreplace(_) => "String",
             Value::SelfObj => "self",
         }
@@ -154,7 +157,8 @@ impl<'a> Value<'a> {
             | Value::Sym(s)
             | Value::Version(s)
             | Value::Regex(s)
-            | Value::FormulaRef(s) => s.to_string(),
+            | Value::FormulaRef(s)
+            | Value::Resource(s) => s.to_string(),
             Value::Path(p) => p.to_string_lossy().into_owned(),
             Value::Inreplace(s) => s.borrow().clone(),
             Value::Module(m) => m.to_string(),

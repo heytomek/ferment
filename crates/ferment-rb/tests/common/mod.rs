@@ -85,6 +85,7 @@ pub fn install_context(root: &Path, name: &str, version: &str) -> InstallContext
         verbose: false,
         prebuilt_only: false,
         clean_env: false,
+        resources: Vec::new(),
     }
 }
 

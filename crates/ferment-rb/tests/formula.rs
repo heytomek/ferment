@@ -613,3 +613,66 @@ end
         format!("--prefix={keg} --libdir=lib --buildtype=release --wrap-mode=nofallback")
     );
 }
+
+/// `resource "x" do ... end` is collected for the platform, and during
+/// install `resource("x").stage` copies the unpacked resource into a fresh
+/// directory (block form) or into a target directory.
+#[test]
+fn resources_stage_like_brew() {
+    let src = r#"class Demo < Formula
+  url "https://x/demo-1.0.tgz"
+  resource "extra" do
+    url "https://x/extra-2.3.tar.gz"
+    sha256 "aa"
+  end
+  on_linux do
+    resource "linux-only" do
+      url "https://x/l-1.tar.gz"
+    end
+  end
+  head do
+    resource "head-only" do
+      url "https://x/h-1.tar.gz"
+    end
+  end
+  def install
+    resource("extra").stage do
+      (prefix/"block").install "data.txt"
+    end
+    resource("extra").stage(buildpath/"copy")
+    (prefix/"v").write resource("extra").version.to_s
+    resources.each { |r| (prefix/"names").write r.name }
+  end
+end
+"#;
+    let def = load_formula(src, "demo", &mac_arm()).unwrap();
+    let names: Vec<&str> = def.resources().iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["extra"]);
+    assert_eq!(def.resources()[0].version, "2.3");
+    assert_eq!(def.resources()[0].sha256.as_deref(), Some("aa"));
+    let tmp = TempDir::new("resources");
+    let mut ctx = install_context(&tmp.0, "demo", "1.0");
+    let unpacked = tmp.0.join("resource--extra");
+    std::fs::create_dir_all(&unpacked).unwrap();
+    std::fs::write(unpacked.join("data.txt"), "hi").unwrap();
+    ctx.resources.push(ferment_rb::StagedResource {
+        spec: def.resources()[0].clone(),
+        archive: tmp.0.join("extra.tar.gz"),
+        dir: unpacked.clone(),
+    });
+    def.run_install(&ctx).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(ctx.keg.join("block/data.txt")).unwrap(),
+        "hi"
+    );
+    assert!(ctx.build_dir.join("copy/data.txt").is_file());
+    assert!(
+        unpacked.join("data.txt").is_file(),
+        "staging copies, so a resource stages twice"
+    );
+    assert_eq!(std::fs::read_to_string(ctx.keg.join("v")).unwrap(), "2.3");
+    assert_eq!(
+        std::fs::read_to_string(ctx.keg.join("names")).unwrap(),
+        "extra"
+    );
+}

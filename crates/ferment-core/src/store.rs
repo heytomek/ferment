@@ -36,6 +36,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("create a temporary file in {}", parent.display()))?;
     std::io::Write::write_all(&mut temp, bytes)
         .with_context(|| format!("write {}", path.display()))?;
+    // Temporary files are private (0600); cached files are ordinary 0644
+    // files, so a file a formula installs from the cache gets brew's mode.
+    use std::os::unix::fs::PermissionsExt as _;
+    temp.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o644))
+        .with_context(|| format!("set the mode of {}", path.display()))?;
     temp.persist(path)
         .with_context(|| format!("move the new file into place at {}", path.display()))?;
     Ok(())

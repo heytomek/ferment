@@ -122,6 +122,8 @@ pub(crate) enum Collector {
     Steps(crate::steps::StepsState),
     /// `url`, `sha256`, `directory` and `apply` inside `patch do ... end`.
     Patch(serde_json::Map<String, serde_json::Value>),
+    /// `url`, `sha256` and `version` inside `resource "name" do ... end`.
+    Resource(crate::ResourceSpec),
 }
 
 pub(crate) struct Interp<'a> {
@@ -1218,6 +1220,10 @@ impl<'a> Interp<'a> {
             Value::FormulaRef(n) => {
                 let n = n.clone();
                 self.formula_ref_method(&n, name, line)
+            }
+            Value::Resource(n) => {
+                let n = n.clone();
+                self.resource_method(&n, name, args, line)
             }
             Value::Proc(c) if matches!(name, "call" | "()" | "yield") => {
                 let c = c.clone();

@@ -46,7 +46,7 @@ pub(crate) struct FormulaState<'a> {
     patches: usize,
     /// `stable_patches` entries in the internal API shape.
     patch_list: Vec<Json>,
-    resources: Vec<String>,
+    resources: Vec<crate::ResourceSpec>,
     post_install_steps: Vec<Json>,
     /// `{"option", "description"}` in declaration order, including the ones
     /// `:optional` and `:recommended` dependencies add.
@@ -140,8 +140,7 @@ pub struct FormulaDef {
     has_install: bool,
     has_post_install: bool,
     has_fetch: bool,
-    patches: usize,
-    resources: Vec<String>,
+    resources: Vec<crate::ResourceSpec>,
 }
 
 impl std::fmt::Debug for FormulaDef {
@@ -216,7 +215,6 @@ pub fn load_formula(source: &str, name: &str, host: &Host) -> Result<FormulaDef,
         has_install,
         has_post_install,
         has_fetch,
-        patches: st.patches,
         resources: st.resources.clone(),
         record,
         program,
@@ -668,7 +666,8 @@ impl FormulaDef {
     }
 
     /// Names of `resource` blocks (extra downloads that ferment does not stage).
-    pub fn resources(&self) -> &[String] {
+    /// The formula's resources for this platform (not those of `head do`).
+    pub fn resources(&self) -> &[crate::ResourceSpec] {
         &self.resources
     }
 }
@@ -800,6 +799,27 @@ impl<'a> Interp<'a> {
         }
         if matches!(self.collector, Collector::Bottle(_)) {
             return Some(self.bottle_fn(name, args, line));
+        }
+        if let Collector::Resource(spec) = &mut self.collector {
+            let text = args.pos.first().map(Value::to_s);
+            match (name, text) {
+                ("url", Some(url)) => {
+                    spec.url = url;
+                    spec.using = args.kw("using").map(|v| v.to_s());
+                }
+                ("sha256", Some(sum)) => spec.sha256 = Some(sum),
+                ("version", Some(version)) => spec.version = version,
+                ("mirror", _) => {}
+                _ if name.starts_with("on_") => return None,
+                _ => {
+                    return Some(Err(unsupported(
+                        line,
+                        &format!("`{name}` inside `resource do`"),
+                        "url, sha256, version, mirror",
+                    )));
+                }
+            }
+            return Some(Ok(Value::Nil));
         }
         if let Collector::Patch(fields) = &mut self.collector {
             let value = match name {
@@ -1036,15 +1056,55 @@ impl<'a> Interp<'a> {
                     _ => return Err(invalid(line, "`service` needs a `do ... end` block")),
                 },
                 "resource" => {
-                    if args.block.is_none() {
-                        return Err(unsupported(
-                            line,
-                            "staging a `resource` during install",
-                            "prebuilt downloads without resources",
-                        ));
-                    }
                     let n = text0(self)?;
-                    self.fstate().resources.push(n);
+                    let Some(blk) = args.block.take() else {
+                        // `resource("name")` inside `def install`.
+                        if self
+                            .install
+                            .is_some_and(|ctx| ctx.resources.iter().any(|r| r.spec.name == n))
+                        {
+                            return Ok(Some(Value::Resource(n.into())));
+                        }
+                        return Err(invalid(
+                            line,
+                            format!(
+                                "the formula has no resource named {n:?} for this platform; check the name in `resource(...)`"
+                            ),
+                        ));
+                    };
+                    let saved = std::mem::replace(
+                        &mut self.collector,
+                        Collector::Resource(crate::ResourceSpec {
+                            name: n.clone(),
+                            ..Default::default()
+                        }),
+                    );
+                    let r = self.yield_block(&blk, Vec::new(), line);
+                    let Collector::Resource(mut spec) =
+                        std::mem::replace(&mut self.collector, saved)
+                    else {
+                        unreachable!("resource collector")
+                    };
+                    r?;
+                    if spec.version.is_empty() {
+                        spec.version =
+                            crate::value::version_from_url(&spec.url).unwrap_or_default();
+                    }
+                    if self.fstate().spec != Spec::Head && !spec.url.is_empty() {
+                        self.fstate().resources.push(spec);
+                    }
+                }
+                "resources" if args.pos.is_empty() && self.install.is_some() => {
+                    let all = self
+                        .install
+                        .map(|ctx| {
+                            ctx.resources
+                                .iter()
+                                .map(|r| Value::Resource(r.spec.name.as_str().into()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    return Ok(Some(Value::array(all)));
                 }
                 "patch" => {
                     // `patch :p0, :DATA`, `patch "inline"`, `patch :p0 do url ...; sha256 ... end`.
@@ -1408,6 +1468,104 @@ impl<'a> Interp<'a> {
             n if n.starts_with("std_") && n.ends_with("_args") => self.std_args(name, &args, line),
             _ => return self.fileutils(name, args, line),
         })
+    }
+
+    /// Methods of `resource("name")`: `stage` (with a block, or into a
+    /// directory), `name`, `url`, `version`, `cached_download`, `fetch`.
+    pub(crate) fn resource_method(
+        &mut self,
+        name: &str,
+        method: &str,
+        args: Args<'a>,
+        line: usize,
+    ) -> R<'a> {
+        let Some(staged) = self
+            .install
+            .and_then(|ctx| ctx.resources.iter().find(|r| r.spec.name == name))
+            .cloned()
+        else {
+            return Err(invalid(
+                line,
+                format!("the resource {name:?} was not downloaded"),
+            ));
+        };
+        match method {
+            "name" | "to_s" => Ok(Value::str(staged.spec.name.as_str())),
+            "url" => Ok(Value::str(staged.spec.url.as_str())),
+            "version" => Ok(Value::Version(staged.spec.version.as_str().into())),
+            "cached_download" | "fetch" => Ok(Value::path(staged.archive.clone())),
+            "stage" | "unpack" => {
+                let io = |what: String, error: std::io::Error| {
+                    crate::interp::fail(ErrorKind::Io, line, format!("{what}: {error}"))
+                };
+                let target = match args.pos.first() {
+                    Some(value) => {
+                        let dir = self.abs(std::path::Path::new(&value.to_s()));
+                        std::fs::create_dir_all(&dir)
+                            .map_err(|e| io(format!("create {}", dir.display()), e))?;
+                        dir
+                    }
+                    None if args.block.is_some() => {
+                        // brew stages each time into a fresh directory.
+                        let parent = staged.dir.parent().unwrap_or(&staged.dir).to_path_buf();
+                        let mut n = 0;
+                        loop {
+                            let dir = parent.join(format!("{name}--stage{n}"));
+                            if std::fs::create_dir(&dir).is_ok() {
+                                break dir;
+                            }
+                            n += 1;
+                            if n > 10_000 {
+                                return Err(invalid(
+                                    line,
+                                    format!(
+                                        "could not create a staging directory in {}",
+                                        parent.display()
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    None => {
+                        return Err(invalid(line, "`stage` needs a target directory or a block"));
+                    }
+                };
+                let entries = std::fs::read_dir(&staged.dir)
+                    .map_err(|e| io(format!("read {}", staged.dir.display()), e))?;
+                for entry in entries.flatten() {
+                    crate::fsops::copy_recursive(&entry.path(), &target.join(entry.file_name()))
+                        .map_err(|e| {
+                            io(
+                                format!(
+                                    "stage {} into {}",
+                                    entry.path().display(),
+                                    target.display()
+                                ),
+                                e,
+                            )
+                        })?;
+                }
+                match args.block {
+                    Some(block) => self
+                        .fileutils(
+                            "cd",
+                            Args {
+                                pos: vec![Value::path(target)],
+                                block: Some(block),
+                                ..Args::default()
+                            },
+                            line,
+                        )
+                        .expect("cd"),
+                    None => Ok(Value::path(target)),
+                }
+            }
+            _ => Err(unsupported(
+                line,
+                &format!("`resource.{method}`"),
+                "stage, name, url, version, cached_download, fetch",
+            )),
+        }
     }
 
     /// `make -j` jobs as `ENV.make_jobs` reads them from `MAKEFLAGS`.

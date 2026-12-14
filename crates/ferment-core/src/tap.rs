@@ -1045,6 +1045,39 @@ fn build_with_ruby_subset(
         .with_context(|| format!("create {}", context.keg.display()))?;
     let build_dir = unpack_source(&archive, &context.build_dir, url)?;
     apply_patches(config, formula, &build_dir, false)?;
+    // brew downloads every resource before the build; each is unpacked once
+    // here and copied wherever `def install` stages it.
+    let mut resources = Vec::new();
+    for spec in formula.def.resources() {
+        if let Some(using) = spec
+            .using
+            .as_deref()
+            .filter(|using| !matches!(*using, ":curl" | ":homebrew_curl" | "curl"))
+        {
+            return Err(anyhow::Error::new(NotYetSupported {
+                full_name: full_name.clone(),
+                reason: format!("its resource {} downloads with `using: {using}`", spec.name),
+            }));
+        }
+        let file_name = source_file_name(
+            &format!("{}--{}", formula.name, spec.name),
+            &spec.version,
+            &spec.url,
+        );
+        let archive = fetch_url(config, &spec.url, &file_name, spec.sha256.as_deref())
+            .with_context(|| format!("download the resource {} of {}", spec.name, formula.name))?;
+        let into = context
+            .build_dir
+            .join(format!("resource--{}", spec.name.replace('/', "_")));
+        std::fs::create_dir_all(&into).with_context(|| format!("create {}", into.display()))?;
+        let dir = unpack_source(&archive, &into, &spec.url)
+            .with_context(|| format!("unpack the resource {} of {}", spec.name, formula.name))?;
+        resources.push(ferment_rb::StagedResource {
+            spec: spec.clone(),
+            archive,
+            dir,
+        });
+    }
     // Like brew, `def install` runs in superenv: wrapper compilers, the
     // dependencies' paths and a private home, nothing else inherited.
     let shims = crate::build::env::shims_dir(config)?;
@@ -1074,6 +1107,7 @@ fn build_with_ruby_subset(
         env,
         clean_env: true,
         prebuilt_only: false,
+        resources,
         ..context.clone()
     };
     formula
@@ -1350,6 +1384,7 @@ pub fn install_formula(
         verbose: false,
         prebuilt_only: true,
         clean_env: false,
+        resources: Vec::new(),
     };
     let full_name = format!("{}/{}", formula.tap.full(), formula.name);
     let built = match bottle {

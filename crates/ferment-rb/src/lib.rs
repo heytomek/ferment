@@ -108,6 +108,28 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// A `resource "name" do ... end` of the formula, for this platform.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResourceSpec {
+    pub name: String,
+    pub url: String,
+    pub sha256: Option<String>,
+    /// The explicit `version`, else the version brew reads from the URL.
+    pub version: String,
+    /// `using:` of the url (`:git`, ...), if any.
+    pub using: Option<String>,
+}
+
+/// A resource the caller downloaded and unpacked before `def install`.
+#[derive(Debug, Clone)]
+pub struct StagedResource {
+    pub spec: ResourceSpec,
+    /// The downloaded file (`cached_download`).
+    pub archive: std::path::PathBuf,
+    /// The unpacked contents (a single top directory removed, as brew does).
+    pub dir: std::path::PathBuf,
+}
+
 /// Where `def install` runs and where its path helpers point.
 #[derive(Debug, Clone)]
 pub struct InstallContext {
@@ -139,4 +161,6 @@ pub struct InstallContext {
     /// `env` is the whole environment of commands and of `ENV` (a source
     /// build's superenv): the process environment is not inherited.
     pub clean_env: bool,
+    /// The formula's resources, downloaded and unpacked.
+    pub resources: Vec<StagedResource>,
 }

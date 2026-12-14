@@ -199,3 +199,11 @@ fn multiple_assignment() {
     check("a, b = 5\n\"#{a}#{b.inspect}\"", "5nil");
     check("x = \"a\", \"b\"\nx.join(\"-\")", "a-b");
 }
+
+#[test]
+fn global_variables_hold_values() {
+    let src = "class Demo < Formula\n  $v = \"1.2\"\n  url \"https://x/demo-#{$v}.tgz\"\n  version $v\nend\n";
+    let def = load_formula(src, "demo", &mac_arm()).unwrap();
+    assert_eq!(def.version(), Some("1.2"));
+    assert_eq!(def.source_url(), Some("https://x/demo-1.2.tgz"));
+}

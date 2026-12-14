@@ -1169,6 +1169,16 @@ impl Parser {
                     .collect(),
             ),
             Tok::IVar(name) => Kind::IVar(name),
+            // A formula file is evaluated alone, so its globals live with its
+            // instance variables. Special globals (`$1`, `$?`, `$~`) stay unsupported.
+            Tok::GVar(name)
+                if name[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && name[1..]
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+            {
+                Kind::IVar(name)
+            }
             Tok::GVar(name) => Kind::Unsupported(format!("global variable `{name}`")),
             Tok::Ident(name) => {
                 if self.is_local(&name) && !(self.at_op("(") && !self.spaced()) {
