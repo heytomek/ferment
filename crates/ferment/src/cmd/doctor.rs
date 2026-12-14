@@ -943,23 +943,9 @@ fn check_user_path_3(doctor: &mut Doctor<'_>) -> Option<Finding> {
 /// Staging directories `var/homebrew/tmp/.cellar/ferment-<pid>` whose
 /// install process is gone (ferment-specific).
 fn check_ferment_stale_staging(doctor: &mut Doctor<'_>) -> Option<Finding> {
-    let root = doctor.paths.prefix.join("var/homebrew/tmp/.cellar");
-    let stale: Vec<String> = std::fs::read_dir(&root)
-        .ok()?
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(pid) = name.strip_prefix("ferment-") else {
-                return false;
-            };
-            // `kill -0` succeeds while the process exists.
-            !std::process::Command::new("/bin/kill")
-                .args(["-0", pid])
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        })
-        .map(|entry| entry.path().to_string_lossy().into_owned())
+    let stale: Vec<String> = ferment_core::install::stale_staging(&doctor.paths)
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
         .collect();
     if stale.is_empty() {
         return None;

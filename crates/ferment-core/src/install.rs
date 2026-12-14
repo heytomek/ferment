@@ -555,11 +555,7 @@ pub fn execute(
         let names: Vec<&str> = plan.steps.iter().map(|step| step.name.as_str()).collect();
         ui::ohai(&format!("Fetching downloads for: {}", names.join(", ")));
     }
-    let staging = config
-        .paths
-        .prefix
-        .join("var/homebrew/tmp/.cellar")
-        .join(format!("ferment-{}", std::process::id()));
+    let staging = staging_root(&config.paths).join(format!("ferment-{}", std::process::id()));
     std::fs::create_dir_all(&staging).with_context(|| {
         format!(
             "create the staging directory {}. Check that you own {}",
@@ -802,6 +798,41 @@ pub fn execute(
     Ok(outcome)
 }
 
+/// Where installs stage kegs: `var/homebrew/tmp/.cellar`, next to the
+/// Cellar. Every ferment entry is named `ferment-[old-|fetch-]<pid>...`.
+pub fn staging_root(paths: &crate::config::Paths) -> PathBuf {
+    paths.prefix.join("var/homebrew/tmp/.cellar")
+}
+
+/// Staging entries whose process has exited, so removing them cannot break
+/// an install that runs in another terminal.
+pub fn stale_staging(paths: &crate::config::Paths) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(staging_root(paths)) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(rest) = name.strip_prefix("ferment-") else {
+                return false;
+            };
+            let rest = rest
+                .strip_prefix("old-")
+                .or_else(|| rest.strip_prefix("fetch-"))
+                .unwrap_or(rest);
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            let alive = digits
+                .parse::<i32>()
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+                .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok());
+            !alive
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
 /// brew's `<locks>/<name>.formula.lock`, held while the keg changes. An
 /// error means another brew or fm process is installing the formula; a lock
 /// file that cannot be created is not an error.
@@ -848,7 +879,7 @@ fn pour_step(
     if let Some(old) = &previously_linked {
         link::unlink(paths, old, false)?;
     }
-    let aside = paths.prefix.join("var/homebrew/tmp/.cellar").join(format!(
+    let aside = staging_root(paths).join(format!(
         "ferment-old-{}-{}-{}",
         std::process::id(),
         step.name,
@@ -1165,4 +1196,35 @@ pub fn linux_global_setup(config: &Config) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn stale_staging_keeps_entries_of_running_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let platform = crate::config::Platform::detect();
+        let paths = crate::config::Paths::resolve(&platform, |name| {
+            (name == "FERMENT_PREFIX").then(|| dir.path().to_path_buf())
+        });
+        let root = super::staging_root(&paths);
+        let me = std::process::id();
+        for name in [
+            format!("ferment-{me}"),
+            format!("ferment-old-{me}-jq-1.7"),
+            format!("ferment-fetch-{me}"),
+            format!("ferment-{me}-vault-AbC123"),
+            "ferment-2147483646".to_owned(),
+            "ferment-vault-AbC123".to_owned(),
+            "other".to_owned(),
+        ] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let mut stale: Vec<String> = super::stale_staging(&paths)
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        stale.sort();
+        assert_eq!(stale, ["ferment-2147483646", "ferment-vault-AbC123"]);
+    }
 }

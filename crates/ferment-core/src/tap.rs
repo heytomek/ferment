@@ -999,7 +999,7 @@ fn pour_bottle(
     let cellar = record.get("bottle_cellar").and_then(Value::as_str);
     let build_prefix = crate::install::foreign_build_prefix(config, &formula.name, cellar)?;
     let job = tap_bottle_job(config, formula, pkg_version, sha256)?;
-    let staging_root = config.paths.prefix.join("var/homebrew/tmp/.cellar");
+    let staging_root = crate::install::staging_root(&config.paths);
     std::fs::create_dir_all(&staging_root).with_context(|| {
         format!(
             "create the staging directory {}. Check that you own {}",
@@ -1008,7 +1008,7 @@ fn pour_bottle(
         )
     })?;
     let staging = tempfile::Builder::new()
-        .prefix(&format!("ferment-{}-", formula.name))
+        .prefix(&format!("ferment-{}-{}-", std::process::id(), formula.name))
         .tempdir_in(&staging_root)
         .with_context(|| format!("create a staging directory in {}", staging_root.display()))?;
     let staged = crate::download::fetch_all_cached_first(
@@ -1651,7 +1651,7 @@ pub fn install_formula(
     let was_linked =
         cellar::linked_version(paths, &formula.name).as_deref() == Some(pkg_version.as_str());
     // Next to the Cellar, so the rename never crosses file systems.
-    let aside = paths.prefix.join("var/homebrew/tmp/.cellar").join(format!(
+    let aside = crate::install::staging_root(paths).join(format!(
         "ferment-old-{}-{}-{pkg_version}",
         std::process::id(),
         formula.name

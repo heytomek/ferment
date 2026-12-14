@@ -497,11 +497,8 @@ pub fn fetch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         let record = index.formula_record(id)?;
         jobs.push(install::bottle_job(&config, index, id, &record)?);
     }
-    let staging = config
-        .paths
-        .prefix
-        .join("var/homebrew/tmp/.cellar")
-        .join(format!("ferment-fetch-{}", std::process::id()));
+    let staging =
+        install::staging_root(&config.paths).join(format!("ferment-fetch-{}", std::process::id()));
     std::fs::create_dir_all(&staging)?;
     let runtime = ferment_core::runtime()?;
     let results = runtime.block_on(ferment_core::download::fetch_all(

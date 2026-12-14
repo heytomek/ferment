@@ -347,6 +347,7 @@ dependencies = [
  "reflink-copy",
  "regex",
  "reqwest",
+ "rustix",
  "security-framework",
  "serde",
  "serde_json",

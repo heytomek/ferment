@@ -280,13 +280,8 @@ pub fn cleanup(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             }
         }
         // Staging directories left by an interrupted install.
-        let staging = paths.prefix.join("var/homebrew/tmp/.cellar");
-        if let Ok(entries) = std::fs::read_dir(&staging) {
-            for entry in entries.flatten() {
-                if entry.file_name().to_string_lossy().starts_with("ferment-") {
-                    cleaner.remove(&entry.path());
-                }
-            }
+        for path in install::stale_staging(&paths) {
+            cleaner.remove(&path);
         }
         if !dry_run {
             let _ = std::fs::write(paths.cache.join(".cleaned"), b"");
