@@ -114,7 +114,21 @@ impl Prepared {
             cellar: config.paths.cellar.to_string_lossy().into_owned(),
             home: home.to_string_lossy().into_owned(),
         };
-        let artifacts = record::artifacts(&record, &placeholders);
+        let mut artifacts = record::artifacts(&record, &placeholders);
+        // Flight blocks of one kind all run at the first one's place.
+        let mut flights: Vec<String> = Vec::new();
+        artifacts.retain(|artifact| {
+            let flight = matches!(
+                artifact.key.as_str(),
+                "preflight" | "postflight" | "uninstall_preflight" | "uninstall_postflight"
+            );
+            if !flight || !flights.contains(&artifact.key) {
+                flights.push(artifact.key.clone());
+                true
+            } else {
+                false
+            }
+        });
         let object =
             |value: Option<&Value>| match value.map(|value| record::decode(value, &placeholders)) {
                 Some(Value::Object(map)) => Some(map),

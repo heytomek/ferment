@@ -22,6 +22,26 @@ const PREFIX_DIRS: &[&str] = &[
     "Frameworks",
 ];
 
+/// fm's path that survives upgrades: `<prefix>/bin/<name>` when this
+/// executable is inside a Cellar keg (fm installed from its tap), else itself.
+fn stable_exe(ctx: &Ctx) -> Result<PathBuf> {
+    let exe = std::env::current_exe().context("find the fm executable")?;
+    let cellar = std::fs::canonicalize(&ctx.config.paths.cellar)
+        .unwrap_or_else(|_| ctx.config.paths.cellar.clone());
+    if exe.starts_with(&cellar) || exe.starts_with(&ctx.config.paths.cellar) {
+        let linked = ctx
+            .config
+            .paths
+            .prefix
+            .join("bin")
+            .join(exe.file_name().unwrap_or_default());
+        if linked.exists() {
+            return Ok(linked);
+        }
+    }
+    Ok(exe)
+}
+
 /// `init [--no-modify-path]`: create the prefix's directories and add
 /// `eval "$(fm shellenv)"` to the login shell's profile.
 pub fn init(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
@@ -50,7 +70,7 @@ pub fn init(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     if no_modify_path {
         return Ok(0);
     }
-    let exe = std::env::current_exe().context("find the fm executable")?;
+    let exe = stable_exe(ctx)?;
     let line = format!("eval \"$({} shellenv)\"", exe.display());
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -88,7 +108,8 @@ pub fn init(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     Ok(0)
 }
 
-/// `gc [--dry-run]`: remove keg-store entries that no install uses.
+/// `gc [--dry-run]`: empty the keg store. Installed kegs are copies, so
+/// the store only speeds up reinstalls; `fm cleanup` keeps recent entries.
 pub fn gc(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let dry_run = args.flag(&["--dry-run", "-n"]);
     args.named()?;
@@ -107,7 +128,7 @@ pub fn gc(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
     }
     if entries == 0 {
-        println!("No unreferenced store entries to remove.");
+        println!("The keg store has no entries to remove.");
     } else if !dry_run {
         ui::ohai(&format!("Removed {entries} store entries"));
     }
@@ -158,10 +179,10 @@ pub fn reset(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 
 /// `install-alias [--remove]`: make `brew` next to fm run fm. An existing
 /// `brew` that is not fm's link is never changed.
-pub fn install_alias(_ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+pub fn install_alias(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let remove = args.flag(&["--remove"]);
     args.named()?;
-    let exe = std::env::current_exe().context("find the fm executable")?;
+    let exe = stable_exe(ctx)?;
     let dir = exe.parent().context("find fm's directory")?;
     let alias = dir.join("brew");
     let name = exe

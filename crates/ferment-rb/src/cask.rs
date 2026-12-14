@@ -468,7 +468,7 @@ impl<'a> Interp<'a> {
                     if self.wanted_block.as_deref() == Some(name)
                         && let Some(BlockArg::Closure(block)) = args.block.take()
                     {
-                        self.captured_block = Some(block);
+                        self.captured_blocks.push(block);
                     }
                     let rank = ARTIFACT_RANKS
                         .iter()
@@ -657,7 +657,8 @@ pub struct FlightContext {
 }
 
 /// Run the cask's `preflight`, `postflight`, `uninstall_preflight` or
-/// `uninstall_postflight` block. Returns whether the cask has that block.
+/// `uninstall_postflight` blocks (all of that kind, in order). Returns
+/// whether the cask has such a block.
 pub fn run_cask_flight(
     source: &str,
     token: &str,
@@ -687,13 +688,17 @@ pub fn run_cask_flight(
     it.wanted_block = Some(which.to_owned());
     it.eval_body(&program, &Scope::root())
         .map_err(|f| f.into_error(0))?;
-    let Some(block) = it.captured_block.take() else {
+    // A cask may have several blocks of one kind; they run in order.
+    let blocks = std::mem::take(&mut it.captured_blocks);
+    if blocks.is_empty() {
         return Ok(false);
-    };
+    }
     it.flight = Some(ctx.clone());
-    let line = block.line;
-    it.yield_block(&BlockArg::Closure(block), Vec::new(), line)
-        .map_err(|f| f.into_error(line))?;
+    for block in blocks {
+        let line = block.line;
+        it.yield_block(&BlockArg::Closure(block), Vec::new(), line)
+            .map_err(|f| f.into_error(line))?;
+    }
     Ok(true)
 }
 

@@ -195,7 +195,7 @@ pub(crate) struct Interp<'a> {
     /// A cask flight block to keep while the cask is evaluated, and the
     /// block once seen.
     pub wanted_block: Option<String>,
-    pub captured_block: Option<Rc<Closure<'a>>>,
+    pub captured_blocks: Vec<Rc<Closure<'a>>>,
     /// A cask flight block runs: brew's flight helpers are available.
     pub flight: Option<crate::FlightContext>,
     /// A base class body of the formula runs: its formula stanzas set the
@@ -265,7 +265,7 @@ impl<'a> Interp<'a> {
             self_obj: None,
             class_errors: HashMap::new(),
             wanted_block: None,
-            captured_block: None,
+            captured_blocks: Vec::new(),
             flight: None,
             ancestor_body: false,
             in_sclass: false,
