@@ -735,6 +735,63 @@ impl<'a> Interp<'a> {
                 Err(Flow::Break(v))
             }
             Kind::Seq(body) => self.eval_body(body, scope),
+            Kind::Begin {
+                body,
+                rescues,
+                else_body,
+                ensure,
+            } => {
+                let mut r = self.eval_body(body, scope);
+                // Errors of the program (raise, failed commands, I/O) are
+                // rescued; ferment's own limits (unsupported Ruby) are not.
+                if let Err(Flow::Err(error)) = &r
+                    && !matches!(
+                        error.kind,
+                        ErrorKind::Unsupported | ErrorKind::Syntax | ErrorKind::NeedsBuild
+                    )
+                    && let Some(clause) = rescues.first()
+                {
+                    let error = error.clone();
+                    if let Some(var) = &clause.var {
+                        let exception = exception_object(&error.message);
+                        Scope::set(scope, var, exception);
+                    }
+                    r = self.eval_body(&clause.body, scope);
+                } else if r.is_ok() && !else_body.is_empty() {
+                    r = self.eval_body(else_body, scope);
+                }
+                if !ensure.is_empty() {
+                    self.eval_body(ensure, scope)?;
+                }
+                r
+            }
+            Kind::Defined(expr) => Ok(match &expr.kind {
+                Kind::Var(_) => Value::str("local-variable"),
+                Kind::IVar(name) if self.ivars.contains_key(name) => {
+                    Value::str("instance-variable")
+                }
+                Kind::IVar(_) => Value::Nil,
+                Kind::Const { .. } => match self.eval(expr, scope) {
+                    Ok(_) => Value::str("constant"),
+                    Err(_) => Value::Nil,
+                },
+                Kind::Call {
+                    recv: None, name, ..
+                } => {
+                    if self.methods.contains_key(name) || self.smethods.contains_key(name) {
+                        Value::str("method")
+                    } else {
+                        Value::Nil
+                    }
+                }
+                Kind::Call {
+                    recv: Some(recv), ..
+                } => match self.eval(recv, scope) {
+                    Ok(Value::Nil) | Err(_) => Value::Nil,
+                    Ok(_) => Value::str("method"),
+                },
+                _ => Value::str("expression"),
+            }),
             Kind::Unsupported(what) => Err(unsupported(line, what, "")),
         }
     }
@@ -1049,6 +1106,14 @@ impl<'a> Interp<'a> {
         args: Args<'a>,
         line: usize,
     ) -> R<'a> {
+        if obj.class == "RuntimeError" && matches!(name, "message" | "to_s" | "full_message") {
+            return Ok(obj
+                .ivars
+                .borrow()
+                .get("@message")
+                .cloned()
+                .unwrap_or(Value::Nil));
+        }
         if obj.class == "SystemCommand::Result" {
             let ivar = |key: &str| obj.ivars.borrow().get(key).cloned().unwrap_or(Value::Nil);
             let ok = ivar("@success").truthy();
@@ -1797,6 +1862,7 @@ impl<'a> Interp<'a> {
                     // Sorbet: `T.unsafe(x)` and friends are `x`; types are nil.
                     "T" => Value::Module("T"),
                     "JSON" => Value::Module("JSON"),
+                    "Regexp" => Value::Module("Regexp"),
                     // Download strategy classes name brew's `using:` symbols.
                     // brew's `info` shows no strategy for the default one.
                     "CurlDownloadStrategy" => Value::Nil,
@@ -1818,6 +1884,16 @@ impl<'a> Interp<'a> {
             }
             Some(Value::Module("Hardware")) if name == "CPU" => Ok(Value::Module("Hardware::CPU")),
             Some(Value::Module("OS")) if name == "Mac" => Ok(Value::Module("MacOS")),
+            Some(Value::Module("Regexp")) => match name {
+                "IGNORECASE" => Ok(Value::Int(1)),
+                "EXTENDED" => Ok(Value::Int(2)),
+                "MULTILINE" => Ok(Value::Int(4)),
+                _ => Err(unsupported(
+                    line,
+                    &format!("the constant `Regexp::{name}`"),
+                    "IGNORECASE, EXTENDED, MULTILINE",
+                )),
+            },
             Some(Value::Module("Language")) => Ok(Value::Module("Language")),
             Some(Value::Module("Utils")) if name == "Shell" => Ok(Value::Module("Utils::Shell")),
             Some(Value::Module(m)) => Err(unsupported(
@@ -3205,6 +3281,41 @@ impl<'a> Interp<'a> {
         let arg0 = args.pos.first().cloned().unwrap_or(Value::Nil);
         Ok(match (m, name) {
             ("T", "unsafe" | "must" | "let" | "cast" | "bind" | "assert_type!") => arg0,
+            ("Regexp", "new" | "compile") => {
+                let source = match &arg0 {
+                    Value::Regex(src) => src.to_string(),
+                    other => other.to_s(),
+                };
+                let ignore_case = match args.pos.get(1) {
+                    Some(Value::Int(options)) => options & 1 != 0,
+                    Some(Value::Bool(true)) => true,
+                    _ => false,
+                };
+                Value::Regex(
+                    if ignore_case {
+                        format!("(?i){source}")
+                    } else {
+                        source
+                    }
+                    .as_str()
+                    .into(),
+                )
+            }
+            ("Regexp", "escape" | "quote") => Value::str(regex::escape(&arg0.to_s())),
+            ("Regexp", "union") => {
+                let parts: Vec<Value<'a>> = match &arg0 {
+                    Value::Array(items) => items.borrow().clone(),
+                    _ => args.pos.clone(),
+                };
+                let sources: Vec<String> = parts
+                    .iter()
+                    .map(|p| match p {
+                        Value::Regex(src) => src.to_string(),
+                        other => regex::escape(&other.to_s()),
+                    })
+                    .collect();
+                Value::Regex(sources.join("|").as_str().into())
+            }
             ("JSON", "parse") => {
                 let text = arg0.to_s();
                 let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
@@ -3760,5 +3871,17 @@ pub(crate) fn system_command_result<'a>(stdout: String, ok: bool) -> Value<'a> {
     obj.ivars
         .borrow_mut()
         .insert("@success".into(), Value::Bool(ok));
+    Value::Object(Rc::new(obj))
+}
+
+/// A rescued exception: an object with `message` and `to_s`.
+pub(crate) fn exception_object<'a>(message: &str) -> Value<'a> {
+    let obj = Object {
+        class: "RuntimeError".into(),
+        ivars: Default::default(),
+    };
+    obj.ivars
+        .borrow_mut()
+        .insert("@message".into(), Value::str(message));
     Value::Object(Rc::new(obj))
 }

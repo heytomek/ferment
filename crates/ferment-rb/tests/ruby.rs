@@ -289,3 +289,46 @@ fn service_names_follow_brew_7() {
 fn index_method_by_name() {
     check(r#""v1.2"&.match(/v(\d)/)&.[](1)"#, "1");
 }
+
+#[test]
+fn rescue_ensure_and_defined() {
+    check(
+        r##"begin
+  raise "boom"
+rescue => e
+  "caught #{e.message}"
+end"##,
+        "caught boom",
+    );
+    check(
+        r##"x = (raise "no") rescue "fallback"
+x"##,
+        "fallback",
+    );
+    check(
+        r##"log = []
+begin
+  log << "body"
+rescue
+  log << "rescue"
+else
+  log << "else"
+ensure
+  log << "ensure"
+end
+log.join(",")"##,
+        "body,else,ensure",
+    );
+    check(
+        r##"(defined?(CONST) ? "c" : "-") + (defined?(Nope) ? "n" : "-") + (defined?(helper) ? "m" : "-")"##,
+        "c-m",
+    );
+    check(
+        r##"Regexp.new("a.c", Regexp::IGNORECASE).match?("ABC") ? "y" : "n""##,
+        "y",
+    );
+    check(
+        r##"Regexp.union("a.b", /c+/).match?("ccc") ? "y" : "n""##,
+        "y",
+    );
+}

@@ -111,6 +111,16 @@ pub(crate) enum Kind {
         superclass: Option<Box<Node>>,
         body: Vec<Node>,
     },
+    /// `begin ... rescue ... else ... ensure ... end` (and `def` bodies,
+    /// blocks and the `x rescue y` modifier).
+    Begin {
+        body: Vec<Node>,
+        rescues: Vec<Rescue>,
+        else_body: Vec<Node>,
+        ensure: Vec<Node>,
+    },
+    /// `defined?(expr)`.
+    Defined(Box<Node>),
     /// `a..b`, `a...b`, `a..` and `..b`.
     Range {
         lo: Option<Box<Node>>,
@@ -157,4 +167,12 @@ impl Node {
     pub(crate) fn new(kind: Kind, line: usize) -> Self {
         Node { kind, line }
     }
+}
+
+/// One `rescue Class, Other => var` clause.
+#[derive(Debug)]
+pub(crate) struct Rescue {
+    pub classes: Vec<Node>,
+    pub var: Option<String>,
+    pub body: Vec<Node>,
 }

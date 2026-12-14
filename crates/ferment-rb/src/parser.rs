@@ -311,8 +311,40 @@ impl Parser {
                 }
                 "rescue" => {
                     self.advance();
-                    self.expr_stmt()?;
-                    node = Node::new(Kind::Unsupported("the `rescue` modifier".into()), line);
+                    let fallback = self.expr_stmt()?;
+                    let guarded = |body: Node, fallback: Node| {
+                        Node::new(
+                            Kind::Begin {
+                                body: vec![body],
+                                rescues: vec![crate::ast::Rescue {
+                                    classes: Vec::new(),
+                                    var: None,
+                                    body: vec![fallback],
+                                }],
+                                else_body: Vec::new(),
+                                ensure: Vec::new(),
+                            },
+                            line,
+                        )
+                    };
+                    // `x = a rescue b` is `x = (a rescue b)`.
+                    node = match node.kind {
+                        Kind::Assign { name, value } => Node::new(
+                            Kind::Assign {
+                                name,
+                                value: Box::new(guarded(*value, fallback)),
+                            },
+                            line,
+                        ),
+                        Kind::IVarAssign { name, value } => Node::new(
+                            Kind::IVarAssign {
+                                name,
+                                value: Box::new(guarded(*value, fallback)),
+                            },
+                            line,
+                        ),
+                        kind => guarded(Node::new(kind, line), fallback),
+                    };
                 }
                 _ => break,
             }
@@ -637,8 +669,8 @@ impl Parser {
             }
             Tok::Kw("defined?") => {
                 self.advance();
-                self.unary()?;
-                Ok(Node::new(Kind::Unsupported("`defined?`".into()), line))
+                let expr = self.unary()?;
+                Ok(Node::new(Kind::Defined(Box::new(expr)), line))
             }
             _ => {
                 let base = self.postfix()?;
@@ -968,27 +1000,52 @@ impl Parser {
     /// body unsupported.
     fn body_with_rescue(&mut self, opened: usize) -> R<Vec<Node>> {
         let body = self.stmts(&["end", "rescue", "ensure", "else"])?;
-        let mut rescued = false;
+        let mut rescues = Vec::new();
+        let mut else_body = Vec::new();
+        let mut ensure = Vec::new();
+        let mut clauses = false;
         while let Tok::Kw(kw @ ("rescue" | "ensure" | "else")) = self.peek() {
-            if *kw != "else" {
-                rescued = true;
-            }
+            let kw = *kw;
+            clauses = true;
             self.advance();
-            while !matches!(
-                self.peek(),
-                Tok::Nl | Tok::Op(";") | Tok::Kw("then") | Tok::Eof
-            ) {
-                if let Tok::Ident(name) = self.advance() {
-                    self.declare(&name);
+            match kw {
+                "rescue" => {
+                    // `rescue A, B => e`, `rescue => e`, or a bare `rescue`.
+                    let mut classes = Vec::new();
+                    let mut var = None;
+                    while !matches!(
+                        self.peek(),
+                        Tok::Nl | Tok::Op(";") | Tok::Kw("then") | Tok::Eof
+                    ) {
+                        if self.eat_op("=>") {
+                            if let Tok::Ident(name) = self.advance() {
+                                self.declare(&name);
+                                var = Some(name);
+                            }
+                            continue;
+                        }
+                        if self.eat_op(",") {
+                            continue;
+                        }
+                        classes.push(self.binary(0)?);
+                    }
+                    self.eat_kw("then");
+                    let body = self.stmts(&["end", "rescue", "ensure", "else"])?;
+                    rescues.push(crate::ast::Rescue { classes, var, body });
                 }
+                "else" => else_body = self.stmts(&["end", "rescue", "ensure", "else"])?,
+                _ => ensure = self.stmts(&["end", "rescue", "ensure", "else"])?,
             }
-            self.eat_kw("then");
-            self.stmts(&["end", "rescue", "ensure", "else"])?;
         }
         self.expect_kw("end", opened)?;
-        if rescued {
+        if clauses {
             return Ok(vec![Node::new(
-                Kind::Unsupported("`begin`/`rescue`/`ensure`".into()),
+                Kind::Begin {
+                    body,
+                    rescues,
+                    else_body,
+                    ensure,
+                },
                 opened,
             )]);
         }
