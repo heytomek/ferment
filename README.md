@@ -28,9 +28,9 @@ ferment takes its name from what happens after you brew.
   Ruby or brew. zerobrew cannot install packages from third-party taps.
 - **Keep your setup.** ferment uses your existing prefix and packages, and
   each tool can uninstall what the other installed.
-- **Work behind a corporate proxy.** ferment trusts the certificates in your
-  operating system's store, including those that an MDM profile or a
-  TLS-inspecting proxy adds.
+- **Work behind a corporate proxy.** Downloads and git use the certificates
+  your operating system trusts, including those that an MDM profile or a
+  TLS-inspecting proxy adds. `HTTPS_PROXY` and `NO_PROXY` work.
 - **Stay safe.** ferment verifies the signature of Homebrew's package index,
   checks the SHA-256 checksum of every bottle, and refuses archives that try
   to write outside their destination.
@@ -280,15 +280,6 @@ SCRATCH=/some/empty/dir ZB=/path/to/zb just bench-macos   # macOS installs again
 The Linux benchmarks expect zerobrew's source in `target/zerobrew-src`. The
 tap benchmark reads its package lists from `target/linux/shootout-formulae.txt`
 and `target/linux/shootout-casks.txt`.
-
-## Corporate proxies
-
-ferment uses the operating system's certificate store
-(`rustls-platform-verifier`). It trusts roots that an MDM profile or a
-TLS-inspecting proxy, such as Netskope or Zscaler, installs. It also adds PEM
-bundles from `HOMEBREW_CA_CERTIFICATES`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`,
-`REQUESTS_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS`. Set `HTTPS_PROXY` to your
-proxy URL, and `NO_PROXY` for hosts that must connect directly.
 
 ## Differences from brew
 
