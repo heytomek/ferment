@@ -712,6 +712,9 @@ fn formula_object(config: &Config, record: &Value, origin: &Origin<'_>) -> Value
                 }
             } else if let Some(file) = patch.get("file") {
                 out.insert("file".into(), file.clone());
+                if let Some(kind) = patch.get("type") {
+                    out.insert("type".into(), kind.clone());
+                }
             } else {
                 out.insert("data".into(), true.into());
             }

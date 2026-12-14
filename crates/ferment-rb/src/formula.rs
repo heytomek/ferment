@@ -1361,9 +1361,16 @@ impl<'a> Interp<'a> {
                             entry.insert("content".into(), json!(text));
                         }
                     }
-                    let st = self.fstate();
-                    st.patches += 1;
-                    st.patch_list.push(Json::Object(entry));
+                    // A `patch do` with no url or file for this platform (its url is
+                    // inside `on_macos` on Linux) is no patch, as in brew.
+                    let block_without_source = !entry.contains_key("data")
+                        && !entry.contains_key("url")
+                        && !entry.contains_key("file");
+                    if !block_without_source {
+                        let st = self.fstate();
+                        st.patches += 1;
+                        st.patch_list.push(Json::Object(entry));
+                    }
                 }
                 "skip_clean" => {
                     // Keg-relative paths (or `:la`) brew's cleaner leaves alone.

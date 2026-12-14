@@ -467,6 +467,29 @@ pub fn load_formula(config: &Config, full_name: &str, quiet: bool) -> Result<Tap
         if !oldnames.is_empty() {
             object.insert("oldnames".into(), oldnames.into());
         }
+        // brew's local_patch_checksums: sha256 of each `file` patch in the tap.
+        let root = tap_name.path(&config.paths);
+        let mut sums = serde_json::Map::new();
+        for patch in object
+            .get("stable_patches")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(file) = patch.get("file").and_then(Value::as_str)
+                && let Ok(bytes) = std::fs::read(root.join(file))
+            {
+                use sha2::Digest as _;
+                let sum: String = sha2::Sha256::digest(&bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                sums.insert(file.to_owned(), Value::String(sum));
+            }
+        }
+        if !sums.is_empty() {
+            object.insert("local_patch_checksums".into(), Value::Object(sums));
+        }
     }
     Ok(TapFormula {
         tap: tap_name,
