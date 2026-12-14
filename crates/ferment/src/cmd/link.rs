@@ -73,18 +73,18 @@ pub fn link(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                 },
             )?;
             if overwrite {
-                println!("Would remove:");
+                ui::say(format_args!("Would remove:"));
             } else {
-                println!("Would link:");
+                ui::say(format_args!("Would link:"));
             }
             for line in report.listed {
-                println!("{line}");
+                ui::say(format_args!("{line}"));
             }
             continue;
         }
         link::optlink(&paths, &keg, &[])?;
         let shown = std::fs::canonicalize(&keg.path).unwrap_or(keg.path.clone());
-        print!("Linking {}... ", shown.display());
+        ui::put(format_args!("Linking {}... ", shown.display()));
         let report = link::link(
             &paths,
             &keg,
@@ -93,7 +93,7 @@ pub fn link(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                 dry_run: false,
             },
         )?;
-        println!("{} symlinks created.", report.created);
+        ui::say(format_args!("{} symlinks created.", report.created));
     }
     Ok(0)
 }
@@ -114,17 +114,17 @@ pub fn unlink(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         };
         for keg in kegs {
             if dry_run {
-                println!("Would remove:");
+                ui::say(format_args!("Would remove:"));
                 link::unlink(&paths, &keg, true)?;
                 continue;
             }
             let shown = std::fs::canonicalize(&keg.path).unwrap_or(keg.path.clone());
             let removed = link::unlink(&paths, &keg, false)?;
             if removed > 0 || cellar::linked_version(&paths, &keg.name).is_none() {
-                println!(
+                ui::say(format_args!(
                     "Unlinking {}... {removed} symlinks removed.",
                     shown.display()
-                );
+                ));
             }
         }
     }

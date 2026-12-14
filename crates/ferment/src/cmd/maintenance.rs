@@ -42,15 +42,15 @@ pub fn update(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         ui::warn(&format!("could not update the tap {error}"));
     }
     if !changed_taps.is_empty() {
-        println!(
+        ui::say(format_args!(
             "Updated {} tap{} ({}).",
             changed_taps.len(),
             if changed_taps.len() == 1 { "" } else { "s" },
             changed_taps.join(", ")
-        );
+        ));
     }
     match outcome {
-        UpdateOutcome::Unchanged => println!("Already up-to-date."),
+        UpdateOutcome::Unchanged => ui::say(format_args!("Already up-to-date.")),
         UpdateOutcome::Updated => {
             let config = ctx.config.clone();
             let index = ctx.index()?;
@@ -68,15 +68,17 @@ pub fn update(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                     }
                 }
             }
-            println!("Updated 2 taps (homebrew/core and homebrew/cask).");
+            ui::say(format_args!(
+                "Updated 2 taps (homebrew/core and homebrew/cask)."
+            ));
             if !outdated.is_empty() {
                 ui::ohai("Outdated Formulae");
                 for name in outdated {
-                    println!("{name}");
+                    ui::say(format_args!("{name}"));
                 }
-                println!(
+                ui::say(format_args!(
                     "\nYou have outdated formulae installed.\nYou can upgrade them with fm upgrade\nor list them with fm outdated."
-                );
+                ));
             }
         }
     }
@@ -120,9 +122,9 @@ impl Cleaner {
             format!(" ({})", cellar::disk_size(bytes))
         };
         if self.dry_run {
-            println!("Would remove: {}{detail}", path.display());
+            ui::say(format_args!("Would remove: {}{detail}", path.display()));
         } else {
-            println!("Removing: {}...{detail}", path.display());
+            ui::say(format_args!("Removing: {}...{detail}", path.display()));
             let result = if is_dir {
                 install::make_writable_and_remove(path)
             } else {
@@ -270,7 +272,7 @@ pub fn cleanup(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                     && !path.exists()
                 {
                     if dry_run {
-                        println!("Would remove: {}", path.display());
+                        ui::say(format_args!("Would remove: {}", path.display()));
                     } else {
                         let _ = std::fs::remove_file(&path);
                     }

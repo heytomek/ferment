@@ -97,7 +97,7 @@ pub struct Ran {
 /// `print_output`, in which case it streams to the terminal.
 pub fn run(command: &SysCommand, dry_run: bool, print_output: bool) -> Result<Ran> {
     if dry_run {
-        println!("Would run: {}", command.display());
+        crate::ui::say(format_args!("Would run: {}", command.display()));
         return Ok(Ran {
             success: true,
             ..Ran::default()

@@ -299,12 +299,16 @@ pub fn install(
         ui::ohai(&format!("Would {verb} {} {noun}:", planned.len()));
         for item in &planned {
             match &item.from {
-                Some(from) if item.action == Action::Upgrade => println!(
+                Some(from) if item.action == Action::Upgrade => ui::say(format_args!(
                     "{} {from} -> {}",
                     item.prepared.token,
                     item.prepared.version()
-                ),
-                _ => println!("{} {}", item.prepared.token, item.prepared.version()),
+                )),
+                _ => ui::say(format_args!(
+                    "{} {}",
+                    item.prepared.token,
+                    item.prepared.version()
+                )),
             }
         }
         return Ok(code);
@@ -342,12 +346,12 @@ pub fn install(
         };
         ui::ohai(&format!("Upgrading {} outdated {noun}:", upgrades.len()));
         for item in &upgrades {
-            println!(
+            ui::say(format_args!(
                 "{} {} -> {}",
                 item.prepared.token,
                 item.from.as_deref().unwrap_or(""),
                 item.prepared.version()
-            );
+            ));
         }
     }
 
@@ -371,18 +375,18 @@ pub fn install(
                 return;
             }
             match result {
-                Ok(_) => println!(
+                Ok(_) => ui::say(format_args!(
                     "{} Cask {} ({})",
                     if ui::emoji() { "✔︎" } else { "==>" },
                     job.token,
                     job.version
-                ),
-                Err(_) => println!(
+                )),
+                Err(_) => ui::say(format_args!(
                     "{} Cask {} ({})",
                     if ui::emoji() { "✘" } else { "==>" },
                     job.token,
                     job.version
-                ),
+                )),
             }
         }))?
         .into_iter();
@@ -430,11 +434,11 @@ pub fn install(
         }
         if item.action == Action::Upgrade && mode == Mode::Upgrade {
             ui::ohai(&format!("Upgrading {token}"));
-            println!(
+            ui::say(format_args!(
                 "  {} -> {}",
                 item.from.as_deref().unwrap_or(""),
                 item.prepared.version()
-            );
+            ));
         }
         match installer::install(
             &config,
@@ -460,9 +464,9 @@ pub fn install(
         ui::ohai("Caveats");
         for (token, text) in caveats {
             ui::ohai(&token);
-            print!("{text}");
+            ui::put(format_args!("{text}"));
             if !text.ends_with('\n') {
-                println!();
+                ui::say(format_args!(""));
             }
         }
     }

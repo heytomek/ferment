@@ -322,7 +322,7 @@ pub fn uninstall(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
             for CompletionRun { file: path, .. } in completion_plan(env, artifact)? {
                 if path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
                     if env.options.dry_run {
-                        println!("Would remove {}", path.display());
+                        crate::ui::say(format_args!("Would remove {}", path.display()));
                     } else {
                         remove_path(&path)?;
                     }
@@ -458,7 +458,7 @@ fn uninstall_moved(env: &Env<'_>, artifact: &Artifact, name: &str) -> Result<()>
         );
     }
     if env.options.dry_run {
-        println!("Would remove {name} '{}'", target.display());
+        crate::ui::say(format_args!("Would remove {name} '{}'", target.display()));
         return Ok(());
     }
     ui::ohai(&format!(
@@ -558,7 +558,7 @@ fn unlink(env: &Env<'_>, target: &Path, name: &str) -> Result<()> {
         return Ok(());
     }
     if env.options.dry_run {
-        println!("Would unlink {name} '{}'", target.display());
+        crate::ui::say(format_args!("Would unlink {name} '{}'", target.display()));
         return Ok(());
     }
     ui::ohai(&format!("Unlinking {name} '{}'", target.display()));
@@ -948,11 +948,11 @@ pub fn script_command(env: &Env<'_>, script: &Value) -> Result<(SysCommand, bool
 fn run_installer(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
     if let Some(manual) = artifact.kwargs.get("manual").and_then(Value::as_str) {
         let path = env.source(manual)?;
-        println!(
+        crate::ui::say(format_args!(
             "Cask {} only provides a manual installer. To run it and complete the installation:\n  open '{}'",
             env.token,
             path.display()
-        );
+        ));
         return Ok(());
     }
     let Some(script) = artifact.kwargs.get("script") else {

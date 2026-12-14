@@ -150,11 +150,11 @@ pub fn tap_with(
     if !quiet {
         let formulae = rb_files(&formula_dir(&dir), true).len();
         let casks = rb_files(&dir.join("Casks"), true).len();
-        println!(
+        crate::ui::say(format_args!(
             "Tapped {formulae} formula{} and {casks} cask{}.",
             if formulae == 1 { "" } else { "e" },
             if casks == 1 { "" } else { "s" }
-        );
+        ));
     }
     Ok(true)
 }
@@ -192,10 +192,10 @@ pub fn untap(paths: &Paths, tap: &TapName, force: bool) -> Result<()> {
     if let Some(user_dir) = dir.parent() {
         let _ = std::fs::remove_dir(user_dir);
     }
-    println!(
+    crate::ui::say(format_args!(
         "Untapping {}...\nUntapped {files} formulae and casks.",
         tap.full()
-    );
+    ));
     Ok(())
 }
 
@@ -1817,10 +1817,14 @@ pub fn install_formula(
     }
     if !quiet {
         let badge = if ui::emoji() { "🍺  " } else { "" };
-        println!("{badge}{}: {}", keg.path.display(), cellar::abv(&keg.path));
+        crate::ui::say(format_args!(
+            "{badge}{}: {}",
+            keg.path.display(),
+            cellar::abv(&keg.path)
+        ));
         if let Ok(Some(caveats)) = formula.def.caveats(&context) {
             ui::ohai("Caveats");
-            println!("{}", caveats.trim_end());
+            crate::ui::say(format_args!("{}", caveats.trim_end()));
         }
     }
     Ok(keg)

@@ -538,7 +538,7 @@ pub fn install(
             } else {
                 String::new()
             };
-            println!("{badge}{token} was successfully {verb}!");
+            crate::ui::say(format_args!("{badge}{token} was successfully {verb}!"));
             Ok(())
         }
         (Err(error), previous) => {
@@ -702,7 +702,7 @@ fn reopen(ids: &[String], options: &CaskOptions) {
         ids.len()
     ));
     for id in ids {
-        println!("{id}");
+        crate::ui::say(format_args!("{id}"));
         let _ = system::run(
             &system::SysCommand::new("/usr/bin/open", &["-b", id]),
             options.dry_run,
@@ -766,13 +766,13 @@ pub fn uninstall(
         upgrading: false,
     };
     if options.dry_run {
-        println!(
+        crate::ui::say(format_args!(
             "Would {} Cask {token} ({version}) with the settings in {}:",
             if zap { "zap" } else { "uninstall" },
             state::metadata_dir(paths, token)
                 .join("config.json")
                 .display()
-        );
+        ));
     } else if zap {
         ui::ohai(&format!("Zapping Cask {token}"));
     } else {

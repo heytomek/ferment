@@ -195,7 +195,7 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
             continue;
         }
         if options.dry_run {
-            println!("Would install {name} {version}");
+            ui::say(format_args!("Would install {name} {version}"));
             continue;
         }
         let previous_request = installed
@@ -283,9 +283,9 @@ pub(super) fn run_formulae(
             for step in &plan.steps {
                 match &step.action {
                     install::Action::Upgrade { from } => {
-                        println!("{} {from} -> {}", step.name, step.pkg_version)
+                        ui::say(format_args!("{} {from} -> {}", step.name, step.pkg_version))
                     }
-                    _ => println!("{} {}", step.name, step.pkg_version),
+                    _ => ui::say(format_args!("{} {}", step.name, step.pkg_version)),
                 }
             }
         }
@@ -509,7 +509,10 @@ pub fn fetch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         jobs,
         &staging,
         |job, result| match result {
-            Ok(staged) => println!("Downloaded to: {}", staged.cache_path.display()),
+            Ok(staged) => ui::say(format_args!(
+                "Downloaded to: {}",
+                staged.cache_path.display()
+            )),
             Err(error) => ui::error(&format!("{}: {error:#}", job.name)),
         },
     ))?;

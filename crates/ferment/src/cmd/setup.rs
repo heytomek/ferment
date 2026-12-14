@@ -81,10 +81,10 @@ pub fn init(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         "bash" if cfg!(target_os = "macos") => home.join(".bash_profile"),
         "bash" => home.join(".bashrc"),
         "fish" => {
-            println!(
+            ui::say(format_args!(
                 "Add this line to ~/.config/fish/config.fish:\n  {} shellenv | source",
                 exe.display()
-            );
+            ));
             return Ok(0);
         }
         _ => home.join(".profile"),
@@ -120,7 +120,7 @@ pub fn gc(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         .count();
     for path in &stale {
         if dry_run {
-            println!("Would remove: {}", path.display());
+            ui::say(format_args!("Would remove: {}", path.display()));
         } else if path.is_dir() {
             std::fs::remove_dir_all(path).with_context(|| format!("remove {}", path.display()))?;
         } else {
@@ -128,7 +128,7 @@ pub fn gc(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
     }
     if entries == 0 {
-        println!("The keg store has no entries to remove.");
+        ui::say(format_args!("The keg store has no entries to remove."));
     } else if !dry_run {
         ui::ohai(&format!("Removed {entries} store entries"));
     }
@@ -151,13 +151,15 @@ pub fn reset(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     .filter(|path| path.exists())
     .collect();
     if targets.is_empty() {
-        println!("Nothing to reset - fm has no cached data.");
+        ui::say(format_args!("Nothing to reset - fm has no cached data."));
         return Ok(0);
     }
     if !yes {
-        println!("This deletes fm's cached data (installed packages stay):");
+        ui::say(format_args!(
+            "This deletes fm's cached data (installed packages stay):"
+        ));
         for path in &targets {
-            println!("  {}", path.display());
+            ui::say(format_args!("  {}", path.display()));
         }
         eprint!("Continue? [y/N] ");
         let mut answer = String::new();
@@ -165,7 +167,7 @@ pub fn reset(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             .read_line(&mut answer)
             .context("read the answer")?;
         if !matches!(answer.trim(), "y" | "Y" | "yes") {
-            println!("Aborted.");
+            ui::say(format_args!("Aborted."));
             return Ok(1);
         }
     }
@@ -173,7 +175,9 @@ pub fn reset(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         std::fs::remove_dir_all(path).with_context(|| format!("remove {}", path.display()))?;
         ui::ohai(&format!("Removed {}", path.display()));
     }
-    println!("Run `fm update` to download the package index again.");
+    ui::say(format_args!(
+        "Run `fm update` to download the package index again."
+    ));
     Ok(0)
 }
 
@@ -202,12 +206,12 @@ pub fn install_alias(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             std::fs::remove_file(&alias).with_context(|| format!("remove {}", alias.display()))?;
             ui::ohai(&format!("Removed {}", alias.display()));
         } else {
-            println!("{} is not installed.", alias.display());
+            ui::say(format_args!("{} is not installed.", alias.display()));
         }
         return Ok(0);
     }
     if ours {
-        println!("{} already runs fm.", alias.display());
+        ui::say(format_args!("{} already runs fm.", alias.display()));
         return Ok(0);
     }
     std::os::unix::fs::symlink(Path::new(&name), &alias).with_context(|| {

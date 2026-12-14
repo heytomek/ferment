@@ -21,11 +21,11 @@ fn sentence(items: &[String]) -> String {
 pub fn remove_keg(paths: &Paths, keg: &Keg, quiet: bool) -> Result<()> {
     if !quiet {
         let shown = std::fs::canonicalize(&keg.path).unwrap_or(keg.path.clone());
-        println!(
+        ui::say(format_args!(
             "Uninstalling {}... ({})",
             shown.display(),
             cellar::abv(&keg.path)
-        );
+        ));
     }
     link::unlink(paths, keg, false)?;
     // Captured before the receipt goes with the keg.
@@ -222,11 +222,11 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         };
         for keg in &selected {
             if dry_run {
-                println!(
+                ui::say(format_args!(
                     "Would uninstall {} ({})",
                     keg.path.display(),
                     cellar::abv(&keg.path)
-                );
+                ));
                 continue;
             }
             remove_keg(&paths, keg, ctx.quiet)?;
@@ -234,14 +234,14 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         if !dry_run {
             let remaining = cellar::kegs(&paths, name);
             if let Some(left) = remaining.last() {
-                println!(
+                ui::say(format_args!(
                     "{name} {} is still installed.\nTo remove all versions, run:\n  fm uninstall --force {name}",
                     remaining
                         .iter()
                         .map(|keg| keg.version.as_str())
                         .collect::<Vec<_>>()
                         .join(", ")
-                );
+                ));
                 let _ = link::optlink(&paths, left, &[]);
             }
         }
@@ -296,7 +296,7 @@ pub fn autoremove(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         ));
     }
     for name in removable {
-        println!("{name}");
+        ui::say(format_args!("{name}"));
     }
     Ok(0)
 }

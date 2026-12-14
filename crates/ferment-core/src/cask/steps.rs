@@ -232,11 +232,11 @@ pub fn run(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
             continue;
         }
         if env.options.dry_run {
-            println!(
+            crate::ui::say(format_args!(
                 "Would run the {} step: {}",
                 step.get("type").and_then(Value::as_str).unwrap_or("?"),
                 step
-            );
+            ));
             continue;
         }
         run_step(env, step).with_context(|| {
@@ -262,7 +262,10 @@ pub fn undo_symlinks(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
             continue;
         }
         if env.options.dry_run {
-            println!("Would remove the symlink {}", target.display());
+            crate::ui::say(format_args!(
+                "Would remove the symlink {}",
+                target.display()
+            ));
         } else if wants_sudo(step, &target) {
             system::run_checked(
                 &SysCommand::new("/bin/rm", &["-f", "--"])
@@ -716,7 +719,8 @@ mod tests {
         assert!(path(&env, &json!({"path": "../../x", "base": "staged_path"})).is_err());
         // A remove step that resolves to the home folder leaves it alone.
         std::fs::create_dir_all(root.join("home")).unwrap();
-        let step = json!({"type": "remove", "path": {"path": "", "base": "home"}, "recursive": true});
+        let step =
+            json!({"type": "remove", "path": {"path": "", "base": "home"}, "recursive": true});
         run_step(&env, &step).unwrap();
         assert!(root.join("home").is_dir());
         assert!(

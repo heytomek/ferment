@@ -108,8 +108,8 @@ pub fn bundle(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         "list" => {
             for entry in load(ctx, &path)? {
                 match entry {
-                    BrewfileEntry::Brew { name, .. } => println!("{name}"),
-                    BrewfileEntry::Cask { token, .. } => println!("{token}"),
+                    BrewfileEntry::Brew { name, .. } => ui::say(format_args!("{name}")),
+                    BrewfileEntry::Cask { token, .. } => ui::say(format_args!("{token}")),
                     _ => {}
                 }
             }
@@ -175,31 +175,31 @@ fn install(ctx: &mut Ctx, path: &Path, no_upgrade: bool) -> Result<u8> {
                 let tap = ferment_core::tap::TapName::parse(name)
                     .with_context(|| format!("Invalid tap name in Brewfile: {name}"))?;
                 if ferment_core::tap::tap(&ctx.config.paths, &tap, url.as_deref(), true)? {
-                    println!("Tapping {name}");
+                    ui::say(format_args!("Tapping {name}"));
                 } else {
-                    println!("Using {name}");
+                    ui::say(format_args!("Using {name}"));
                 }
                 count += 1;
             }
             BrewfileEntry::Brew { name, .. } => {
                 if is_installed_formula(ctx, name) {
                     if outdated.iter().any(|candidate| candidate == short(name)) {
-                        println!("Upgrading {name}");
+                        ui::say(format_args!("Upgrading {name}"));
                         formulae.push(name.clone());
                     } else {
-                        println!("Using {name}");
+                        ui::say(format_args!("Using {name}"));
                     }
                 } else {
-                    println!("Installing {name}");
+                    ui::say(format_args!("Installing {name}"));
                     formulae.push(name.clone());
                 }
                 count += 1;
             }
             BrewfileEntry::Cask { token, options } => {
                 if is_installed_cask(ctx, token) {
-                    println!("Using {token}");
+                    ui::say(format_args!("Using {token}"));
                 } else {
-                    println!("Installing {token}");
+                    ui::say(format_args!("Installing {token}"));
                     // `user/repo/token` keeps a tap cask in its tap.
                     let full = options
                         .get("full_name")
@@ -210,7 +210,7 @@ fn install(ctx: &mut Ctx, path: &Path, no_upgrade: bool) -> Result<u8> {
                 count += 1;
             }
             BrewfileEntry::Mas { name, id } => {
-                println!("Installing {name}");
+                ui::say(format_args!("Installing {name}"));
                 if !run_external("mas", &["install", &id.to_string()]) {
                     ui::error(&format!(
                         "Installing {name} has failed! Install `mas` (fm install mas) and sign in to the App Store"
@@ -220,7 +220,7 @@ fn install(ctx: &mut Ctx, path: &Path, no_upgrade: bool) -> Result<u8> {
                 count += 1;
             }
             BrewfileEntry::Vscode { id } => {
-                println!("Installing {id}");
+                ui::say(format_args!("Installing {id}"));
                 if !run_external("code", &["--install-extension", id, "--force"]) {
                     ui::error(&format!(
                         "Installing {id} has failed! Is the `code` command on PATH?"
@@ -263,7 +263,9 @@ fn install(ctx: &mut Ctx, path: &Path, no_upgrade: bool) -> Result<u8> {
     if failures != 0 {
         bail!("`fm bundle` failed! Fix the errors above and run it again");
     }
-    println!("`fm bundle` complete! {count} Brewfile dependencies now installed.");
+    ui::say(format_args!(
+        "`fm bundle` complete! {count} Brewfile dependencies now installed."
+    ));
     Ok(0)
 }
 
@@ -298,7 +300,7 @@ fn check(ctx: &mut Ctx, path: &Path, no_upgrade: bool, verbose: bool) -> Result<
         }
     }
     if missing.is_empty() {
-        println!("The Brewfile's dependencies are satisfied.");
+        ui::say(format_args!("The Brewfile's dependencies are satisfied."));
         return Ok(0);
     }
     eprintln!("fm bundle can't satisfy your Brewfile's dependencies.");
@@ -364,7 +366,7 @@ fn dump(ctx: &mut Ctx, path: &Path, force: bool, describe: bool) -> Result<u8> {
         out.push_str(&format!("cask \"{token}\"\n"));
     }
     if path.as_os_str() == "-" {
-        print!("{out}");
+        ui::put(format_args!("{out}"));
     } else {
         ferment_core::store::write_atomic(path, out.as_bytes())?;
     }
@@ -411,13 +413,15 @@ fn cleanup(ctx: &mut Ctx, path: &Path, force: bool) -> Result<u8> {
     if !force {
         if !extra_formulae.is_empty() {
             ui::ohai("Would uninstall formulae:");
-            println!("{}", extra_formulae.join("\n"));
+            ui::say(format_args!("{}", extra_formulae.join("\n")));
         }
         if !extra_casks.is_empty() {
             ui::ohai("Would uninstall casks:");
-            println!("{}", extra_casks.join("\n"));
+            ui::say(format_args!("{}", extra_casks.join("\n")));
         }
-        println!("Run `fm bundle cleanup --force` to make these changes.");
+        ui::say(format_args!(
+            "Run `fm bundle cleanup --force` to make these changes."
+        ));
         return Ok(1);
     }
     for name in &extra_formulae {

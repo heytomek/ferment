@@ -1117,7 +1117,7 @@ impl System {
             }
         };
         if self.dry_run {
-            println!("Would run: {program} {}", full.join(" "));
+            crate::ui::say(format_args!("Would run: {program} {}", full.join(" ")));
             return Ok(0);
         }
         let mut command = Command::new(program);

@@ -26,7 +26,7 @@ pub fn tap(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     match named.as_slice() {
         [] => {
             for tap in tap::installed_taps(paths) {
-                println!("{}", tap.full());
+                ferment_core::ui::say(format_args!("{}", tap.full()));
             }
             Ok(0)
         }
@@ -88,16 +88,16 @@ pub fn tap_info(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                 })
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&list)?);
+        ferment_core::ui::say(format_args!("{}", serde_json::to_string_pretty(&list)?));
         return Ok(0);
     }
     if named.is_empty() && !installed {
-        println!("{} taps", taps.len());
+        ferment_core::ui::say(format_args!("{} taps", taps.len()));
         return Ok(0);
     }
     for tap in taps {
         let path = tap.path(paths);
-        println!(
+        ferment_core::ui::say(format_args!(
             "{}: {}",
             tap.full(),
             if path.is_dir() {
@@ -105,9 +105,9 @@ pub fn tap_info(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             } else {
                 "Not installed"
             }
-        );
+        ));
         if path.is_dir() {
-            println!("{}\nFrom: {}", path.display(), tap.remote());
+            ferment_core::ui::say(format_args!("{}\nFrom: {}", path.display(), tap.remote()));
         }
     }
     Ok(0)
@@ -204,25 +204,27 @@ pub fn trust(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                     .collect(),
             ),
         };
-        println!("{}", serde_json::to_string_pretty(&document)?);
+        ferment_core::ui::say(format_args!("{}", serde_json::to_string_pretty(&document)?));
         return Ok(0);
     }
     if named.is_empty() {
-        println!("All official taps and commands are trusted.");
+        ferment_core::ui::say(format_args!("All official taps and commands are trusted."));
         let mut printed = false;
         for kind in &kinds {
             let values = trust::entries(*kind);
             if values.is_empty() {
                 continue;
             }
-            println!("Trusted {}:", kind.plural());
+            ferment_core::ui::say(format_args!("Trusted {}:", kind.plural()));
             for value in values {
-                println!("  {value}");
+                ferment_core::ui::say(format_args!("  {value}"));
             }
             printed = true;
         }
         if !printed {
-            println!("No trusted taps, formulae, casks or commands.");
+            ferment_core::ui::say(format_args!(
+                "No trusted taps, formulae, casks or commands."
+            ));
         }
         return Ok(0);
     }
@@ -230,7 +232,7 @@ pub fn trust(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     for name in named {
         let (kind, tap, entry) = trust_target(paths, &name, kind)?;
         if kind == trust::Kind::Tap && tap.as_ref().is_some_and(TapName::is_official) {
-            println!("Official tap {entry} is always trusted.");
+            ferment_core::ui::say(format_args!("Official tap {entry} is always trusted."));
             continue;
         }
         let action = if trust::update(kind, &entry, true)? {
@@ -238,7 +240,7 @@ pub fn trust(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         } else {
             "Already trusted"
         };
-        println!("{action} {}: {entry}", kind.name());
+        ferment_core::ui::say(format_args!("{action} {}: {entry}", kind.name()));
     }
     Ok(0)
 }
@@ -279,21 +281,23 @@ pub fn untrust(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             if values.is_empty() {
                 continue;
             }
-            println!("Untrusted {}:", kind.plural());
+            ferment_core::ui::say(format_args!("Untrusted {}:", kind.plural()));
             for value in values {
-                println!("  {value}");
+                ferment_core::ui::say(format_args!("  {value}"));
             }
             printed = true;
         }
         if !printed {
-            println!("No untrusted taps, formulae, casks or commands.");
+            ferment_core::ui::say(format_args!(
+                "No untrusted taps, formulae, casks or commands."
+            ));
         }
         return Ok(0);
     }
     for name in named {
         let (kind, tap, entry) = trust_target(paths, &name, kind)?;
         if kind == trust::Kind::Tap && tap.as_ref().is_some_and(TapName::is_official) {
-            println!("Official tap {entry} is always trusted.");
+            ferment_core::ui::say(format_args!("Official tap {entry} is always trusted."));
             continue;
         }
         let mut removed = trust::update(kind, &entry, false)?;
@@ -311,7 +315,7 @@ pub fn untrust(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             }
         }
         let action = if removed { "Untrusted" } else { "Not trusted" };
-        println!("{action} {}: {entry}", kind.name());
+        ferment_core::ui::say(format_args!("{action} {}: {entry}", kind.name()));
     }
     Ok(0)
 }

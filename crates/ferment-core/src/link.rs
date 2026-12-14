@@ -580,7 +580,7 @@ pub fn unlink(paths: &Paths, keg: &Keg, dry_run: bool) -> Result<usize> {
             if meta.file_type().is_symlink() {
                 if resolved(&dst).as_deref() == Some(src.as_path()) {
                     if dry_run {
-                        println!("{}", dst.display());
+                        crate::ui::say(format_args!("{}", dst.display()));
                     } else {
                         std::fs::remove_file(&dst)
                             .with_context(|| format!("remove {}", dst.display()))?;

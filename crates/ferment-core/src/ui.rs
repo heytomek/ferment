@@ -30,6 +30,20 @@ pub fn emoji() -> bool {
     std::env::var_os("HOMEBREW_NO_EMOJI").is_none()
 }
 
+/// A line on standard output that never panics: with `panic = "abort"`, a
+/// `println!` to a closed pipe (`fm uninstall x | head -1`) would stop an
+/// install or uninstall halfway.
+pub fn say(text: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stdout().lock(), "{text}");
+}
+
+/// [`say`] without the line break.
+pub fn put(text: std::fmt::Arguments<'_>) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_fmt(text);
+    let _ = out.flush();
+}
+
 /// `==> title` in bold blue arrows, on standard output.
 pub fn ohai(title: &str) {
     let mut out = std::io::stdout().lock();

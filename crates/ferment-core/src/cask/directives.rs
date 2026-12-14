@@ -194,7 +194,7 @@ fn run_directive(
                         "Application '{id}' did not quit. Enable Automation access for \"Terminal → System Events\" in \"System Settings → Privacy & Security → Automation\" if you haven't already."
                     ));
                 } else {
-                    println!("Application '{id}' quit successfully.");
+                    crate::ui::say(format_args!("Application '{id}' quit successfully."));
                     quit.push(id);
                 }
             }
@@ -203,7 +203,9 @@ fn run_directive(
             for (signal, id) in signal_pairs(value) {
                 let pids = if dry_run { Vec::new() } else { pids_for(&id)? };
                 if dry_run {
-                    println!("Would send {signal} to the processes of application ID '{id}'");
+                    crate::ui::say(format_args!(
+                        "Would send {signal} to the processes of application ID '{id}'"
+                    ));
                 }
                 for pid in pids {
                     ui::ohai(&format!("Signalling '{signal}' to application ID '{id}'"));
@@ -271,7 +273,7 @@ fn run_directive(
                     .map(str::trim)
                     .filter(|line| !line.is_empty())
                 {
-                    println!("{id}");
+                    crate::ui::say(format_args!("{id}"));
                     let info = system::run(
                         &SysCommand::new("/usr/sbin/pkgutil", &["--pkg-info-plist", id]),
                         false,
@@ -307,7 +309,7 @@ fn run_directive(
                 "Removing files:"
             });
             for path in paths {
-                println!("{}", path.display());
+                crate::ui::say(format_args!("{}", path.display()));
                 if undeletable(&path, &env.home) {
                     ui::warn(&format!(
                         "Skipping {}: it is a protected system location",
@@ -349,7 +351,7 @@ fn run_directive(
             });
             let mut failed = Vec::new();
             for path in paths {
-                println!("{}", path.display());
+                crate::ui::say(format_args!("{}", path.display()));
                 if undeletable(&path, &env.home) {
                     failed.push(path);
                     continue;
@@ -383,7 +385,7 @@ fn run_directive(
                     .strip_prefix(&env.home)
                     .map(|rest| format!("~/{}", rest.display()))
                     .unwrap_or_else(|_| dir.display().to_string());
-                println!("{shown}");
+                crate::ui::say(format_args!("{shown}"));
                 if !dry_run && !undeletable(&dir, &env.home) {
                     super::guard(&dir)?;
                     remove_if_empty(&dir);

@@ -240,7 +240,7 @@ fn list(sys: &System, found: Vec<(String, Option<ServiceSpec>)>, json: bool) -> 
             ui::warn(&format!("No services available to control with `{BIN}`"));
         }
         if json {
-            println!("[]");
+            ui::say(format_args!("[]"));
         }
         return Ok(0);
     }
@@ -263,7 +263,7 @@ fn list(sys: &System, found: Vec<(String, Option<ServiceSpec>)>, json: bool) -> 
                 Value::Object(map)
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&slim)?);
+        ui::say(format_args!("{}", serde_json::to_string_pretty(&slim)?));
         return Ok(0);
     }
     let color = ui::stdout_color();
@@ -318,15 +318,15 @@ fn list(sys: &System, found: Vec<(String, Option<ServiceSpec>)>, json: bool) -> 
     let status_width = width(&mut table.iter().map(|row| row.status.chars().count()), 15);
     let user_width = width(&mut table.iter().map(|row| row.user.chars().count()), 4);
     let header_status = status_width - 9;
-    println!(
+    ui::say(format_args!(
         "{bold}{:<name_width$.name_width$} {:<header_status$.header_status$} {:<user_width$.user_width$} File{reset}",
         "Name", "Status", "User"
-    );
+    ));
     for row in &table {
-        println!(
+        ui::say(format_args!(
             "{:<name_width$.name_width$} {:<status_width$.status_width$} {:<user_width$.user_width$} {}",
             row.name, row.status, row.user, row.file
-        );
+        ));
     }
     Ok(0)
 }
@@ -358,7 +358,7 @@ fn info(targets: &[Service<'_>], json: bool, verbose: bool) -> Result<()> {
         })
         .collect();
     if json {
-        println!("{}", serde_json::to_string_pretty(&hashes)?);
+        ui::say(format_args!("{}", serde_json::to_string_pretty(&hashes)?));
         return Ok(());
     }
     let color = ui::stdout_color();
@@ -414,7 +414,7 @@ fn info(targets: &[Service<'_>], json: bool, verbose: bool) -> Result<()> {
                 out += &format!("Cron: {{{}}}\n", fields.join(", "));
             }
         }
-        print!("{out}");
+        ui::put(format_args!("{out}"));
     }
     Ok(())
 }
@@ -517,24 +517,24 @@ fn already_running(service: &Service<'_>, jobs: &Jobs, running_status: &str) -> 
     };
     if let Some(loaded) = loaded_name.filter(|loaded| *loaded != own) {
         if service.generated() && service.service_names().contains(&loaded) {
-            println!(
+            ui::say(format_args!(
                 "Service `{}` is already loaded as `{loaded}`; a service label migration is pending. Use `{BIN} restart {}` to migrate to `{own}`.",
                 service.name, service.name
-            );
+            ));
         } else {
             let state = if running { running_status } else { "loaded" };
-            println!(
+            ui::say(format_args!(
                 "Service `{}` already {state} (label: {loaded}), use `{BIN} restart {}` to restart.",
                 service.name, service.name
-            );
+            ));
         }
         return true;
     }
     if running {
-        println!(
+        ui::say(format_args!(
             "Service `{}` already {running_status}, use `{BIN} restart {}` to restart.",
             service.name, service.name
-        );
+        ));
     }
     running
 }
@@ -679,8 +679,8 @@ fn start(targets: &[Service<'_>], options: &Options) -> Result<()> {
         if file.is_none() && options.verbose {
             ui::ohai(&format!("Generated service file for {}:", service.name));
             let text = std::fs::read_to_string(service.dest()).unwrap_or_default();
-            println!("   {}", text.replace('\n', "\n   "));
-            println!();
+            ui::say(format_args!("   {}", text.replace('\n', "\n   ")));
+            ui::say(format_args!(""));
         }
         service_load(service, None, true)?;
     }
@@ -694,10 +694,10 @@ fn run(targets: &[Service<'_>], options: &Options) -> Result<()> {
             continue;
         }
         if service.sys.root {
-            println!(
+            ui::say(format_args!(
                 "Service `{}` cannot be run (but can be started) as root.",
                 service.name
-            );
+            ));
             continue;
         }
         service_load(service, options.file.as_deref(), false)?;
@@ -752,9 +752,12 @@ fn stop(targets: &[Service<'_>], options: &Options) -> Result<()> {
             names = vec![status.label.clone()];
         }
         if options.no_wait {
-            println!("Stopping `{}`...", service.name);
+            ui::say(format_args!("Stopping `{}`...", service.name));
         } else {
-            println!("Stopping `{}`... (might take a while)", service.name);
+            ui::say(format_args!(
+                "Stopping `{}`... (might take a while)",
+                service.name
+            ));
         }
         let mut results = Vec::new();
         let mut disabled_units = Vec::new();
@@ -895,17 +898,20 @@ fn kill(targets: &[Service<'_>]) -> Result<()> {
         let jobs = sys.loaded_jobs();
         let status = service.status(&jobs);
         if status.pid.is_none() {
-            println!("Service `{}` is not started.", service.name);
+            ui::say(format_args!("Service `{}` is not started.", service.name));
             continue;
         }
         if service.keeps_alive() {
-            println!(
+            ui::say(format_args!(
                 "Service `{}` is set to automatically restart and can't be killed.",
                 service.name
-            );
+            ));
             continue;
         }
-        println!("Killing `{}`... (might take a while)", service.name);
+        ui::say(format_args!(
+            "Killing `{}`... (might take a while)",
+            service.name
+        ));
         let mut names = service.loaded_names(&jobs);
         if names.is_empty() {
             names = vec![status.label.clone()];
@@ -998,13 +1004,16 @@ fn cleanup(ctx: &mut Ctx, sys: &System) -> Result<u8> {
         }) {
             continue;
         }
-        println!("Removing unused service file: {}", file.display());
+        ui::say(format_args!(
+            "Removing unused service file: {}",
+            file.display()
+        ));
         std::fs::remove_file(&file).with_context(|| format!("remove {}", file.display()))?;
         cleaned += 1;
     }
     if cleaned == 0 {
         let kind = if sys.root { "root" } else { "user-space" };
-        println!("All {kind} services OK, nothing cleaned...");
+        ui::say(format_args!("All {kind} services OK, nothing cleaned..."));
     }
     Ok(0)
 }

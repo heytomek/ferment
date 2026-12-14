@@ -598,7 +598,11 @@ pub fn execute(
                         .map(|meta| meta.len())
                         .unwrap_or(0);
                     let mark = if ui::emoji() { "✔︎" } else { "==>" };
-                    println!("{mark} Bottle {} ({})", job.name, cellar::disk_size(size));
+                    crate::ui::say(format_args!(
+                        "{mark} Bottle {} ({})",
+                        job.name,
+                        cellar::disk_size(size)
+                    ));
                 }
                 Err(error) => ui::error(&format!("{}: {error:#}", job.name)),
             }
@@ -757,7 +761,11 @@ pub fn execute(
                 if !options.quiet {
                     let badge = if ui::emoji() { "🍺  " } else { "" };
                     let shown = std::fs::canonicalize(&keg.path).unwrap_or(keg.path.clone());
-                    println!("{badge}{}: {}", shown.display(), cellar::abv(&keg.path));
+                    crate::ui::say(format_args!(
+                        "{badge}{}: {}",
+                        shown.display(),
+                        cellar::abv(&keg.path)
+                    ));
                 }
                 if step.named {
                     let mut text = record
@@ -1026,9 +1034,9 @@ pub fn print_caveats(outcome: &Outcome) {
     ui::ohai("Caveats");
     for (name, text) in &outcome.caveats {
         ui::ohai(name);
-        print!("{text}");
+        crate::ui::put(format_args!("{text}"));
         if !text.ends_with('\n') {
-            println!();
+            crate::ui::say(format_args!(""));
         }
     }
 }
