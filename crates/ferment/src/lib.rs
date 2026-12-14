@@ -13,6 +13,9 @@ pub fn run() -> ExitCode {
     let mut raw = std::env::args();
     let arg0 = raw.next().unwrap_or_default();
     let name = arg0.rsplit('/').next().unwrap_or(&arg0);
+    if name == "rustc_wrapper" {
+        ferment_core::build::env::rustc_wrapper(raw.collect());
+    }
     if ferment_core::build::cc::is_wrapper_name(name) {
         ferment_core::build::cc::main(name, raw.collect());
     }

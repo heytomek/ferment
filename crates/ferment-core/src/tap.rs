@@ -485,6 +485,76 @@ pub fn runtime_dependency_names(record: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Build dependencies of a tap formula (`depends_on "x" => :build`).
+pub fn build_dependency_names(record: &Value) -> Vec<String> {
+    record
+        .get("stable_dependencies")
+        .and_then(Value::as_array)
+        .map(|deps| {
+            deps.iter()
+                .filter_map(crate::api::parse_dependency)
+                .filter(|dep| {
+                    dep.tags.has(crate::api::DepTags::BUILD) && !dep.name.starts_with(':')
+                })
+                .map(|dep| dep.name)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The dependencies a build sees (brew's `ENV.deps`): the formula's build
+/// and runtime dependencies and the runtime dependencies of those, each
+/// with its `opt` path and whether it is keg-only.
+fn build_deps(config: &Config, formula: &TapFormula) -> Vec<crate::build::env::Dep> {
+    let index = crate::store::open_index(config).ok();
+    let runtime = runtime_dependency_names(&formula.record);
+    let direct: Vec<(String, bool)> = runtime
+        .iter()
+        .map(|name| (name.clone(), true))
+        .chain(
+            build_dependency_names(&formula.record)
+                .into_iter()
+                .map(|name| (name, false)),
+        )
+        .collect();
+    let mut out: Vec<crate::build::env::Dep> = Vec::new();
+    let mut push =
+        |name: &str, runtime: bool, keg_only: bool, out: &mut Vec<crate::build::env::Dep>| {
+            let short = name.rsplit('/').next().unwrap_or(name).to_owned();
+            if let Some(existing) = out.iter_mut().find(|dep| dep.name == short) {
+                existing.runtime |= runtime;
+                return;
+            }
+            out.push(crate::build::env::Dep {
+                opt: config.paths.opt().join(&short),
+                name: short,
+                keg_only,
+                runtime,
+            });
+        };
+    for (name, runtime) in direct {
+        let core = index
+            .as_ref()
+            .and_then(|index| index.resolve_formula(&name).map(|id| (index, id)));
+        match core {
+            Some((index, id)) => {
+                let keg_only = index
+                    .formula_record(id)
+                    .is_ok_and(|record| record.is_keg_only_on(&config.platform));
+                push(index.formula_name(id), runtime, keg_only, &mut out);
+                for (dep, _) in crate::install::runtime_closure(index, id).unwrap_or_default() {
+                    let keg_only = index
+                        .formula_record(dep)
+                        .is_ok_and(|record| record.is_keg_only_on(&config.platform));
+                    push(index.formula_name(dep), runtime, keg_only, &mut out);
+                }
+            }
+            None => push(&name, runtime, false, &mut out),
+        }
+    }
+    out
+}
+
 /// brew's cache file name for a source download: `<name>--<version><ext>`.
 fn source_file_name(name: &str, version: &str, url: &str) -> String {
     let last = url
@@ -786,26 +856,7 @@ pub fn not_yet_supported(formula: &TapFormula) -> Option<NotYetSupported> {
     if formula.record.get("bottle_checksum").is_some() {
         return None;
     }
-    let build_deps: Vec<String> = formula
-        .record
-        .get("stable_dependencies")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(crate::api::parse_dependency)
-        .filter(|dep| dep.tags.has(crate::api::DepTags::BUILD))
-        .map(|dep| dep.name)
-        .collect();
     let full_name = format!("{}/{}", formula.tap.full(), formula.name);
-    if !build_deps.is_empty() {
-        return Some(NotYetSupported {
-            full_name,
-            reason: format!(
-                "it builds from source (build dependencies: {})",
-                build_deps.join(", ")
-            ),
-        });
-    }
     let Some(url) = formula
         .record
         .pointer("/stable_url_args/0")
@@ -862,10 +913,41 @@ fn build_with_ruby_subset(
     std::fs::create_dir_all(&context.keg)
         .with_context(|| format!("create {}", context.keg.display()))?;
     let build_dir = unpack_source(&archive, &context.build_dir, url)?;
+    // Like brew, `def install` runs in superenv: wrapper compilers, the
+    // dependencies' paths and a private home, nothing else inherited.
+    let shims = crate::build::env::shims_dir(config)?;
+    let trap = config
+        .paths
+        .prefix
+        .join("var/ferment/cmake/trap_fetchcontent_provider.cmake");
+    if !trap.exists() {
+        if let Some(parent) = trap.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&trap, crate::build::CMAKE_FETCHCONTENT_TRAP)?;
+    }
+    let deps = build_deps(config, formula);
+    let env = crate::build::env::build_environment(
+        config,
+        &crate::build::env::Target {
+            name: &formula.name,
+            keg: &context.keg,
+            buildpath: &build_dir,
+            deps: &deps,
+        },
+        &shims,
+    )?;
     let context = ferment_rb::InstallContext {
         build_dir: build_dir.clone(),
+        env,
+        clean_env: true,
+        prebuilt_only: false,
         ..context.clone()
     };
+    formula
+        .def
+        .run_fetch(&context)
+        .map_err(|error| anyhow!("{}: `def fetch` failed: {error}", formula.name))?;
     formula.def.run_install(&context).map_err(|error| {
         if matches!(
             error.kind,
@@ -1134,6 +1216,7 @@ pub fn install_formula(
         env: Vec::new(),
         verbose: false,
         prebuilt_only: true,
+        clean_env: false,
     };
     let full_name = format!("{}/{}", formula.tap.full(), formula.name);
     let built = match bottle {

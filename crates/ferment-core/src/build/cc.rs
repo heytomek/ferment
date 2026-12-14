@@ -15,10 +15,22 @@ use std::path::{Path, PathBuf};
 pub fn is_wrapper_name(name: &str) -> bool {
     matches!(
         name,
-        "cc" | "c89" | "c99" | "c++" | "cpp" | "clang" | "clang++" | "gcc" | "g++" | "ld" | "ld.gold" | "gold"
-    ) || ["gcc-", "g++-"]
-        .iter()
-        .any(|prefix| name.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.')))
+        "cc" | "c89"
+            | "c99"
+            | "c++"
+            | "cpp"
+            | "clang"
+            | "clang++"
+            | "gcc"
+            | "g++"
+            | "ld"
+            | "ld.gold"
+            | "gold"
+    ) || ["gcc-", "g++-"].iter().any(|prefix| {
+        name.strip_prefix(prefix).is_some_and(|rest| {
+            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +50,13 @@ fn env(key: &str) -> Option<String> {
 
 fn path_split(key: &str) -> Vec<String> {
     env(key)
-        .map(|value| value.split(':').filter(|p| !p.is_empty()).map(str::to_owned).collect())
+        .map(|value| {
+            value
+                .split(':')
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -100,12 +118,16 @@ impl Cmd {
             .flatten()
             .map(|dir| canonical_path(&dir))
             .collect();
-        let prefix_dirs = [Some(prefix.clone()), env("HOMEBREW_CACHE"), env("HOMEBREW_TEMP")]
-            .into_iter()
-            .flatten()
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| canonical_path(&dir))
-            .collect();
+        let prefix_dirs = [
+            Some(prefix.clone()),
+            env("HOMEBREW_CACHE"),
+            env("HOMEBREW_TEMP"),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| canonical_path(&dir))
+        .collect();
         Cmd {
             arg0: arg0.to_owned(),
             args,
@@ -130,7 +152,9 @@ impl Cmd {
     }
 
     fn is_cxx_name(&self) -> bool {
-        ["c++", "g++", "clang++"].iter().any(|name| self.arg0.contains(name))
+        ["c++", "g++", "clang++"]
+            .iter()
+            .any(|name| self.arg0.contains(name))
     }
 
     fn mode(&self) -> Mode {
@@ -139,9 +163,16 @@ impl Cmd {
         } else if matches!(self.arg0.as_str(), "ld" | "ld.gold" | "gold") {
             Mode::Ld
         } else if self.args.iter().any(|arg| arg == "-c") {
-            if self.is_cxx_name() { Mode::Cxx } else { Mode::Cc }
+            if self.is_cxx_name() {
+                Mode::Cxx
+            } else {
+                Mode::Cc
+            }
         } else if self.args.iter().any(|arg| arg == "-xc++-header")
-            || self.args.windows(2).any(|pair| pair[0] == "-x" && pair[1] == "c++-header")
+            || self
+                .args
+                .windows(2)
+                .any(|pair| pair[0] == "-x" && pair[1] == "c++-header")
         {
             Mode::Cxx
         } else if self.args.iter().any(|arg| arg == "-E") {
@@ -238,10 +269,18 @@ impl Cmd {
     }
 
     fn keep(&self, path: &str) -> bool {
-        if self.self_dir.as_deref().is_some_and(|dir| path.starts_with(dir)) {
+        if self
+            .self_dir
+            .as_deref()
+            .is_some_and(|dir| path.starts_with(dir))
+        {
             return true;
         }
-        if self.keg_dirs.iter().any(|dir| path.starts_with(dir.as_str())) {
+        if self
+            .keg_dirs
+            .iter()
+            .any(|dir| path.starts_with(dir.as_str()))
+        {
             return self.dependency_path(path);
         }
         if let Some(build) = &self.build_dir
@@ -249,12 +288,22 @@ impl Cmd {
         {
             return true;
         }
-        if self.prefix_dirs.iter().any(|dir| path.starts_with(dir.as_str())) {
+        if self
+            .prefix_dirs
+            .iter()
+            .any(|dir| path.starts_with(dir.as_str()))
+        {
             return true;
         }
-        if ["/opt/local", "/opt/boxen/homebrew", "/opt/X11", "/sw", "/usr/X11"]
-            .iter()
-            .any(|dir| path.starts_with(dir))
+        if [
+            "/opt/local",
+            "/opt/boxen/homebrew",
+            "/opt/X11",
+            "/sw",
+            "/usr/X11",
+        ]
+        .iter()
+        .any(|dir| path.starts_with(dir))
         {
             return false;
         }
@@ -266,7 +315,10 @@ impl Cmd {
 
     fn refurbished_args(&mut self) -> Vec<String> {
         let system_library_paths: Vec<String> = {
-            let mut paths = vec![format!("{}/usr/lib", self.sysroot.clone().unwrap_or_default())];
+            let mut paths = vec![format!(
+                "{}/usr/lib",
+                self.sysroot.clone().unwrap_or_default()
+            )];
             if self.sysroot.is_none() && std::env::var_os("SDKROOT").is_none() {
                 paths.push("/usr/local/lib".into());
             }
@@ -319,7 +371,11 @@ impl Cmd {
         out
     }
 
-    fn refurbish_arg(&mut self, arg: String, rest: &mut impl Iterator<Item = String>) -> Vec<String> {
+    fn refurbish_arg(
+        &mut self,
+        arg: String,
+        rest: &mut impl Iterator<Item = String>,
+    ) -> Vec<String> {
         let clang = self.tool().starts_with("clang");
         let a = arg.as_str();
         let starts = |prefix: &str| a.starts_with(prefix);
@@ -335,7 +391,12 @@ impl Cmd {
             || starts("-mcpu=")
             || matches!(
                 a,
-                "-fast" | "-no-cpp-precomp" | "-pedantic" | "-pedantic-errors" | "-Wno-long-double" | "-Wno-unused-but-set-variable"
+                "-fast"
+                    | "-no-cpp-precomp"
+                    | "-pedantic"
+                    | "-pedantic-errors"
+                    | "-Wno-long-double"
+                    | "-Wno-unused-but-set-variable"
             )
         {
             return Vec::new();
@@ -345,11 +406,27 @@ impl Cmd {
         }
         let gcc_only = matches!(
             a,
-            "-fopenmp" | "-lgomp" | "-mno-fused-madd" | "-fforce-addr" | "-fno-defer-pop" | "-mno-dynamic-no-pic"
-                | "-fearly-inlining" | "-fno-delete-null-pointer-checks" | "-fcaller-saves" | "-fthread-jumps"
-                | "-fno-reorder-blocks" | "-fcse-skip-blocks" | "-frerun-cse-after-loop" | "-frerun-loop-opt"
-                | "-fcse-follow-jumps" | "-fno-regmove" | "-fno-for-scope" | "-fno-tree-pre"
-                | "-fno-tree-dominator-opts" | "-fuse-linker-plugin" | "-frounding-math"
+            "-fopenmp"
+                | "-lgomp"
+                | "-mno-fused-madd"
+                | "-fforce-addr"
+                | "-fno-defer-pop"
+                | "-mno-dynamic-no-pic"
+                | "-fearly-inlining"
+                | "-fno-delete-null-pointer-checks"
+                | "-fcaller-saves"
+                | "-fthread-jumps"
+                | "-fno-reorder-blocks"
+                | "-fcse-skip-blocks"
+                | "-frerun-cse-after-loop"
+                | "-frerun-loop-opt"
+                | "-fcse-follow-jumps"
+                | "-fno-regmove"
+                | "-fno-for-scope"
+                | "-fno-tree-pre"
+                | "-fno-tree-dominator-opts"
+                | "-fuse-linker-plugin"
+                | "-frounding-math"
         ) || starts("-finline-functions-called-once")
             || starts("-fno-inline-functions-called-once")
             || starts("-finline-limit")
@@ -359,11 +436,17 @@ impl Cmd {
             return if clang { Vec::new() } else { vec![arg] };
         }
         match a {
-            "-Xpreprocessor" | "-Xclang" => return [Some(arg), rest.next()].into_iter().flatten().collect(),
+            "-Xpreprocessor" | "-Xclang" => {
+                return [Some(arg), rest.next()].into_iter().flatten().collect();
+            }
             "--fast-math" => return vec![if clang { "-ffast-math".into() } else { arg }],
             "-Wno-deprecated-register" => {
                 let tool = self.tool();
-                return if tool.starts_with("g++-4.0") || tool.starts_with("g++-4.2") { Vec::new() } else { vec![arg] };
+                return if tool.starts_with("g++-4.0") || tool.starts_with("g++-4.2") {
+                    Vec::new()
+                } else {
+                    vec![arg]
+                };
             }
             "-macosx_version_min" | "-dylib_install_name" => {
                 let value = rest.next().unwrap_or_default();
@@ -375,21 +458,43 @@ impl Cmd {
             _ => {}
         }
         if let Some(version) = a.strip_prefix("-mmacosx-version-min=") {
-            let major: u32 = version.split('.').next().and_then(|v| v.parse().ok()).unwrap_or(0);
-            let oldest: u32 = env("HOMEBREW_MACOS_OLDEST_ALLOWED").and_then(|v| v.parse().ok()).unwrap_or(0);
-            return vec![if major < oldest { format!("-mmacosx-version-min={oldest}") } else { arg }];
+            let major: u32 = version
+                .split('.')
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            let oldest: u32 = env("HOMEBREW_MACOS_OLDEST_ALLOWED")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            return vec![if major < oldest {
+                format!("-mmacosx-version-min={oldest}")
+            } else {
+                arg
+            }];
         }
         if starts("-Wl,-z,defs") {
             return Vec::new();
         }
-        if starts("-Wa,") || starts("-Wl,") || starts("-Wp,") || starts("-Wno-") || a == "-Werror=implicit-function-declaration" {
+        if starts("-Wa,")
+            || starts("-Wl,")
+            || starts("-Wp,")
+            || starts("-Wno-")
+            || a == "-Werror=implicit-function-declaration"
+        {
             return vec![arg];
         }
         if starts("-W") {
             return Vec::new();
         }
-        if let Some(sdk) = a.strip_prefix("-isysroot=").or_else(|| a.strip_prefix("--sysroot=")) {
-            return if MAC && sdk.to_lowercase().contains("osx") { Vec::new() } else { vec![arg] };
+        if let Some(sdk) = a
+            .strip_prefix("-isysroot=")
+            .or_else(|| a.strip_prefix("--sysroot="))
+        {
+            return if MAC && sdk.to_lowercase().contains("osx") {
+                Vec::new()
+            } else {
+                vec![arg]
+            };
         }
         for flag in ["-isysroot", "--sysroot"] {
             if let Some(attached) = a.strip_prefix(flag) {
@@ -411,11 +516,23 @@ impl Cmd {
         }
         for (flag, is_include) in [("-I", true), ("-L", false)] {
             if let Some(attached) = a.strip_prefix(flag) {
-                let value = if attached.is_empty() { rest.next().unwrap_or_default() } else { attached.to_owned() };
+                let value = if attached.is_empty() {
+                    rest.next().unwrap_or_default()
+                } else {
+                    attached.to_owned()
+                };
                 let path = canonical_path(&value);
                 let kept = self.keep(&path);
-                let set = if is_include { &mut self.iset } else { &mut self.lset };
-                return if kept && set.insert(path) { vec![format!("{flag}{value}")] } else { Vec::new() };
+                let set = if is_include {
+                    &mut self.iset
+                } else {
+                    &mut self.lset
+                };
+                return if kept && set.insert(path) {
+                    vec![format!("{flag}{value}")]
+                } else {
+                    Vec::new()
+                };
             }
         }
         vec![arg]
@@ -437,7 +554,10 @@ impl Cmd {
         if !self.configure() {
             args.push("-w".into());
         }
-        args.push(format!("-{}", env("HOMEBREW_OPTIMIZATION_LEVEL").unwrap_or_else(|| "Os".into())));
+        args.push(format!(
+            "-{}",
+            env("HOMEBREW_OPTIMIZATION_LEVEL").unwrap_or_else(|| "Os".into())
+        ));
         for optflag in &self.optflags {
             let flag = optflag.split('=').next().unwrap_or("");
             if !self.has('d') || !self.args.iter().any(|arg| arg.starts_with(flag)) {
@@ -496,9 +616,17 @@ impl Cmd {
                 .collect();
             let no_fixup_chains = self.has('f')
                 && calls_ld
-                && (self.args.windows(2).any(|p| p[0] == "-undefined" && p[1] == "dynamic_lookup")
-                    || linker_flags.windows(2).any(|p| p[0] == "-undefined" && p[1] == "dynamic_lookup")
-                    || self.args.iter().any(|arg| arg == "-undefineddynamic_lookup"));
+                && (self
+                    .args
+                    .windows(2)
+                    .any(|p| p[0] == "-undefined" && p[1] == "dynamic_lookup")
+                    || linker_flags
+                        .windows(2)
+                        .any(|p| p[0] == "-undefined" && p[1] == "dynamic_lookup")
+                    || self
+                        .args
+                        .iter()
+                        .any(|arg| arg == "-undefineddynamic_lookup"));
             let ld_classic = self.has('c')
                 && calls_ld
                 && (self.args.iter().any(|arg| arg == "-dead_strip_dylibs")
@@ -607,7 +735,11 @@ pub fn main(arg0: &str, argv: Vec<String>) -> ! {
         }
         text.push_str(&format!("superenv executed: {tool} {}\n\n", args.join(" ")));
         let file = format!("{}.cc.log", log.trim_end_matches(".log"));
-        if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+        if let Ok(mut out) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+        {
             use std::io::Write as _;
             let _ = out.write_all(text.as_bytes());
         }
@@ -622,13 +754,19 @@ pub fn main(arg0: &str, argv: Vec<String>) -> ! {
         command.exec()
     } else {
         // Our wrapper directory leaves PATH, so `tool` is the real compiler.
-        let shims = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+        let shims = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
         let paths: Vec<PathBuf> = std::env::var_os("PATH")
             .map(|path| std::env::split_paths(&path).collect())
             .unwrap_or_default();
-        let prefix_bin = PathBuf::from(format!("{}/bin", env("HOMEBREW_PREFIX").unwrap_or_default()));
+        let prefix_bin = PathBuf::from(format!(
+            "{}/bin",
+            env("HOMEBREW_PREFIX").unwrap_or_default()
+        ));
         let kept = std::iter::once(prefix_bin).chain(paths.into_iter().filter(|dir| {
-            std::fs::canonicalize(dir).ok() != shims.as_ref().and_then(|s| std::fs::canonicalize(s).ok())
+            std::fs::canonicalize(dir).ok()
+                != shims.as_ref().and_then(|s| std::fs::canonicalize(s).ok())
                 && !dir.ends_with("ferment/shims/super")
         }));
         let path = std::env::join_paths(kept).unwrap_or_default();
@@ -642,7 +780,11 @@ pub fn main(arg0: &str, argv: Vec<String>) -> ! {
 }
 
 fn join(items: &[&String]) -> String {
-    items.iter().map(|item| item.as_str()).collect::<Vec<_>>().join(" ")
+    items
+        .iter()
+        .map(|item| item.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn deployment_target() -> Option<String> {
@@ -651,7 +793,11 @@ fn deployment_target() -> Option<String> {
             && name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
             && !value.is_empty()
     });
-    if set { None } else { env("HOMEBREW_MACOSX_DEPLOYMENT_TARGET") }
+    if set {
+        None
+    } else {
+        env("HOMEBREW_MACOSX_DEPLOYMENT_TARGET")
+    }
 }
 
 /// The build saved the caller's `LD_LIBRARY_PATH` in

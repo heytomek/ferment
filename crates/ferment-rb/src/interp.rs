@@ -2577,7 +2577,14 @@ impl<'a> Interp<'a> {
             .rev()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.clone())
-            .or_else(|| std::env::var(key).ok())
+            .or_else(|| {
+                // A build's environment is complete; nothing is inherited.
+                if self.install.is_some_and(|ctx| ctx.clean_env) {
+                    None
+                } else {
+                    std::env::var(key).ok()
+                }
+            })
     }
 
     pub(crate) fn env_set(&mut self, key: String, value: String) {

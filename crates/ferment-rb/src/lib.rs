@@ -136,4 +136,7 @@ pub struct InstallContext {
     /// [`ErrorKind::NeedsBuild`] before it starts, so a caller can hand
     /// source builds to Homebrew.
     pub prebuilt_only: bool,
+    /// `env` is the whole environment of commands and of `ENV` (a source
+    /// build's superenv): the process environment is not inherited.
+    pub clean_env: bool,
 }

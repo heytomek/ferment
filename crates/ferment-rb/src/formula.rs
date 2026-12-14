@@ -139,6 +139,7 @@ pub struct FormulaDef {
     version: Option<String>,
     has_install: bool,
     has_post_install: bool,
+    has_fetch: bool,
     patches: usize,
     resources: Vec<String>,
 }
@@ -197,6 +198,7 @@ pub fn load_formula(source: &str, name: &str, host: &Host) -> Result<FormulaDef,
     };
     let has_install = it.methods.contains_key("install");
     let has_post_install = it.methods.contains_key("post_install");
+    let has_fetch = it.methods.contains_key("fetch");
     let version = it.current_version();
     let Dsl::Formula(st) = &mut it.dsl else {
         unreachable!("formula DSL")
@@ -213,6 +215,7 @@ pub fn load_formula(source: &str, name: &str, host: &Host) -> Result<FormulaDef,
         version: (!version.is_empty()).then_some(version),
         has_install,
         has_post_install,
+        has_fetch,
         patches: st.patches,
         resources: st.resources.clone(),
         record,
@@ -606,6 +609,20 @@ impl FormulaDef {
             ));
         }
         self.run_method(ctx, "install")
+    }
+
+    /// Whether the formula defines `def fetch` (brew runs it with network
+    /// access before `def install`, for example `go mod download`).
+    pub fn has_fetch(&self) -> bool {
+        self.has_fetch
+    }
+
+    /// Run `def fetch` in the build directory, if the formula has one.
+    pub fn run_fetch(&self, ctx: &InstallContext) -> Result<(), Error> {
+        if !self.has_fetch {
+            return Ok(());
+        }
+        self.run_method(ctx, "fetch")
     }
 
     /// Whether the formula defines `def post_install` (the record also says
@@ -1387,13 +1404,232 @@ impl<'a> Interp<'a> {
                 &format!("`{name}` (a test helper) outside `test do`"),
                 "",
             )),
-            n if n.starts_with("std_") && n.ends_with("_args") => Err(unsupported(
-                line,
-                &format!("`{name}` (building from source with a build system)"),
-                "installing prebuilt files with `bin.install` and friends, `system`",
-            )),
+            n if n.starts_with("std_") && n.ends_with("_args") => self.std_args(name, &args, line),
             _ => return self.fileutils(name, args, line),
         })
+    }
+
+    /// `make -j` jobs as `ENV.make_jobs` reads them from `MAKEFLAGS`.
+    fn make_jobs(&self) -> usize {
+        self.env_get("MAKEFLAGS")
+            .and_then(|flags| {
+                let at = flags.find('j')?;
+                let digits: String = flags[at + 1..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                digits.parse().ok()
+            })
+            .unwrap_or(1)
+            .max(1)
+    }
+
+    /// brew's `std_*_args` helpers (`Formula#std_configure_args`, ...), with
+    /// the same arguments in the same order.
+    fn std_args(&mut self, name: &str, args: &Args<'a>, line: usize) -> R<'a> {
+        let path = |me: &Self, key: &str| {
+            me.formula_path(key)
+                .expect("formula path")
+                .to_string_lossy()
+                .into_owned()
+        };
+        let kw_text = |key: &str| {
+            args.kw(key)
+                .filter(|v| !matches!(v, Value::Nil))
+                .map(|v| v.to_s())
+        };
+        let list = |key: &str| -> Option<Vec<String>> {
+            args.kw(key)
+                .filter(|v| !matches!(v, Value::Nil))
+                .map(|v| match v {
+                    Value::Array(items) => items.borrow().iter().map(Value::to_s).collect(),
+                    other => vec![other.to_s()],
+                })
+        };
+        let words: Vec<String> = match name {
+            "std_configure_args" => {
+                let prefix = kw_text("prefix").unwrap_or_else(|| path(self, "prefix"));
+                let libdir = kw_text("libdir").unwrap_or_else(|| "lib".into());
+                let libdir = if libdir.starts_with('/') {
+                    libdir
+                } else {
+                    format!("{prefix}/{libdir}")
+                };
+                vec![
+                    "--disable-debug".into(),
+                    "--disable-dependency-tracking".into(),
+                    format!("--prefix={prefix}"),
+                    format!("--libdir={libdir}"),
+                ]
+            }
+            "std_cmake_args" => {
+                let prefix = kw_text("install_prefix").unwrap_or_else(|| path(self, "prefix"));
+                let libdir = kw_text("install_libdir").unwrap_or_else(|| "lib".into());
+                let framework = kw_text("find_framework").unwrap_or_else(|| "LAST".into());
+                let trap = self
+                    .prefix
+                    .join("var/ferment/cmake/trap_fetchcontent_provider.cmake");
+                vec![
+                    format!("-DCMAKE_INSTALL_PREFIX={prefix}"),
+                    format!("-DCMAKE_INSTALL_LIBDIR={libdir}"),
+                    "-DCMAKE_BUILD_TYPE=Release".into(),
+                    format!("-DCMAKE_FIND_FRAMEWORK={framework}"),
+                    "-DCMAKE_VERBOSE_MAKEFILE=ON".into(),
+                    format!("-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={}", trap.display()),
+                    "-Wno-author".into(),
+                    "-DBUILD_TESTING=OFF".into(),
+                    "-DCCACHE_FOUND=OFF".into(),
+                ]
+            }
+            "std_cargo_args" => {
+                let root = kw_text("root").unwrap_or_else(|| path(self, "prefix"));
+                let source = kw_text("path").unwrap_or_else(|| ".".into());
+                let mut out = vec![
+                    "--jobs".into(),
+                    self.make_jobs().to_string(),
+                    "--locked".into(),
+                    format!("--root={root}"),
+                    format!("--path={source}"),
+                ];
+                if let Some(features) = list("features") {
+                    out.push(format!("--features={}", features.join(",")));
+                }
+                if self.methods.contains_key("fetch") {
+                    out.push("--offline".into());
+                }
+                out
+            }
+            "std_go_args" => {
+                let output = kw_text("output")
+                    .unwrap_or_else(|| format!("{}/{}", path(self, "bin"), self.name));
+                let mut ldflags: Option<Vec<String>> = match args.kw("ldflags") {
+                    Some(Value::Sym(s)) if &*s == "goreleaser" => {
+                        let version = self.current_version();
+                        let built_by = "Homebrew".to_string();
+                        let date = jiffless_iso8601_now();
+                        Some(vec![
+                            "-X".into(),
+                            format!("'main.version={version}'"),
+                            "-X".into(),
+                            format!("'main.commit={built_by}'"),
+                            "-X".into(),
+                            format!("'main.date={date}'"),
+                            "-X".into(),
+                            format!("'main.builtBy={built_by}'"),
+                        ])
+                    }
+                    Some(Value::Sym(other)) => {
+                        return Err(invalid(
+                            line,
+                            format!(
+                                "Invalid ldflags: :{other}. Use a string, an array or :goreleaser"
+                            ),
+                        ));
+                    }
+                    _ => list("ldflags"),
+                };
+                let debug = self
+                    .env_get("HOMEBREW_CCCFG")
+                    .is_some_and(|cfg| cfg.contains('D'));
+                if !debug {
+                    let mut flags = vec!["-s".to_string(), "-w".to_string()];
+                    flags.extend(ldflags.take().unwrap_or_default());
+                    ldflags = Some(flags);
+                }
+                let mut out = vec!["-trimpath".into(), format!("-o={output}")];
+                if let Some(tags) = list("tags") {
+                    out.push(format!("-tags={}", tags.join(",")));
+                }
+                if let Some(flags) = ldflags {
+                    out.push(format!("-ldflags={}", flags.join(" ")));
+                }
+                if let Some(flags) = list("gcflags") {
+                    out.push(format!("-gcflags={}", flags.join(" ")));
+                }
+                out
+            }
+            "std_meson_args" => {
+                let prefix = kw_text("prefix").unwrap_or_else(|| path(self, "prefix"));
+                let libdir = kw_text("libdir").unwrap_or_else(|| "lib".into());
+                vec![
+                    format!("--prefix={prefix}"),
+                    format!("--libdir={libdir}"),
+                    "--buildtype=release".into(),
+                    "--wrap-mode=nofallback".into(),
+                ]
+            }
+            "std_pip_args" => {
+                let mut out: Vec<String> = [
+                    "--verbose",
+                    "--no-deps",
+                    "--no-binary=:all:",
+                    "--ignore-installed",
+                    "--no-compile",
+                ]
+                .map(str::to_owned)
+                .to_vec();
+                out.push("--uploaded-prior-to=P1D".into());
+                let prefix = match args.kw("prefix") {
+                    Some(Value::Nil) | Some(Value::Bool(false)) => None,
+                    Some(value) => Some(value.to_s()),
+                    None => Some(path(self, "prefix")),
+                };
+                if let Some(prefix) = prefix {
+                    out.push(format!("--prefix={prefix}"));
+                }
+                if !args.kw("build_isolation").is_some_and(|v| v.truthy()) {
+                    out.push("--no-build-isolation".into());
+                }
+                out
+            }
+            "std_cabal_v2_args" => {
+                let mut out = vec![
+                    format!("--jobs={}", self.make_jobs()),
+                    "--max-backjumps=100000".into(),
+                ];
+                let installdir = match args.kw("installdir") {
+                    Some(Value::Nil) => None,
+                    Some(value) => Some(value.to_s()),
+                    None => Some(path(self, "bin")),
+                };
+                if let Some(dir) = installdir {
+                    out.extend([
+                        "--install-method=copy".into(),
+                        format!("--installdir={dir}"),
+                    ]);
+                }
+                out
+            }
+            "std_zig_args" => {
+                let prefix = kw_text("prefix").unwrap_or_else(|| path(self, "prefix"));
+                let mode = kw_text("release_mode").unwrap_or_else(|| "fast".into());
+                if !["safe", "fast", "small"].contains(&mode.as_str()) {
+                    return Err(invalid(
+                        line,
+                        format!("Invalid Zig release mode: {mode}. Use :safe, :fast or :small"),
+                    ));
+                }
+                let capitalized = format!("{}{}", mode[..1].to_uppercase(), &mode[1..]);
+                let cpu = kw_text("cpu").unwrap_or_else(|| "native".into());
+                vec![
+                    "--prefix".into(),
+                    prefix,
+                    format!("--release={mode}"),
+                    format!("-Doptimize=Release{capitalized}"),
+                    "--summary".into(),
+                    "all".into(),
+                    format!("-Dcpu={cpu}"),
+                ]
+            }
+            _ => {
+                return Err(unsupported(
+                    line,
+                    &format!("`{name}`"),
+                    "std_configure_args, std_cmake_args, std_cargo_args, std_go_args, std_meson_args, std_pip_args, std_cabal_v2_args, std_zig_args",
+                ));
+            }
+        };
+        Ok(Value::array(words.into_iter().map(Value::str).collect()))
     }
 
     fn service_fn(&mut self, name: &str, args: &Args<'a>, line: usize) -> Option<R<'a>> {
@@ -1548,4 +1784,31 @@ impl<'a> Interp<'a> {
         }
         Ok(Value::Nil)
     }
+}
+
+/// The current UTC time as `YYYY-MM-DDTHH:MM:SSZ` (Ruby's `Time#iso8601`
+/// for brew's `time` in a build).
+fn jiffless_iso8601_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Civil from days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }

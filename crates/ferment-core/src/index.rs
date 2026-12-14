@@ -270,9 +270,14 @@ impl Index {
         (start..start + count).map(move |slot| {
             let at = slot * DEP_STRIDE;
             let target = u32_at(deps, at + 8);
+            let name = self.string(u32_at(deps, at), u32_at(deps, at + 4));
             DepEdge {
-                name: self.string(u32_at(deps, at), u32_at(deps, at + 4)),
-                id: (target != u32::MAX).then_some(target),
+                // An alias (`python` from `uses_from_macos` on Linux) or a
+                // rename resolves to its formula, as brew's Formulary does.
+                id: (target != u32::MAX)
+                    .then_some(target)
+                    .or_else(|| self.resolve_formula(name)),
+                name,
                 tags: DepTags(u32_at(deps, at + 12) as u8),
             }
         })

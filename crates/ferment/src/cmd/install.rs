@@ -131,8 +131,15 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
         }
         // A bare name that homebrew/core lacks is a formula of the same tap.
         let index = ferment_core::store::open_index(&config).ok();
+        // A formula built from source needs its build dependencies too.
+        let built = formula.record.get("bottle_checksum").is_none();
         let deps: Vec<String> = ferment_core::tap::runtime_dependency_names(&formula.record)
             .into_iter()
+            .chain(
+                built
+                    .then(|| ferment_core::tap::build_dependency_names(&formula.record))
+                    .unwrap_or_default(),
+            )
             .map(|dep| {
                 let in_core = index
                     .as_ref()

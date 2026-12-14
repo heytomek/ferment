@@ -1235,6 +1235,9 @@ impl<'a> Interp<'a> {
             c
         };
         cmd.current_dir(&self.cwd).stdin(Stdio::null());
+        if self.install.is_some_and(|ctx| ctx.clean_env) {
+            cmd.env_clear();
+        }
         for (k, v) in self.env.iter().chain(env.iter()) {
             cmd.env(k, v);
         }
