@@ -691,7 +691,7 @@ fn pour_bottle(
             name: &formula.name,
             candidates: &candidates,
             pairs: &pairs,
-            skip_linkage: cellar.is_none_or(|cellar| cellar == ":any_skip_relocation"),
+            skip_linkage: crate::install::skips_linkage(config, cellar, staged.tab.as_ref()),
             build_prefix: build_prefix
                 .map(|built| (built, config.paths.prefix.to_string_lossy().into_owned())),
         },
@@ -792,6 +792,21 @@ fn build_with_ruby_subset(
             anyhow!("{}: `def install` failed: {error}", formula.name)
         }
     })?;
+    let skip_clean: Vec<String> = formula
+        .record
+        .get("skip_clean_paths")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    clean_keg(
+        &context.keg,
+        &formula.name,
+        &skip_clean,
+        !config.platform.is_macos(),
+    )?;
     // brew copies top-level metafiles (README, LICENSE, ...) into the keg.
     if let Ok(entries) = std::fs::read_dir(&build_dir) {
         for entry in entries.flatten() {
@@ -813,6 +828,156 @@ fn build_with_ruby_subset(
             if is_meta && entry.path().is_file() && !context.keg.join(entry.file_name()).exists() {
                 let _ = std::fs::copy(entry.path(), context.keg.join(entry.file_name()));
             }
+        }
+    }
+    Ok(())
+}
+
+/// brew's `Cleaner#clean` for a keg built by `def install`: files under
+/// `bin`, `sbin` and `lib` become 0555 when executable (a `#!` script, an ELF
+/// file on Linux, a Mach-O executable on macOS) and 0444 otherwise; `.la`,
+/// `.tbd`, `perllocal.pod` and `.packlist` files, `lib/charset.alias` and
+/// stray `info/**/dir` files are removed; Python `.dist-info` metadata names
+/// brew as installer; empty directories and broken symlinks outside
+/// `libexec` are pruned. `skip_clean` paths (keg-relative, or `:la`) stay.
+fn clean_keg(keg: &Path, name: &str, skip: &[String], linux: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let skipped = |path: &Path| {
+        let relative = path.strip_prefix(keg).unwrap_or(path).to_string_lossy();
+        skip.iter().any(|entry| *entry == relative)
+            || (path.extension().is_some_and(|ext| ext == "la") && skip.iter().any(|e| e == ":la"))
+    };
+    let executable = |path: &Path| -> bool {
+        let mut head = [0u8; 4096];
+        let Ok(read) = std::fs::File::open(path).and_then(|mut f| {
+            use std::io::Read as _;
+            f.read(&mut head)
+        }) else {
+            return false;
+        };
+        let head = &head[..read];
+        if head.starts_with(b"#!") {
+            return true;
+        }
+        if linux {
+            return head.starts_with(b"\x7fELF");
+        }
+        // Mach-O `MH_EXECUTE` (thin, or the first slice of a fat file).
+        let u32_at = |data: &[u8], at: usize, big: bool| {
+            data.get(at..at + 4).map(|b| {
+                let b = [b[0], b[1], b[2], b[3]];
+                if big {
+                    u32::from_be_bytes(b)
+                } else {
+                    u32::from_le_bytes(b)
+                }
+            })
+        };
+        match u32_at(head, 0, true) {
+            Some(0xcffa_edfe | 0xcefa_edfe) => u32_at(head, 12, false) == Some(2),
+            Some(0xcafe_babe) => {
+                let offset = u32_at(head, 16, true).unwrap_or(0) as u64;
+                let mut slice = [0u8; 16];
+                std::fs::File::open(path)
+                    .and_then(|mut f| {
+                        use std::io::{Read as _, Seek as _};
+                        f.seek(std::io::SeekFrom::Start(offset))?;
+                        f.read_exact(&mut slice)
+                    })
+                    .is_ok()
+                    && u32_at(&slice, 12, false) == Some(2)
+            }
+            _ => false,
+        }
+    };
+    let _ = std::fs::remove_file(keg.join("lib/charset.alias"));
+    let walk = |root: &Path| -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            if skipped(&dir) {
+                continue;
+            }
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => stack.push(path.clone()),
+                    _ => {}
+                }
+                out.push(path);
+            }
+        }
+        out
+    };
+    for top in ["bin", "sbin", "lib"] {
+        for path in walk(&keg.join(top)) {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() || meta.file_type().is_symlink() || skipped(&path) {
+                continue;
+            }
+            let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+            let ext = path.extension().unwrap_or_default().to_string_lossy();
+            if ext == "la"
+                || ext == "tbd"
+                || file_name == "perllocal.pod"
+                || file_name == ".packlist"
+            {
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("remove {}", path.display()))?;
+                continue;
+            }
+            let mode = if executable(&path) { 0o555 } else { 0o444 };
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .with_context(|| format!("set the mode of {}", path.display()))?;
+        }
+    }
+    let own_info_dir = keg.join("share/info").join(name).join("dir");
+    for path in walk(&keg.join("share/info")) {
+        if path.file_name().is_some_and(|n| n == "dir")
+            && path.is_file()
+            && path != own_info_dir
+            && !skipped(&path)
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    for path in walk(keg) {
+        if path.is_dir() || path.is_symlink() || skipped(&path) {
+            continue;
+        }
+        if path
+            .parent()
+            .and_then(Path::extension)
+            .is_some_and(|ext| ext == "dist-info")
+        {
+            match path.file_name().and_then(|n| n.to_str()) {
+                Some("direct_url.json" | "RECORD") => {
+                    let _ = std::fs::remove_file(&path);
+                }
+                Some("INSTALLER") => crate::store::write_atomic(&path, b"brew\n")?,
+                _ => {}
+            }
+        }
+    }
+    // Prune empty directories (deepest first) and broken symlinks outside libexec.
+    let libexec = keg.join("libexec");
+    let mut entries: Vec<PathBuf> = walk(keg)
+        .into_iter()
+        .filter(|path| !path.starts_with(&libexec) && !skipped(path))
+        .collect();
+    entries.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    for path in entries {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            if !path.exists() {
+                let _ = std::fs::remove_file(&path);
+            }
+        } else if meta.is_dir() && std::fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none()) {
+            let _ = std::fs::remove_dir(&path);
         }
     }
     Ok(())

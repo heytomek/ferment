@@ -47,6 +47,28 @@ pub const DIRS: [(&str, &str); 16] = [
     ("screen_saverdir", "~/Library/Screen Savers"),
 ];
 
+/// brew's default for a directory setting on this OS: the macOS defaults in
+/// [`DIRS`], with Linux's own (`extend/os/linux/cask/config.rb`).
+fn default_dir(key: &str, mac_default: &str) -> String {
+    if !cfg!(target_os = "linux") {
+        return mac_default.to_owned();
+    }
+    match key {
+        "appdir" => "~/.config/apps".to_owned(),
+        "appimagedir" => "~/Applications".to_owned(),
+        "vst_plugindir" => "~/.vst".to_owned(),
+        "vst3_plugindir" => "~/.vst3".to_owned(),
+        "fontdir" => format!(
+            "{}/fonts",
+            std::env::var("HOMEBREW_XDG_DATA_HOME")
+                .ok()
+                .filter(|dir| !dir.is_empty())
+                .unwrap_or_else(|| "~/.local/share".to_owned())
+        ),
+        _ => mac_default.to_owned(),
+    }
+}
+
 /// The `appdir` in use: `HOMEBREW_CASK_OPTS=--appdir=...`, else brew's
 /// default, `/Applications` on macOS and `~/.config/apps` on Linux.
 pub fn appdir() -> String {
@@ -57,11 +79,9 @@ pub fn appdir() -> String {
                 .find_map(|opt| opt.strip_prefix("--appdir=").map(str::to_owned))
         })
         .unwrap_or_else(|| {
-            if cfg!(target_os = "linux") {
-                home().join(".config/apps").to_string_lossy().into_owned()
-            } else {
-                "/Applications".to_owned()
-            }
+            record::expand_tilde(&default_dir("appdir", "/Applications"), &home())
+                .to_string_lossy()
+                .into_owned()
         })
 }
 
@@ -94,7 +114,7 @@ impl CaskConfig {
                 (
                     key.to_string(),
                     Value::String(
-                        record::expand_tilde(value, home)
+                        record::expand_tilde(&default_dir(key, value), home)
                             .to_string_lossy()
                             .into_owned(),
                     ),
@@ -118,8 +138,8 @@ impl CaskConfig {
                 let default = DIRS
                     .iter()
                     .find(|(name, _)| *name == key)
-                    .map_or("/var/empty", |(_, value)| value);
-                record::expand_tilde(default, &home())
+                    .map_or_else(|| "/var/empty".to_owned(), |(name, value)| default_dir(name, value));
+                record::expand_tilde(&default, &home())
             })
     }
 
@@ -209,7 +229,8 @@ impl Default for CaskOptions {
             env: Map::new(),
             require_sha: false,
             binaries: true,
-            quarantine: true,
+            // brew quarantines downloads only on macOS.
+            quarantine: cfg!(target_os = "macos"),
             adopt: false,
             skip_cask_deps: false,
             zap: false,

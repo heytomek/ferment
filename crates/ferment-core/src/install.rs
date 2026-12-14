@@ -354,6 +354,28 @@ pub fn bottle_job(
     })
 }
 
+/// brew's `BottleSpecification#skip_relocation?`: an `:any_skip_relocation`
+/// bottle needs no Mach-O/ELF rewriting. On Linux brew trusts that only when
+/// the bottle's tab says Homebrew 5.1.15 or newer built it (older versions
+/// wrote wrong cellars), so without a tab every Linux bottle is relocated.
+pub(crate) fn skips_linkage(
+    config: &Config,
+    cellar: Option<&str>,
+    tab: Option<&serde_json::Value>,
+) -> bool {
+    let any_skip = cellar.is_none_or(|cellar| cellar == ":any_skip_relocation");
+    if config.platform.is_macos() || !any_skip {
+        return any_skip;
+    }
+    tab.and_then(|tab| tab.get("homebrew_version"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|version| {
+            crate::version::Version::new(version)
+                .compare(&crate::version::Version::new("5.1.15"))
+                .is_ge()
+        })
+}
+
 /// The prefix a bottle was built for, when its cellar is a path other than
 /// ours (`/home/linuxbrew/.linuxbrew/Cellar` poured into another prefix).
 /// Fails when our prefix is longer, because binaries cannot grow.
@@ -589,8 +611,8 @@ pub fn execute(
                     return Ok((staged, changed));
                 }
                 let candidates = keg_relative(&staged.unpacked.candidates);
-                let skip_linkage = record.bottle_cellar.is_none()
-                    || record.bottle_cellar.as_deref() == Some(":any_skip_relocation");
+                let skip_linkage =
+                    skips_linkage(config, record.bottle_cellar.as_deref(), staged.tab.as_ref());
                 let changed = relocate::relocate(
                     config,
                     &KegRelocation {

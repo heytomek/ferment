@@ -1301,8 +1301,24 @@ mod human {
                 }
                 if let Err(error) = tap_info(ctx, name, only, &mut out) {
                     out.flush()?;
-                    ferment_core::ui::error(&format!("{error:#}"));
-                    failed = true;
+                    let brew = super::super::real_brew(&ctx.config);
+                    match (error.downcast::<ferment_core::tap::NeedsBrew>(), brew) {
+                        // Ruby outside ferment's subset: brew of the same prefix evaluates it.
+                        (Ok(needs), Some(brew)) => {
+                            let status = std::process::Command::new(brew)
+                                .args(["info", &needs.full_name])
+                                .status()?;
+                            failed |= !status.success();
+                        }
+                        (Ok(needs), None) => {
+                            ferment_core::ui::error(&format!("{needs}"));
+                            failed = true;
+                        }
+                        (Err(error), _) => {
+                            ferment_core::ui::error(&format!("{error:#}"));
+                            failed = true;
+                        }
+                    }
                 }
                 continue;
             }
@@ -1489,11 +1505,33 @@ fn print_json(
         let only = if version == "v1" { Only::Formula } else { only };
         for name in named {
             if is_tap_name(name) {
-                match tap_package(&config, name, only)? {
-                    TapPackage::Formula(formula) => {
+                match tap_package(&config, name, only) {
+                    Ok(TapPackage::Formula(formula)) => {
                         formulae.push(json::tap_formula(&config, &formula));
                     }
-                    TapPackage::Cask(object) => casks.push(object),
+                    Ok(TapPackage::Cask(object)) => casks.push(object),
+                    Err(error) => {
+                        // Ruby outside ferment's subset: brew of the same prefix evaluates it.
+                        let needs = error.downcast::<ferment_core::tap::NeedsBrew>()?;
+                        let Some(brew) = super::real_brew(&config) else {
+                            return Err(anyhow::Error::new(needs));
+                        };
+                        let output = std::process::Command::new(&brew)
+                            .args(["info", "--json=v2", &needs.full_name])
+                            .stderr(std::process::Stdio::inherit())
+                            .output()?;
+                        if !output.status.success() {
+                            bail!(
+                                "`brew info --json=v2 {}` failed ({})",
+                                needs.full_name,
+                                output.status
+                            );
+                        }
+                        let document: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+                        for (key, list) in [("formulae", &mut formulae), ("casks", &mut casks)] {
+                            list.extend(document[key].as_array().cloned().unwrap_or_default());
+                        }
+                    }
                 }
                 continue;
             }

@@ -80,15 +80,6 @@ fn cask_options(options: Option<&InstallOptions>) -> Result<CaskOptions> {
     Ok(cask_options)
 }
 
-fn require_macos(ctx: &Ctx) -> Result<()> {
-    if !ctx.config.platform.is_macos() {
-        bail!(
-            "Installing casks is supported only on macOS. Install the formula instead, or run this on a Mac"
-        );
-    }
-    Ok(())
-}
-
 /// One cask to install, with its action and whether it was named.
 struct Planned {
     prepared: Prepared,
@@ -103,7 +94,6 @@ pub fn install(
     options: &InstallOptions,
     mode: Mode,
 ) -> Result<u8> {
-    require_macos(ctx)?;
     let cask_options = cask_options(Some(options))?;
     if cask_options.adopt && cask_options.force {
         bail!(
@@ -457,7 +447,6 @@ pub fn uninstall(
     zap: bool,
     dry_run: bool,
 ) -> Result<u8> {
-    require_macos(ctx)?;
     let mut options = cask_options(None)?;
     options.force = force;
     options.dry_run = dry_run;

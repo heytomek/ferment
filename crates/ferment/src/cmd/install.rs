@@ -374,6 +374,11 @@ pub fn install(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     if !casks.is_empty() {
         code |= super::cask::install(ctx, &casks, &options, Mode::Install)?;
     }
+    // brew's `global_post_install` (Linux `lib/ld.so` and GCC links) runs
+    // after any install, not only bottle pours.
+    if !options.dry_run {
+        ferment_core::install::linux_global_setup(&ctx.config)?;
+    }
     Ok(code)
 }
 

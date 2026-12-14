@@ -55,6 +55,7 @@ pub(crate) struct FormulaState<'a> {
     spec: Spec,
     skip_livecheck: bool,
     no_autobump: Option<Json>,
+    skip_clean: Vec<Json>,
     in_head: bool,
 }
 
@@ -1062,6 +1063,11 @@ impl<'a> Interp<'a> {
                     st.patches += 1;
                     st.patch_list.push(Json::Object(entry));
                 }
+                "skip_clean" => {
+                    // Keg-relative paths (or `:la`) brew's cleaner leaves alone.
+                    let paths: Vec<Json> = args.pos.iter().map(Value::to_json).collect();
+                    self.fstate().skip_clean.extend(paths);
+                }
                 "no_autobump!" => {
                     let because = args
                         .kw("because")
@@ -1120,7 +1126,6 @@ impl<'a> Interp<'a> {
                 | "fails_with"
                 | "cxxstdlib_check"
                 | "env"
-                | "skip_clean"
                 | "allow_network_access!"
                 | "deny_network_access!"
                 | "needs"
