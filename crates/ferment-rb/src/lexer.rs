@@ -963,10 +963,12 @@ pub(crate) fn parse_dq(raw: &str, mut line: usize, regex: bool) -> Result<Vec<St
                 b'u' => {
                     let (code, used) = if b.get(i) == Some(&b'{') {
                         let end = raw[i..].find('}').map_or(b.len(), |k| i + k);
-                        (u32::from_str_radix(&raw[i + 1..end], 16).ok(), end + 1 - i)
+                        let hex = raw.get(i + 1..end).unwrap_or("");
+                        (u32::from_str_radix(hex, 16).ok(), end + 1 - i)
                     } else {
                         let end = (i + 4).min(b.len());
-                        (u32::from_str_radix(&raw[i..end], 16).ok(), end - i)
+                        let hex = raw.get(i..end).unwrap_or("");
+                        (u32::from_str_radix(hex, 16).ok(), end - i)
                     };
                     let ch = code
                         .and_then(char::from_u32)

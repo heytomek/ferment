@@ -502,6 +502,24 @@ fn unsupported_construct_names_line_and_fix() {
         "{err}"
     );
 
+    // A class body that edits a file outside the keg is refused while loading.
+    for body in [
+        r#"rewrite_shebang [/\A/, 1, "x"], "/tmp/f""#,
+        r#"inreplace "/tmp/f", "a", "b""#,
+        r#"virtualenv_create "/tmp/venv""#,
+    ] {
+        let err = load_formula(
+            &format!("class Demo < Formula\n  {body}\nend\n"),
+            "demo",
+            &mac_arm(),
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("may only run inside `def install`"),
+            "{body}: {err}"
+        );
+    }
+
     let err = load_formula(
         "class Demo < Formula\n  odie \"no #{OS.kernel_name}\"\nend\n",
         "demo",

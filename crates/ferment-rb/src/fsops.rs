@@ -176,7 +176,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn require_install(&self, line: usize, what: &str) -> Result<(), Flow<'a>> {
+    pub(crate) fn require_install(&self, line: usize, what: &str) -> Result<(), Flow<'a>> {
         if self.install.is_none() {
             return Err(invalid(
                 line,
@@ -817,11 +817,16 @@ impl<'a> Interp<'a> {
             }
             ("Dir", "chdir") => self.fileutils("cd", args, line).expect("cd is handled"),
             ("File", "join") => {
-                let parts: Vec<String> = args.pos.iter().map(Value::to_s).collect();
-                let mut joined = parts.join("/");
-                while joined.contains("//") {
-                    joined = joined.replace("//", "/");
-                }
+                // Ruby joins at the boundaries only: `https://x` keeps its `//`.
+                let mut parts = args.pos.iter().map(Value::to_s);
+                let first = parts.next().unwrap_or_default();
+                let joined = parts.fold(first, |left, right| {
+                    format!(
+                        "{}/{}",
+                        left.trim_end_matches('/'),
+                        right.trim_start_matches('/')
+                    )
+                });
                 Ok(Value::str(joined))
             }
             ("File", "basename") => {
@@ -1266,7 +1271,10 @@ impl<'a> Interp<'a> {
             } else {
                 FILE_TOOLS.contains(&program)
             };
-            if !allowed || (shell_form && words[0].contains(['|', '&', ';', '`', '$'])) {
+            // A newline starts a second command in `sh -c`, like `;`.
+            if !allowed
+                || (shell_form && words[0].contains(['|', '&', ';', '`', '$', '\n', '\r']))
+            {
                 return Err(fail(
                     ErrorKind::NeedsBuild,
                     line,

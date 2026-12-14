@@ -1636,6 +1636,18 @@ impl<'a> Interp<'a> {
         if !NAMES.contains(&name) && !std_args && !crate::fsops::FILEUTILS.contains(&name) {
             return None;
         }
+        // These change files; loading a formula must never run them.
+        if matches!(
+            name,
+            "rewrite_shebang"
+                | "inreplace"
+                | "virtualenv_create"
+                | "virtualenv_install_with_resources"
+                | "generate_completions_from_executable"
+        ) && let Err(error) = self.require_install(line, &format!("`{name}`"))
+        {
+            return Some(Err(error));
+        }
         let args = std::mem::take(args);
         Some(match name {
             "system" | "safe_system" | "quiet_system" => (|| {

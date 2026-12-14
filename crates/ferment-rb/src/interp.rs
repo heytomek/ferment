@@ -1015,7 +1015,7 @@ impl<'a> Interp<'a> {
             ));
         };
         let end = if exclusive { *end - 1 } else { *end };
-        if end - start > 1_000_000 {
+        if end.checked_sub(*start).is_none_or(|count| count > 1_000_000) {
             return Err(invalid(line, "a range of more than a million integers"));
         }
         let items: Vec<Value<'a>> = (*start..=end).map(Value::Int).collect();
@@ -2289,12 +2289,17 @@ impl<'a> Interp<'a> {
             "chars" => Value::array(s.chars().map(|c| Value::str(c.to_string())).collect()),
             "+" => Value::str(s + &text_arg(self, 0)?),
             "*" => match arg(0) {
-                Value::Int(n) if n >= 0 => Value::str(s.repeat(n as usize)),
+                Value::Int(n)
+                    if n >= 0
+                        && (n as usize).checked_mul(s.len()).is_some_and(|len| len <= MAX_STRING) =>
+                {
+                    Value::str(s.repeat(n as usize))
+                }
                 other => {
                     return Err(invalid(
                         line,
                         format!(
-                            "`String#*` needs a non-negative integer, not {}",
+                            "`String#*` needs a non-negative integer that keeps the result under 64 MiB, not {}",
                             other.inspect()
                         ),
                     ));
@@ -2358,6 +2363,9 @@ impl<'a> Interp<'a> {
                     Value::Int(n) => n.max(0) as usize,
                     _ => 0,
                 };
+                if width > MAX_STRING {
+                    return Err(invalid(line, format!("`String#{name}` to more than 64 MiB")));
+                }
                 let pad = match arg(1) {
                     Value::Nil => " ".to_string(),
                     v => v.to_s(),
@@ -3746,6 +3754,10 @@ pub(crate) fn pattern_text<'a>(v: &Value<'a>, line: usize) -> Result<String, Flo
     }
 }
 
+/// The longest string that `*`, `ljust`/`rjust` and format widths build, so
+/// that tap code cannot make ferment allocate without limit.
+const MAX_STRING: usize = 64 << 20;
+
 fn format_string<'a>(fmt: &str, values: &[Value<'a>], line: usize) -> Result<String, Flow<'a>> {
     let mut out = String::new();
     let mut it = values.iter();
@@ -3794,6 +3806,9 @@ fn format_string<'a>(fmt: &str, values: &[Value<'a>], line: usize) -> Result<Str
             .unwrap_or("")
             .parse()
             .unwrap_or(0);
+        if width > MAX_STRING {
+            return Err(invalid(line, "a format width of more than 64 MiB"));
+        }
         let len = body.chars().count();
         if len >= width {
             out.push_str(&body);

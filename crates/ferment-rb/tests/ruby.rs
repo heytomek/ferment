@@ -159,6 +159,24 @@ fn strings_versions_and_paths() {
         "File.join(\"a\", \"b/\", \"c\") + File.basename(\"/x/y.rb\", \".rb\")",
         "a/b/cy",
     );
+    check(
+        "File.join(\"https://example.com/\", \"/a.tgz\")",
+        "https://example.com/a.tgz",
+    );
+}
+
+/// Tap code cannot crash or exhaust ferment with huge values.
+#[test]
+fn limits_stop_huge_values() {
+    for body in [
+        "(\"ab\" * 2**62).size",
+        "\"x\".ljust(10**12)",
+        "\"%09999999999d\" % 1",
+        "(-(2**62)..2**62).to_a.size",
+    ] {
+        assert!(eval(body).is_err(), "{body} should fail, not allocate");
+    }
+    assert!(eval("\"\\u1\u{e9}\u{e9}\"").is_err());
 }
 
 #[test]
