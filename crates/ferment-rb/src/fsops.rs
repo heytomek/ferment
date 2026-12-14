@@ -1164,10 +1164,62 @@ impl<'a> Interp<'a> {
         if words.is_empty() {
             return Err(invalid(line, "no command to run"));
         }
-        let mut cmd = if shell
+        let shell_form = shell
             && words.len() == 1
-            && words[0].contains([' ', '|', '&', ';', '>', '<', '$', '*', '`'])
-        {
+            && words[0].contains([' ', '|', '&', ';', '>', '<', '$', '*', '`']);
+        if let Some(ctx) = self.install.filter(|ctx| ctx.prebuilt_only) {
+            // Programs that only move or mark prebuilt files.
+            const FILE_TOOLS: &[&str] = &[
+                "chmod",
+                "chown",
+                "cp",
+                "ln",
+                "mkdir",
+                "mv",
+                "rm",
+                "rmdir",
+                "touch",
+                "tar",
+                "unzip",
+                "gunzip",
+                "ditto",
+                "xattr",
+                "codesign",
+                "install_name_tool",
+                "PlistBuddy",
+                "true",
+                "echo",
+            ];
+            let program = if shell_form {
+                words[0].split_whitespace().next().unwrap_or("")
+            } else {
+                words[0].as_str()
+            };
+            let path = PathBuf::from(program);
+            let allowed = if path.components().count() > 1 {
+                let full = self.abs(&path);
+                full.starts_with(&ctx.keg)
+                    || (full.starts_with("/usr/bin")
+                        || full.starts_with("/bin")
+                        || full.starts_with("/usr/libexec"))
+                        && full.file_name().is_some_and(|name| {
+                            FILE_TOOLS.contains(&name.to_string_lossy().as_ref())
+                        })
+            } else {
+                FILE_TOOLS.contains(&program)
+            };
+            if !allowed || (shell_form && words[0].contains(['|', '&', ';', '`', '$'])) {
+                return Err(fail(
+                    ErrorKind::NeedsBuild,
+                    line,
+                    format!(
+                        "`def install` runs `{}`, which builds from source",
+                        words.join(" ")
+                    ),
+                ));
+            }
+        }
+        let mut cmd = if shell_form {
             let mut c = Command::new("/bin/sh");
             c.arg("-c").arg(&words[0]);
             c

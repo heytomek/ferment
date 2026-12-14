@@ -340,25 +340,6 @@ pub fn bottle_job(
                 format!("{name}-{version_rebuild}.bottle_manifest.json"),
             )
         });
-    let mut extra_needles = Vec::new();
-    if let Some(cellar) = record
-        .bottle_cellar
-        .as_deref()
-        .filter(|cellar| cellar.starts_with('/'))
-        && Path::new(cellar) != config.paths.cellar
-    {
-        let built_prefix = Path::new(cellar)
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let ours = config.paths.prefix.to_string_lossy();
-        if ours.len() > built_prefix.len() {
-            bail!(
-                "{name}'s bottle was built for {cellar} and cannot be relocated to the longer prefix {ours}.\nInstall into {built_prefix} (the default prefix), or build from source with brew"
-            );
-        }
-        extra_needles.push(built_prefix);
-    }
     Ok(BottleJob {
         name: name.clone(),
         pkg_version,
@@ -366,9 +347,38 @@ pub fn bottle_job(
         sha256,
         manifest,
         file_name,
-        extra_needles,
+        extra_needles: foreign_build_prefix(config, &name, record.bottle_cellar.as_deref())?
+            .into_iter()
+            .collect(),
         store_key: None,
     })
+}
+
+/// The prefix a bottle was built for, when its cellar is a path other than
+/// ours (`/home/linuxbrew/.linuxbrew/Cellar` poured into another prefix).
+/// Fails when our prefix is longer, because binaries cannot grow.
+pub(crate) fn foreign_build_prefix(
+    config: &Config,
+    name: &str,
+    cellar: Option<&str>,
+) -> Result<Option<String>> {
+    let Some(cellar) = cellar.filter(|cellar| cellar.starts_with('/')) else {
+        return Ok(None);
+    };
+    if Path::new(cellar) == config.paths.cellar {
+        return Ok(None);
+    }
+    let built_prefix = Path::new(cellar)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ours = config.paths.prefix.to_string_lossy();
+    if ours.len() > built_prefix.len() {
+        bail!(
+            "{name}'s bottle was built for {cellar} and cannot be relocated to the longer prefix {ours}.\nInstall into {built_prefix} (the default prefix), or build from source with brew"
+        );
+    }
+    Ok(Some(built_prefix))
 }
 
 /// Replacement pairs for relocation, and the bottle's build prefix with ours
@@ -377,7 +387,7 @@ type RelocationInput = (Vec<(String, String)>, Option<(String, String)>);
 
 /// Paths the unpacker reports are relative to the staging root
 /// (`<name>/<version>/bin/x`); relocation wants them keg-relative.
-fn keg_relative(candidates: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn keg_relative(candidates: &[PathBuf]) -> Vec<PathBuf> {
     candidates
         .iter()
         .filter_map(|path| {
@@ -915,7 +925,7 @@ pub fn make_writable_and_remove(path: &Path) -> std::io::Result<()> {
 
 /// Copy `<keg>/.bottle/{etc,var}` into the prefix. An existing file that
 /// differs is kept and the new default is written next to it as `.default`.
-fn install_etc_var(config: &Config, keg: &Keg) -> Result<()> {
+pub(crate) fn install_etc_var(config: &Config, keg: &Keg) -> Result<()> {
     for top in ["etc", "var"] {
         let source_root = keg.path.join(".bottle").join(top);
         if !source_root.is_dir() {

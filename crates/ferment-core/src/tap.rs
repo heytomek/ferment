@@ -257,6 +257,23 @@ pub struct TapFormula {
     pub record: Value,
 }
 
+/// A tap formula that ferment does not install itself, because it builds
+/// from source or uses Ruby outside ferment's subset. The `brew` of the same
+/// prefix can install it.
+#[derive(Debug)]
+pub struct NeedsBrew {
+    pub full_name: String,
+    pub reason: String,
+}
+
+impl std::fmt::Display for NeedsBrew {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.full_name, self.reason)
+    }
+}
+
+impl std::error::Error for NeedsBrew {}
+
 /// Load `user/repo/name`, tapping `user/repo` first when needed.
 pub fn load_formula(config: &Config, full_name: &str, quiet: bool) -> Result<TapFormula> {
     let (tap_name, name) = split_full_name(full_name)
@@ -267,8 +284,19 @@ pub fn load_formula(config: &Config, full_name: &str, quiet: bool) -> Result<Tap
     })?;
     let source =
         std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
-    let def = ferment_rb::load_formula(&source, &name, &host(config))
-        .map_err(|error| anyhow!("{} ({}): {error}", full_name, file.display()))?;
+    let def = ferment_rb::load_formula(&source, &name, &host(config)).map_err(|error| {
+        if matches!(
+            error.kind,
+            ferment_rb::ErrorKind::Unsupported | ferment_rb::ErrorKind::Syntax
+        ) {
+            anyhow::Error::new(NeedsBrew {
+                full_name: format!("{}/{name}", tap_name.full()),
+                reason: format!("{} {error}", file.display()),
+            })
+        } else {
+            anyhow!("{} ({}): {error}", full_name, file.display())
+        }
+    })?;
     let record = def.to_api_record();
     Ok(TapFormula {
         tap: tap_name,
@@ -408,18 +436,286 @@ fn unpack_source(archive: &Path, dir: &Path) -> Result<PathBuf> {
     if !status.success() {
         bail!("could not extract {} ({status})", archive.display());
     }
-    let entries: Vec<_> = std::fs::read_dir(dir)?
+    Ok(only_directory(dir))
+}
+
+/// The single top-level directory of `dir` (ignoring `__MACOSX`) if there is
+/// exactly one, else `dir`: brew's build directory rule.
+fn only_directory(dir: &Path) -> PathBuf {
+    let entries: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .flatten()
         .filter(|entry| entry.file_name() != "__MACOSX")
         .collect();
-    Ok(match entries.as_slice() {
+    match entries.as_slice() {
         [only] if only.file_type().is_ok_and(|kind| kind.is_dir()) => only.path(),
         _ => dir.to_path_buf(),
+    }
+}
+
+/// The bottle URL for a tap formula, by brew's rules: GitHub Packages root
+/// URLs (`https://ghcr.io/v2/<org>/<repo>`) serve `<image>/blobs/sha256:<sha>`,
+/// any other root URL serves `<name>-<version>.<tag>.bottle[.<rebuild>].tar.gz`.
+fn tap_bottle_url(
+    root: &str,
+    name: &str,
+    pkg_version: &str,
+    tag: &str,
+    rebuild: u64,
+    sha256: &str,
+) -> String {
+    let rest = root
+        .strip_prefix("https://ghcr.io/v2/")
+        .or_else(|| root.strip_prefix("docker://ghcr.io/"));
+    if let Some(rest) = rest {
+        let mut parts = rest.split('/');
+        let valid = |part: &&str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        };
+        if let (Some(org), Some(repo)) = (parts.next().filter(valid), parts.next().filter(valid)) {
+            return format!(
+                "https://ghcr.io/v2/{}/{}/{}/blobs/sha256:{sha256}",
+                org.to_ascii_lowercase(),
+                repo.trim_start_matches("homebrew-"),
+                crate::download::image_name(name)
+            );
+        }
+    }
+    let rebuild = if rebuild > 0 {
+        format!(".{rebuild}")
+    } else {
+        String::new()
+    };
+    let file = format!("{name}-{pkg_version}.{tag}.bottle{rebuild}.tar.gz");
+    let encoded: String = file
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("{}/{encoded}", root.trim_end_matches('/'))
+}
+
+/// Download, unpack and relocate the tap formula's bottle into a staging
+/// directory, then move it to `keg`. Returns the files relocation changed.
+fn pour_bottle(
+    config: &Config,
+    formula: &TapFormula,
+    pkg_version: &str,
+    sha256: &str,
+    keg: &Keg,
+    quiet: bool,
+) -> Result<Vec<String>> {
+    let record = &formula.record;
+    let tag = record
+        .get("bottle_tag")
+        .and_then(Value::as_str)
+        .map(|tag| tag.trim_start_matches(':').to_owned())
+        .unwrap_or_else(|| config.platform.bottle_tag());
+    let rebuild = record
+        .get("bottle_rebuild")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let root = record
+        .get("bottle_root_url")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var("HOMEBREW_BOTTLE_DOMAIN")
+                .ok()
+                .filter(|d| !d.is_empty())
+        })
+        .unwrap_or_else(|| crate::download::DEFAULT_BOTTLE_DOMAIN.to_owned());
+    let cellar = record.get("bottle_cellar").and_then(Value::as_str);
+    let build_prefix = crate::install::foreign_build_prefix(config, &formula.name, cellar)?;
+    let job = crate::download::BottleJob {
+        name: formula.name.clone(),
+        pkg_version: pkg_version.to_owned(),
+        sha256: sha256.to_owned(),
+        urls: vec![tap_bottle_url(
+            &root,
+            &formula.name,
+            pkg_version,
+            &tag,
+            rebuild,
+            sha256,
+        )],
+        manifest: None,
+        file_name: format!(
+            "{}--{pkg_version}.{tag}.bottle{}.tar.gz",
+            formula.name,
+            if rebuild > 0 {
+                format!(".{rebuild}")
+            } else {
+                String::new()
+            }
+        ),
+        extra_needles: build_prefix.clone().into_iter().collect(),
+        store_key: None,
+    };
+    let staging_root = config.paths.prefix.join("var/homebrew/tmp/.cellar");
+    std::fs::create_dir_all(&staging_root).with_context(|| {
+        format!(
+            "create the staging directory {}. Check that you own {}",
+            staging_root.display(),
+            config.paths.prefix.display()
+        )
+    })?;
+    let staging = tempfile::Builder::new()
+        .prefix(&format!("ferment-{}-", formula.name))
+        .tempdir_in(&staging_root)
+        .with_context(|| format!("create a staging directory in {}", staging_root.display()))?;
+    let staged = crate::download::fetch_all_cached_first(
+        config,
+        vec![job.clone()],
+        staging.path(),
+        |_, _| {},
+    )?
+    .into_iter()
+    .next()
+    .ok_or_else(|| anyhow!("{}: the bottle download returned nothing", formula.name))??;
+    if !quiet {
+        ui::ohai(&format!("Pouring {}", job.file_name));
+    }
+    crate::install::linux_global_setup(config)?;
+    let deps: Vec<String> = runtime_dependency_names(record)
+        .into_iter()
+        .map(|dep| dep.rsplit('/').next().unwrap_or(&dep).to_owned())
+        .collect();
+    let pairs = crate::relocate::replacements(config, &deps);
+    let candidates = crate::install::keg_relative(&staged.unpacked.candidates);
+    let changed = crate::relocate::relocate(
+        config,
+        &crate::relocate::KegRelocation {
+            keg: &staged.keg_dir,
+            name: &formula.name,
+            candidates: &candidates,
+            pairs: &pairs,
+            skip_linkage: cellar.is_none_or(|cellar| cellar == ":any_skip_relocation"),
+            build_prefix: build_prefix
+                .map(|built| (built, config.paths.prefix.to_string_lossy().into_owned())),
+        },
+    )?;
+    if let Some(parent) = keg.path.parent() {
+        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    std::fs::rename(&staged.keg_dir, &keg.path).with_context(|| {
+        format!(
+            "move {} into {}",
+            staged.keg_dir.display(),
+            keg.path.display()
+        )
+    })?;
+    Ok(changed)
+}
+
+/// Why a tap formula must be installed by brew, when its record already
+/// shows it: no bottle for this host, and build dependencies.
+pub fn needs_brew(formula: &TapFormula) -> Option<NeedsBrew> {
+    if formula.record.get("bottle_checksum").is_some() {
+        return None;
+    }
+    let build_deps: Vec<String> = formula
+        .record
+        .get("stable_dependencies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(crate::api::parse_dependency)
+        .filter(|dep| dep.tags.has(crate::api::DepTags::BUILD))
+        .map(|dep| dep.name)
+        .collect();
+    (!build_deps.is_empty()).then(|| NeedsBrew {
+        full_name: format!("{}/{}", formula.tap.full(), formula.name),
+        reason: format!(
+            "it builds from source (build dependencies: {})",
+            build_deps.join(", ")
+        ),
     })
 }
 
-/// Install a tap formula: download its source, run its `def install`,
-/// write the receipt, and link it.
+/// Build the keg from the formula's source download with its `def install`.
+fn build_with_ruby_subset(
+    config: &Config,
+    formula: &TapFormula,
+    version: &str,
+    context: &ferment_rb::InstallContext,
+) -> Result<()> {
+    let url = formula.def.source_url().ok_or_else(|| {
+        anyhow!(
+            "{} has no url for this platform ({})",
+            formula.name,
+            config.platform.bottle_tag()
+        )
+    })?;
+    if let Some(needs) = needs_brew(formula) {
+        return Err(anyhow::Error::new(needs));
+    }
+    let full_name = format!("{}/{}", formula.tap.full(), formula.name);
+    let archive = fetch_source(
+        config,
+        &formula.name,
+        version,
+        url,
+        formula.def.source_sha256(),
+    )?;
+    std::fs::create_dir_all(&context.keg)
+        .with_context(|| format!("create {}", context.keg.display()))?;
+    let build_dir = unpack_source(&archive, &context.build_dir)?;
+    let context = ferment_rb::InstallContext {
+        build_dir: build_dir.clone(),
+        ..context.clone()
+    };
+    formula.def.run_install(&context).map_err(|error| {
+        if matches!(
+            error.kind,
+            ferment_rb::ErrorKind::NeedsBuild | ferment_rb::ErrorKind::Unsupported
+        ) {
+            anyhow::Error::new(NeedsBrew {
+                full_name: full_name.clone(),
+                reason: error.to_string(),
+            })
+        } else {
+            anyhow!("{}: `def install` failed: {error}", formula.name)
+        }
+    })?;
+    // brew copies top-level metafiles (README, LICENSE, ...) into the keg.
+    if let Ok(entries) = std::fs::read_dir(&build_dir) {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let stem = file_name.split('.').next().unwrap_or("");
+            let is_meta = matches!(
+                stem,
+                "readme"
+                    | "license"
+                    | "licence"
+                    | "copying"
+                    | "copyright"
+                    | "changelog"
+                    | "changes"
+                    | "news"
+                    | "authors"
+                    | "notice"
+            );
+            if is_meta && entry.path().is_file() && !context.keg.join(entry.file_name()).exists() {
+                let _ = std::fs::copy(entry.path(), context.keg.join(entry.file_name()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Install a tap formula: pour its bottle when it has one for this host,
+/// else download its source and run its `def install`; then write the
+/// receipt, link it and run its `post_install`.
 pub fn install_formula(
     config: &Config,
     formula: &TapFormula,
@@ -454,20 +750,10 @@ pub fn install_formula(
     } else {
         version.clone()
     };
-    let url = formula.def.source_url().ok_or_else(|| {
-        anyhow!(
-            "{} has no url for this platform ({})",
-            formula.name,
-            config.platform.bottle_tag()
-        )
-    })?;
-    let archive = fetch_source(
-        config,
-        &formula.name,
-        &version,
-        url,
-        formula.def.source_sha256(),
-    )?;
+    let bottle = formula
+        .record
+        .get("bottle_checksum")
+        .and_then(Value::as_str);
     let work = tempfile::Builder::new()
         .prefix(&format!("ferment-{}-", formula.name))
         .tempdir_in(&config.paths.temp)
@@ -477,18 +763,9 @@ pub fn install_formula(
                 config.paths.temp.display()
             )
         })?;
-    let build_dir = unpack_source(&archive, work.path())?;
-
     let keg = Keg::new(paths, &formula.name, &pkg_version);
     if keg.path.exists() {
         crate::install::make_writable_and_remove(&keg.path)?;
-    }
-    std::fs::create_dir_all(&keg.path).with_context(|| format!("create {}", keg.path.display()))?;
-    if !quiet {
-        ui::ohai(&format!(
-            "Installing {}",
-            formula.tap.full() + "/" + &formula.name
-        ));
     }
     let context = ferment_rb::InstallContext {
         name: formula.name.clone(),
@@ -496,38 +773,30 @@ pub fn install_formula(
         keg: keg.path.clone(),
         homebrew_prefix: paths.prefix.clone(),
         cellar: paths.cellar.clone(),
-        build_dir: build_dir.clone(),
+        build_dir: work.path().to_path_buf(),
         env: Vec::new(),
         verbose: false,
+        prebuilt_only: true,
     };
-    if let Err(error) = formula.def.run_install(&context) {
-        let _ = crate::install::make_writable_and_remove(&keg.path);
-        let _ = std::fs::remove_dir(paths.cellar.join(&formula.name));
-        bail!("{}: `def install` failed: {error}", formula.name);
-    }
-    // brew copies top-level metafiles (README, LICENSE, ...) into the keg.
-    if let Ok(entries) = std::fs::read_dir(&build_dir) {
-        for entry in entries.flatten() {
-            let file_name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            let stem = file_name.split('.').next().unwrap_or("");
-            let is_meta = matches!(
-                stem,
-                "readme"
-                    | "license"
-                    | "licence"
-                    | "copying"
-                    | "copyright"
-                    | "changelog"
-                    | "changes"
-                    | "news"
-                    | "authors"
-                    | "notice"
-            );
-            if is_meta && entry.path().is_file() && !keg.path.join(entry.file_name()).exists() {
-                let _ = std::fs::copy(entry.path(), keg.path.join(entry.file_name()));
+    let full_name = format!("{}/{}", formula.tap.full(), formula.name);
+    let built = match bottle {
+        Some(sha256) => pour_bottle(config, formula, &pkg_version, sha256, &keg, quiet).map(Some),
+        None => {
+            if !quiet {
+                ui::ohai(&format!("Installing {full_name}"));
             }
+            build_with_ruby_subset(config, formula, &version, &context).map(|()| None)
         }
-    }
+    };
+    let changed_files = match built {
+        Ok(changed) => changed,
+        Err(error) => {
+            let _ = crate::install::make_writable_and_remove(&keg.path);
+            let _ = std::fs::remove_dir(paths.cellar.join(&formula.name));
+            return Err(error);
+        }
+    };
+    let poured = changed_files.is_some();
     std::fs::create_dir_all(keg.path.join(".brew"))?;
     std::fs::copy(
         &formula.file,
@@ -558,12 +827,12 @@ pub fn install_formula(
         "homebrew_version": format!("ferment {}", env!("CARGO_PKG_VERSION")),
         "used_options": [],
         "unused_options": [],
-        "built_as_bottle": false,
-        "poured_from_bottle": false,
+        "built_as_bottle": poured,
+        "poured_from_bottle": poured,
         "loaded_from_api": false,
         "loaded_from_internal_api": false,
         "installed_on_request": on_request,
-        "changed_files": [],
+        "changed_files": changed_files.unwrap_or_default(),
         "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
         "source_modified_time": 0,
         "compiler": "clang",
@@ -580,6 +849,16 @@ pub fn install_formula(
         "built_on": {"os": if config.platform.is_macos() { "Macintosh" } else { "Linux" }},
     });
     crate::receipt::write(&keg.path, &receipt)?;
+    if poured {
+        crate::install::install_etc_var(config, &keg)?;
+    }
+    if let Ok(record) = serde_json::from_value::<crate::api::FormulaRecord>(formula.record.clone())
+        && (record.service_run_args.is_some()
+            || record.service_run_kwargs.is_some()
+            || record.service_name_args.is_some())
+    {
+        crate::services::write_keg_service_files(config, &keg.path, &formula.name, &record)?;
+    }
     // Replace any older linked version.
     if let Some(old) =
         cellar::linked_version(paths, &formula.name).filter(|old| *old != pkg_version)
@@ -594,12 +873,16 @@ pub fn install_formula(
             paths.prefix.display()
         ));
     }
+    let context = ferment_rb::InstallContext {
+        build_dir: keg.path.clone(),
+        prebuilt_only: false,
+        ..context
+    };
     if formula.def.has_post_install()
         && let Err(error) = formula.def.run_post_install(&context)
     {
         ui::warn(&format!(
-            "The post-install step did not complete successfully\n{error}\nYou can try again using:\n  fm postinstall {}",
-            formula.name
+            "The post-install step did not complete successfully\n{error}\nYou can try again using:\n  fm postinstall {full_name}"
         ));
     }
     if !quiet {

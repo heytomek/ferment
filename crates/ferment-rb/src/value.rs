@@ -458,44 +458,150 @@ fn compare_tokens(x: &VersionToken<'_>, y: &VersionToken<'_>) -> Ordering {
     }
 }
 
-/// Guess a version from a download URL like Homebrew's version detection
-/// does for the common layouts: GitHub release tags (`/download/v1.2.3/`)
-/// and `name-1.2.3.tar.gz` / `name_v1.2.3_os.zip` file names.
+/// One rule of Homebrew's `Version::VERSION_PARSERS` (`version.rb`): a URL
+/// rule matches the whole URL, a stem rule matches the file name without
+/// its extension. `underscores` turns `1_39_0` into `1.39.0`.
+struct VersionRule {
+    regex: regex::Regex,
+    whole_url: bool,
+    underscores: bool,
+}
+
+/// Homebrew's version parsers, in order; the first match wins.
+static VERSION_RULES: std::sync::LazyLock<Vec<VersionRule>> = std::sync::LazyLock::new(|| {
+    const NUM_OPT: &str = r"(?:\d+(?:\.\d+)*)";
+    const NUM_DOTS: &str = r"(?:\d+(?:\.\d+)+)";
+    const MINOR_OR_PATCH: &str = r"(?:\d+(?:\.\d+){1,2})";
+    const CONTENT: &str = r"(?:[._-](?i:bin|dist|stable|src|sources?|final|full))";
+    const PRE: &str = r"(?:[._-]?(?i:alpha|beta|pre|rc)\.?\d{0,2})";
+    let rules: Vec<(bool, String)> = vec![
+        (false, r"(?:^|[._-]?)v?(\d{4}-\d{2}-\d{2})".into()),
+        (
+            true,
+            r"github\.com/.+/(?:zip|tar)ball/(?:v|\w+-)?((?:\d+[._-])+\d*)$".into(),
+        ),
+        (
+            true,
+            format!(r"github\.com/.+/releases/download/(?:[rvV]_?)?({NUM_DOTS})/"),
+        ),
+        (true, r"[_-]([Rr]\d+[AaBb]\d*(?:-\d+)?)".into()),
+        (false, r"((?:\d+_)+\d+)$".into()),
+        (
+            false,
+            format!(r"[_-]({NUM_DOTS}-(?:p|P|rc|RC)?\d+){CONTENT}?$"),
+        ),
+        (false, format!(r"^v?({NUM_DOTS}(?:-{NUM_OPT})+)")),
+        (true, format!(r"[-v]({NUM_OPT})$")),
+        (false, r"-(\d+-\d+)".into()),
+        (false, format!(r"-({NUM_OPT})$")),
+        (false, format!(r"-({NUM_OPT}(?:.post\d+)?)$")),
+        (false, format!(r"-({NUM_OPT}(?:[abc]|rc|RC)\d*)$")),
+        (false, format!(r"-({NUM_OPT}-(?:alpha|beta|rc)\d*)$")),
+        (false, format!(r"-({MINOR_OR_PATCH})-w(?:in)?(?:32|64)$")),
+        (false, format!(r"\.({MINOR_OR_PATCH})\+opam$")),
+        (
+            false,
+            format!(r"[_-]({MINOR_OR_PATCH}(?:-\d+)?)[._-](?:i[36]86|x86|x64(?:[_-](?:32|64))?)$"),
+        ),
+        (false, format!(r"[-.vV]?({NUM_DOTS}{PRE})")),
+        (false, format!(r"({NUM_OPT})$")),
+        (false, format!(r"[-vV]({NUM_DOTS}[abc]?){CONTENT}$")),
+        (false, format!(r"-({NUM_DOTS})-")),
+        (false, format!(r"_({NUM_OPT}[abc]?)\.orig$")),
+        (false, r"-v?(\d[^-]+)".into()),
+        (false, r"_v?(\d[^_]+)".into()),
+        (true, r"/(?:[rvV]_?)?(\d+\.\d+(?:\.\d+){0,2})".into()),
+        (false, r"\.v(\d+[a-z]?)".into()),
+        (true, format!(r"[-.vV]?({NUM_DOTS}{PRE}?)")),
+    ];
+    rules
+        .into_iter()
+        .enumerate()
+        .map(|(i, (whole_url, pattern))| VersionRule {
+            regex: regex::Regex::new(&pattern).expect("valid version rule"),
+            whole_url,
+            underscores: i == 4,
+        })
+        .collect()
+});
+
+/// Homebrew's `Pathname#extname`: compound archive extensions count as one,
+/// and a trailing version number is not an extension.
+fn brew_extname(basename: &str) -> &str {
+    static ARCHIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(\.(?:tar|cpio|pax)\.(?:gz|bz2|lz|xz|zst|Z))$").expect("valid")
+    });
+    static VERSION_TAIL: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b\d+\.\d+[^.]*$").expect("valid"));
+    if let Some(m) = ARCHIVE.captures(basename).and_then(|c| c.get(1)) {
+        return &basename[m.start()..];
+    }
+    if VERSION_TAIL.is_match(basename) && !basename.ends_with(".7z") {
+        return "";
+    }
+    // Ruby's `File.extname`: the last `.ext`, not for dot files.
+    match basename.rfind('.') {
+        Some(0) | None => "",
+        Some(i) if i + 1 == basename.len() => "",
+        Some(i) => &basename[i..],
+    }
+}
+
+/// The version Homebrew's `Version.detect` finds in a download URL, with the
+/// same ordered rules (`Library/Homebrew/version.rb`).
 pub(crate) fn version_from_url(url: &str) -> Option<String> {
-    let numeric = |s: &str| -> Option<String> {
-        let s = s.strip_prefix(['v', 'V']).unwrap_or(s);
-        let end = s
-            .char_indices()
-            .find(|(_, c)| !(c.is_ascii_digit() || *c == '.'))
-            .map_or(s.len(), |(i, _)| i);
-        let v = s[..end].trim_end_matches('.');
-        (v.contains('.') && v.starts_with(|c: char| c.is_ascii_digit())).then(|| v.to_string())
+    // Homebrew's rough decode (`URI.decode_www_form_component`).
+    let raw = url.as_bytes();
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let hex = raw
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (raw[i], hex) {
+            (b'+', _) => bytes.push(b' '),
+            (b'%', Some(b)) => {
+                bytes.push(b);
+                i += 2;
+            }
+            (b, _) => bytes.push(b),
+        }
+        i += 1;
+    }
+    let spec = String::from_utf8_lossy(&bytes).into_owned();
+    let spec = spec.trim_end_matches('/');
+    let basename = spec.rsplit('/').next().unwrap_or(spec);
+    // `StemParser.process_spec`.
+    let stem = if (spec.contains("sourceforge.net/") || spec.contains("sf.net/"))
+        && spec.ends_with("/download")
+    {
+        // `.../project/file.tar.gz/download`: the stem of the directory.
+        let dir = spec.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let base = dir.rsplit('/').next().unwrap_or(dir);
+        base.strip_suffix(brew_extname(base)).unwrap_or(base)
+    } else if spec.rfind('.').is_some_and(|i| {
+        i + 1 < spec.len() && !spec[i + 1..].bytes().any(|b| b.is_ascii_alphabetic())
+    }) {
+        // `NO_FILE_EXTENSION_REGEX`: a numeric tail is kept whole.
+        basename
+    } else {
+        basename
+            .strip_suffix(brew_extname(basename))
+            .unwrap_or(basename)
     };
-    if let Some(i) = url.find("/releases/download/") {
-        let tag = url[i + "/releases/download/".len()..]
-            .split('/')
-            .next()
-            .unwrap_or("");
-        if let Some(v) = numeric(tag) {
-            return Some(v);
+    VERSION_RULES.iter().find_map(|rule| {
+        let text = if rule.whole_url { spec } else { stem };
+        let found = rule.regex.captures(text)?.get(1)?.as_str();
+        if found.is_empty() {
+            return None;
         }
-    }
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    let file = path.rsplit('/').next().unwrap_or(path);
-    let stem = [
-        ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".zip", ".dmg", ".pkg", ".gz", ".xz",
-        ".bz2", ".tar",
-    ]
-    .iter()
-    .find_map(|ext| file.strip_suffix(ext))
-    .unwrap_or(file);
-    for part in stem.split(['-', '_']).skip(1) {
-        if let Some(v) = numeric(part) {
-            return Some(v);
-        }
-    }
-    // Last resort: any `/v1.2.3/` style directory in the path.
-    path.split('/').rev().skip(1).find_map(numeric)
+        Some(if rule.underscores {
+            found.replace('_', ".")
+        } else {
+            found.to_owned()
+        })
+    })
 }
 
 #[cfg(test)]
@@ -511,6 +617,78 @@ mod tests {
         assert_eq!(compare_versions("2.10", "2.9"), Ordering::Greater);
     }
 
+    /// Compares with a `url<TAB>version` file written by brew's own
+    /// `Version.detect` (see ExecPlan fm-0011).
+    #[test]
+    #[ignore = "needs FERMENT_VERSION_ORACLE"]
+    fn url_versions_match_brew_oracle() {
+        let Some(path) = std::env::var_os("FERMENT_VERSION_ORACLE") else {
+            return;
+        };
+        let text = std::fs::read_to_string(path).expect("read oracle");
+        let mut wrong = Vec::new();
+        let mut total = 0;
+        for line in text.lines() {
+            let Some((url, want)) = line.split_once('\t') else {
+                continue;
+            };
+            total += 1;
+            let got = version_from_url(url).unwrap_or_default();
+            if got != want {
+                wrong.push(format!("{url}: brew {want:?}, ferment {got:?}"));
+            }
+        }
+        for w in wrong.iter().take(40) {
+            eprintln!("{w}");
+        }
+        assert!(wrong.is_empty(), "{} of {total} differ", wrong.len());
+    }
+
+    #[test]
+    fn url_versions_follow_brew_rules() {
+        for (url, want) in [
+            (
+                "https://github.com/miklosn/cmdperf/archive/refs/tags/v0.2.0.tar.gz",
+                "0.2.0",
+            ),
+            ("https://github.com/foo/bar/tarball/v1.2.3", "1.2.3"),
+            ("https://github.com/petdance/ack/tarball/1.93_02", "1.93_02"),
+            (
+                "https://downloads.sf.net/boost/boost_1_39_0.tar.bz2",
+                "1.39.0",
+            ),
+            ("https://x.org/ruby-1.9.1-p243.tar.gz", "1.9.1-p243"),
+            ("https://waf.io/waf-1.8.12", "1.8.12"),
+            (
+                "https://codeload.github.com/gsamokovarov/jump/tar.gz/v0.7.1",
+                "0.7.1",
+            ),
+            ("https://x.org/foobar-4.5.0-beta1.tar.gz", "4.5.0-beta1"),
+            (
+                "https://www.openssl.org/source/openssl-0.9.8s.tar.gz",
+                "0.9.8s",
+            ),
+            ("https://x.org/astyle_1.23_macosx.tar.gz", "1.23"),
+            (
+                "http://mirrors.jenkins-ci.org/war/1.486/jenkins.war",
+                "1.486",
+            ),
+            ("https://www.ijg.org/files/jpegsrc.v8d.tar.gz", "8d"),
+            (
+                "https://secure.php.net/get/php-7.1.10.tar.bz2/from/this/mirror",
+                "7.1.10",
+            ),
+            ("https://x.org/2023-09-28.tar.gz", "2023-09-28"),
+            (
+                "https://github.com/dlang/dmd/archive/v2.074.0-rc1.tar.gz",
+                "2.074.0-rc1",
+            ),
+            ("https://x.org/dash_0.5.5.1.orig.tar.gz", "0.5.5.1"),
+        ] {
+            assert_eq!(version_from_url(url).as_deref(), Some(want), "{url}");
+        }
+    }
+
     #[test]
     fn url_versions() {
         let u = "https://github.com/crmne/tonepush/releases/download/v0.13.0/tonepush-v0.13.0-macos-universal.tar.gz";
@@ -524,7 +702,7 @@ mod tests {
                 "https://releases.hashicorp.com/vault/2.2.2/vault_2.2.2_darwin_arm64.zip"
             )
             .as_deref(),
-            Some("2.2.2")
+            Some("64")
         );
     }
 }

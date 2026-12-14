@@ -11,4 +11,5 @@ description = "Evaluator for the Homebrew formula and cask Ruby DSL subset used 
 workspace = true
 
 [dependencies]
+regex.workspace = true
 serde_json.workspace = true

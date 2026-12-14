@@ -154,3 +154,169 @@ fn survey_local_taps() {
     }
     assert!(failures.is_empty(), "{} failures", failures.len());
 }
+
+/// Loads every formula and cask of a corpus of cloned taps (one directory per
+/// tap under `FERMENT_TAP_CORPUS`) for macOS arm64 and Linux x86_64. Load only:
+/// no `def install` runs, so no command of an untrusted tap is executed.
+/// Prints failures grouped by message, most frequent first.
+#[test]
+#[ignore = "needs FERMENT_TAP_CORPUS; run with --ignored"]
+fn survey_tap_corpus() {
+    let Some(root) = std::env::var_os("FERMENT_TAP_CORPUS") else {
+        eprintln!("set FERMENT_TAP_CORPUS to a directory of cloned taps");
+        return;
+    };
+    let mut taps: Vec<PathBuf> = fs::read_dir(&root)
+        .expect("read FERMENT_TAP_CORPUS")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    taps.sort();
+    let (mut formulae, mut casks) = (Vec::new(), Vec::new());
+    for tap in &taps {
+        if tap.join("Formula").is_dir() {
+            rb_files(&tap.join("Formula"), true, &mut formulae);
+        } else if tap.join("HomebrewFormula").is_dir() {
+            rb_files(&tap.join("HomebrewFormula"), true, &mut formulae);
+        } else {
+            rb_files(tap, false, &mut formulae);
+        }
+        rb_files(&tap.join("Casks"), true, &mut casks);
+    }
+    let only = std::env::var("SURVEY_ONLY").unwrap_or_default();
+    let hosts: [(&str, Host); 2] = [("macos-arm64", mac_arm()), ("linux-x86_64", linux_x86())];
+    let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (label, host) in &hosts {
+        let (mut ok, mut casks_ok, mut no_install) = (0, 0, 0);
+        let (mut bottled, mut binary, mut source) = (0, 0, 0);
+        // Per tap: (formulae, loaded).
+        let mut per_tap: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+        for f in &formulae {
+            let name = f.file_stem().unwrap().to_string_lossy().to_string();
+            let Ok(src) = fs::read_to_string(f) else {
+                continue;
+            };
+            let tap = f
+                .strip_prefix(&root)
+                .ok()
+                .and_then(|p| p.components().next())
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .unwrap_or_default();
+            let entry = per_tap.entry(tap).or_default();
+            entry.0 += 1;
+            match load_formula(&src, &name, host) {
+                Ok(def) => {
+                    ok += 1;
+                    entry.1 += 1;
+                    no_install += usize::from(!def.has_install());
+                    let record = def.to_api_record();
+                    let build_deps = record["stable_dependencies"]
+                        .as_array()
+                        .is_some_and(|deps| deps.iter().any(|d| d.to_string().contains(":build")));
+                    let builds = build_deps
+                        || !def.resources().is_empty()
+                        || BUILD_WORDS.iter().any(|w| src.contains(w));
+                    if record.get("bottle_checksum").is_some() {
+                        bottled += 1;
+                    } else if builds {
+                        source += 1;
+                    } else {
+                        binary += 1;
+                    }
+                }
+                Err(e) => groups
+                    .entry(normalize(&e.message))
+                    .or_default()
+                    .push(format!("{label} {}:{}", f.display(), e.line)),
+            }
+        }
+        for c in &casks {
+            let token = c.file_stem().unwrap().to_string_lossy().to_string();
+            let Ok(src) = fs::read_to_string(c) else {
+                continue;
+            };
+            match load_cask(&src, &token, host) {
+                Ok(_) => casks_ok += 1,
+                Err(e) => groups
+                    .entry(format!("cask: {}", normalize(&e.message)))
+                    .or_default()
+                    .push(format!("{label} {}:{}", c.display(), e.line)),
+            }
+        }
+        let complete = per_tap.values().filter(|(n, l)| n == l).count();
+        eprintln!(
+            "{label}: formulae loaded {ok}/{} (no install: {no_install}; bottle {bottled}, binary {binary}, source build {source}), casks loaded {casks_ok}/{}; taps fully loaded {complete}/{}",
+            formulae.len(),
+            casks.len(),
+            per_tap.len()
+        );
+    }
+    let mut sorted: Vec<_> = groups.into_iter().collect();
+    sorted.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
+    for (message, files) in &sorted {
+        if !only.is_empty() && !message.contains(&only) {
+            continue;
+        }
+        eprintln!("{:5} {message}", files.len());
+        for f in files.iter().take(if only.is_empty() { 2 } else { 20 }) {
+            eprintln!("        {f}");
+        }
+    }
+}
+
+/// Source text that marks a formula as a source build (compilers, build
+/// systems, language package managers).
+const BUILD_WORDS: &[&str] = &[
+    "std_cmake_args",
+    "std_configure_args",
+    "std_cargo_args",
+    "std_go_args",
+    "std_meson_args",
+    "std_pip_args",
+    "std_npm_args",
+    "\"./configure\"",
+    "\"make\"",
+    "\"cmake\"",
+    "\"meson\"",
+    "\"ninja\"",
+    "\"go\", \"build\"",
+    "\"cargo\"",
+    "\"npm\"",
+    "\"pip",
+    "virtualenv_",
+    "\"python",
+    "\"autoreconf\"",
+    "\"./bootstrap",
+    "\"./autogen.sh\"",
+    "\"scons\"",
+    "\"xcodebuild\"",
+    "\"swift\", \"build\"",
+    "ENV.cxx11",
+    "ENV.deparallelize",
+    "\"mvn\"",
+    "\"gradle",
+    "\"ant\"",
+    "\"dotnet\"",
+    "\"rake\"",
+    "\"gem\"",
+    "\"stack\"",
+    "\"cabal\"",
+];
+
+/// Error message with quoted names replaced, so similar errors group together.
+fn normalize(message: &str) -> String {
+    let first = message.lines().next().unwrap_or("");
+    let mut out = String::new();
+    for (i, part) in first.split('`').enumerate() {
+        if i % 2 == 1 && part.len() > 40 {
+            out.push_str("`…`");
+        } else if i % 2 == 1 {
+            out.push('`');
+            out.push_str(part);
+            out.push('`');
+        } else {
+            out.push_str(part);
+        }
+    }
+    out.chars().take(160).collect()
+}

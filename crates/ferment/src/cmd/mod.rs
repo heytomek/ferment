@@ -137,6 +137,17 @@ pub fn command_names() -> impl Iterator<Item = &'static str> {
     COMMANDS.iter().map(|(name, _)| *name)
 }
 
+/// The real brew of the same prefix (`<prefix>/bin/brew`, when it is not
+/// ferment itself), unless `FERMENT_NO_BREW_FALLBACK` is set.
+pub(crate) fn real_brew(config: &ferment_core::config::Config) -> Option<std::path::PathBuf> {
+    let brew = config.paths.prefix.join("bin/brew");
+    let ourselves = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+    (std::env::var_os("FERMENT_NO_BREW_FALLBACK").is_none()
+        && brew.is_file()
+        && std::fs::canonicalize(&brew).ok() != ourselves)
+        .then_some(brew)
+}
+
 pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     if args.command.is_empty() {
         if args.help {
@@ -155,12 +166,7 @@ pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         // Commands ferment does not implement (`edit`, `audit`, `livecheck`,
         // `cat`, external `brew-*` commands, ...) run with the real brew of
         // the same prefix when one is installed.
-        let brew = ctx.config.paths.prefix.join("bin/brew");
-        let ourselves = std::env::current_exe().and_then(std::fs::canonicalize).ok();
-        if std::env::var_os("FERMENT_NO_BREW_FALLBACK").is_none()
-            && brew.is_file()
-            && std::fs::canonicalize(&brew).ok() != ourselves
-        {
+        if let Some(brew) = real_brew(&ctx.config) {
             let status = std::process::Command::new(&brew)
                 .args(std::env::args_os().skip(1))
                 .status()

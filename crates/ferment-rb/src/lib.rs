@@ -71,6 +71,9 @@ pub enum ErrorKind {
     Io,
     /// A command run by `system`, `safe_popen_read` or completion generation failed.
     Command,
+    /// `def install` tried to run a build tool (a compiler, `make`, `go`,
+    /// `./configure`, ...) while [`InstallContext::prebuilt_only`] was set.
+    NeedsBuild,
 }
 
 /// An evaluation error. `Display` gives `line N: message`.
@@ -126,4 +129,10 @@ pub struct InstallContext {
     pub env: Vec<(String, String)>,
     /// Print each command before it runs.
     pub verbose: bool,
+    /// Allow only commands that place prebuilt files: programs inside the
+    /// keg, and a few file tools (`chmod`, `ln`, `tar`, ...) found on `PATH`
+    /// or in `/usr/bin`. Any other command fails with
+    /// [`ErrorKind::NeedsBuild`] before it starts, so a caller can hand
+    /// source builds to Homebrew.
+    pub prebuilt_only: bool,
 }

@@ -112,8 +112,37 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
     let config = ctx.config.clone();
     let mut code = 0;
     for name in names {
-        let formula = ferment_core::tap::load_formula(&config, name, options.quiet)?;
-        let deps = ferment_core::tap::runtime_dependency_names(&formula.record);
+        let formula = match ferment_core::tap::load_formula(&config, name, options.quiet) {
+            Ok(formula) => formula,
+            Err(error) => {
+                let needs = error.downcast::<ferment_core::tap::NeedsBrew>()?;
+                code |= install_with_brew(&config, &needs, options)?;
+                continue;
+            }
+        };
+        if let Some(needs) = ferment_core::tap::needs_brew(&formula) {
+            code |= install_with_brew(&config, &needs, options)?;
+            continue;
+        }
+        // A bare name that homebrew/core lacks is a formula of the same tap.
+        let index = ferment_core::store::open_index(&config).ok();
+        let deps: Vec<String> = ferment_core::tap::runtime_dependency_names(&formula.record)
+            .into_iter()
+            .map(|dep| {
+                let in_core = index
+                    .as_ref()
+                    .is_some_and(|index| index.resolve_formula(&dep).is_some());
+                if dep.contains('/')
+                    || in_core
+                    || ferment_core::tap::find_formula_file(&config.paths, &formula.tap, &dep)
+                        .is_none()
+                {
+                    dep
+                } else {
+                    format!("{}/{dep}", formula.tap.full())
+                }
+            })
+            .collect();
         if !deps.is_empty() && !options.ignore_dependencies {
             let dep_options = InstallOptions {
                 as_dependency: true,
@@ -137,12 +166,19 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
             .last()
             .and_then(|keg| keg.receipt())
             .map(|receipt| receipt.on_request());
-        let keg = ferment_core::tap::install_formula(
+        let keg = match ferment_core::tap::install_formula(
             &config,
             &formula,
             previous_request.unwrap_or(!options.as_dependency),
             options.quiet,
-        )?;
+        ) {
+            Ok(keg) => keg,
+            Err(error) => {
+                let needs = error.downcast::<ferment_core::tap::NeedsBrew>()?;
+                code |= install_with_brew(&config, &needs, options)?;
+                continue;
+            }
+        };
         // An upgrade removes the replaced versions, unless pinned.
         for old in installed.iter().filter(|old| old.version != keg.version) {
             if cellar::pinned_version(&config.paths, &old.name).as_deref()
@@ -154,6 +190,48 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
         }
     }
     Ok(code)
+}
+
+/// Hand a tap formula that builds from source (or uses Ruby outside
+/// ferment's subset) to the real brew of the same prefix.
+fn install_with_brew(
+    config: &ferment_core::config::Config,
+    needs: &ferment_core::tap::NeedsBrew,
+    options: &InstallOptions,
+) -> Result<u8> {
+    let Some(brew) = super::real_brew(config) else {
+        bail!(
+            "{needs}\nferment installs bottles and prebuilt downloads itself, but this formula needs Homebrew's build environment.\nInstall Homebrew into {} (see https://brew.sh), then run `fm install {}` again: ferment hands such formulae to brew",
+            config.paths.prefix.display(),
+            needs.full_name
+        );
+    };
+    if !options.quiet {
+        ui::ohai(&format!(
+            "{} needs Homebrew's build environment; running `brew install {}`",
+            needs.full_name, needs.full_name
+        ));
+    }
+    let mut command = std::process::Command::new(&brew);
+    command.arg(if options.force {
+        "reinstall"
+    } else {
+        "install"
+    });
+    if options.quiet {
+        command.arg("--quiet");
+    }
+    if options.verbose {
+        command.arg("--verbose");
+    }
+    let status = command.arg(&needs.full_name).status().map_err(|error| {
+        anyhow::anyhow!(
+            "run {} install {}: {error}",
+            brew.display(),
+            needs.full_name
+        )
+    })?;
+    Ok(status.code().map_or(1, |code| code.clamp(0, 255) as u8))
 }
 
 pub(super) fn run_formulae(

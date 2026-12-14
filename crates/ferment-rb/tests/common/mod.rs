@@ -83,6 +83,7 @@ pub fn install_context(root: &Path, name: &str, version: &str) -> InstallContext
         build_dir: build,
         env: Vec::new(),
         verbose: false,
+        prebuilt_only: false,
     }
 }
 
