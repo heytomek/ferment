@@ -35,6 +35,8 @@ pub(crate) enum Value<'a> {
     Range(Rc<(Value<'a>, Value<'a>, bool)>),
     /// A class or module the formula's files define.
     Class(Rc<str>),
+    /// An instance of such a class (`ConfigProvider.new(...)`).
+    Object(Rc<crate::interp::Object<'a>>),
     /// `resource("name")` during install.
     Resource(Rc<str>),
     /// A successful regex match (`MatchData`).
@@ -151,6 +153,7 @@ impl<'a> Value<'a> {
             Value::Resource(_) => "Resource",
             Value::Class(_) => "Class",
             Value::Range(_) => "Range",
+            Value::Object(_) => "Object",
             Value::Venv(_) => "Virtualenv",
             Value::Match(_) => "MatchData",
             Value::Inreplace(_) => "String",
@@ -175,6 +178,7 @@ impl<'a> Value<'a> {
             Value::Path(p) => p.to_string_lossy().into_owned(),
             Value::Venv(venv) => venv.0.to_string_lossy().into_owned(),
             Value::Match(m) => m.groups[0].clone().unwrap_or_default(),
+            Value::Object(o) => format!("#<{}>", o.class),
             Value::Range(r) => format!(
                 "{}{}{}",
                 r.0.to_s(),
@@ -288,6 +292,45 @@ impl<'a> Value<'a> {
             }
             (Value::SelfObj, Value::SelfObj) => true,
             _ => false,
+        }
+    }
+
+    /// Ruby's `JSON.parse`: objects become Hashes with String keys.
+    pub(crate) fn from_json(json: &Json) -> Value<'a> {
+        match json {
+            Json::Null => Value::Nil,
+            Json::Bool(b) => Value::Bool(*b),
+            Json::Number(n) => n
+                .as_i64()
+                .map_or_else(|| Value::Float(n.as_f64().unwrap_or(0.0)), Value::Int),
+            Json::String(s) => Value::str(s),
+            Json::Array(items) => Value::array(items.iter().map(Value::from_json).collect()),
+            Json::Object(map) => Value::hash(
+                map.iter()
+                    .map(|(k, v)| (Value::str(k), Value::from_json(v)))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Plain JSON, as Ruby's `JSON.generate` writes it.
+    pub(crate) fn to_plain_json(&self) -> Json {
+        match self {
+            Value::Nil => Json::Null,
+            Value::Bool(b) => Json::Bool(*b),
+            Value::Int(n) => Json::from(*n),
+            Value::Float(f) => serde_json::Number::from_f64(*f).map_or(Json::Null, Json::Number),
+            Value::Array(items) => {
+                Json::Array(items.borrow().iter().map(Value::to_plain_json).collect())
+            }
+            Value::Hash(pairs) => Json::Object(
+                pairs
+                    .borrow()
+                    .iter()
+                    .map(|(k, v)| (k.to_s(), v.to_plain_json()))
+                    .collect(),
+            ),
+            other => Json::String(other.to_s()),
         }
     }
 

@@ -1377,23 +1377,6 @@ impl<'a> Interp<'a> {
                     let class = self.current_class.clone().unwrap_or_default();
                     return Ok(Some(Value::str(class)));
                 }
-                "attr_reader" | "attr_writer" | "attr_accessor" => {
-                    for attr in &args.pos {
-                        let attr = attr.to_s();
-                        let ivar: Rc<str> = format!("@{attr}").into();
-                        let table = if self.in_sclass() {
-                            &mut self.smethods
-                        } else {
-                            &mut self.methods
-                        };
-                        if name != "attr_writer" {
-                            table.insert(attr.clone(), Method::Reader(ivar.clone()));
-                        }
-                        if name != "attr_reader" {
-                            table.insert(format!("{attr}="), Method::Writer(ivar));
-                        }
-                    }
-                }
                 "name" | "full_name" => return Ok(Some(Value::str(&self.name))),
                 // brew 7's canonical launchd and systemd names (`Homebrew::Service`).
                 "plist_name" | "service_name" => {

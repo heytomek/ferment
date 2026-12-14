@@ -780,3 +780,59 @@ end
     let ctx = install_context(&tmp.0, "demo", "1.0");
     assert_eq!(def.caveats(&ctx).unwrap().as_deref(), Some("hi mint"));
 }
+
+/// Objects of tap classes: `.new` runs `initialize`, each object keeps its
+/// own instance variables, methods call each other through `self`, and
+/// JSON.parse reads the config file the class reads.
+#[test]
+fn tap_class_instances() {
+    let tmp = TempDir::new("objects");
+    let tap = tmp.0.join("homebrew-demo");
+    std::fs::create_dir_all(tap.join("Formula")).unwrap();
+    std::fs::create_dir_all(tap.join("configs")).unwrap();
+    std::fs::write(
+        tap.join("configs/tool.json"),
+        r##"{"version": "2.5", "url": "https://x/tool-2.5.tgz", "sha256": "ab"}"##,
+    )
+    .unwrap();
+    std::fs::write(
+        tap.join("Formula/config.rb"),
+        r##"require "json"
+class ConfigProvider
+  DIR = File.join(File.dirname(__FILE__), "..", "configs")
+  attr_reader :data
+  def initialize(name)
+    @data = JSON.parse(File.read(File.join(DIR, "#{name}.json")))
+  end
+  def version
+    data["version"]
+  end
+  def url
+    @data["url"]
+  end
+  def describe
+    "v#{version}"
+  end
+end
+"##,
+    )
+    .unwrap();
+    let main = tap.join("Formula/tool.rb");
+    let source = r##"require_relative "config"
+class Tool < Formula
+  $config = ConfigProvider.new("tool")
+  other = ConfigProvider.new("tool")
+  desc $config.describe
+  version $config.version
+  url $config.url
+  sha256 $config.data["sha256"]
+end
+"##;
+    std::fs::write(&main, source).unwrap();
+    let def = ferment_rb::load_formula_file(source, &main, &tap, "tool", &mac_arm()).unwrap();
+    let record = def.to_api_record();
+    assert_eq!(record["desc"], "v2.5");
+    assert_eq!(def.version(), Some("2.5"));
+    assert_eq!(def.source_url(), Some("https://x/tool-2.5.tgz"));
+    assert_eq!(def.source_sha256(), Some("ab"));
+}

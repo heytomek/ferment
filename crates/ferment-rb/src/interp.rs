@@ -112,6 +112,12 @@ pub(crate) enum Method<'a> {
     Writer(Rc<str>),
 }
 
+/// An instance of a class the formula's files define.
+pub(crate) struct Object<'a> {
+    pub class: String,
+    pub ivars: std::cell::RefCell<HashMap<String, Value<'a>>>,
+}
+
 /// A class of the formula file or of a file it requires.
 #[derive(Clone)]
 pub(crate) struct ClassDef<'a> {
@@ -179,8 +185,13 @@ pub(crate) struct Interp<'a> {
     current_module: Option<String>,
     /// Module functions (`def self.x` in a module), by module.
     module_functions: HashMap<String, HashMap<String, Method<'a>>>,
-    /// Instance methods of modules, for `include` and `extend`.
+    /// Instance methods of modules, for `include` and `extend`, and of
+    /// classes that do not descend from Formula, for their instances.
     module_methods: HashMap<String, Vec<(String, Method<'a>)>>,
+    /// The object whose method runs (`self`), if not the formula.
+    self_obj: Option<Rc<Object<'a>>>,
+    /// Helper classes whose body failed, with the reason.
+    class_errors: HashMap<String, String>,
     pub(crate) in_sclass: bool,
     /// A class method runs: `name` is the class name, class methods first.
     pub class_context: bool,
@@ -242,6 +253,8 @@ impl<'a> Interp<'a> {
             current_module: None,
             module_functions: HashMap::new(),
             module_methods: HashMap::new(),
+            self_obj: None,
+            class_errors: HashMap::new(),
             in_sclass: false,
             class_context: false,
             supers: HashMap::new(),
@@ -374,7 +387,10 @@ impl<'a> Interp<'a> {
             Kind::Nil => Ok(Value::Nil),
             Kind::True => Ok(Value::Bool(true)),
             Kind::False => Ok(Value::Bool(false)),
-            Kind::SelfRef => Ok(Value::SelfObj),
+            Kind::SelfRef => Ok(match &self.self_obj {
+                Some(obj) => Value::Object(obj.clone()),
+                None => Value::SelfObj,
+            }),
             Kind::Int(i) => Ok(Value::Int(*i)),
             Kind::Float(f) => Ok(Value::Float(*f)),
             Kind::Str(s) => Ok(Value::str(s)),
@@ -600,7 +616,10 @@ impl<'a> Interp<'a> {
             }
             Kind::Def { name, params, body } if self.current_module.is_some() => {
                 let module = self.current_module.clone().unwrap_or_default();
-                match name.strip_prefix("self.") {
+                match name
+                    .strip_prefix("self.")
+                    .or(self.in_sclass.then_some(name.as_str()))
+                {
                     Some(plain) => {
                         self.module_functions
                             .entry(module)
@@ -961,6 +980,121 @@ impl<'a> Interp<'a> {
         self.call_user(&name, m, args, line)
     }
 
+    /// `class` and its known superclasses, nearest first.
+    pub(crate) fn class_chain(&self, class: &str) -> Vec<String> {
+        let mut chain = vec![class.to_owned()];
+        while let Some(parent) = chain
+            .last()
+            .and_then(|c| self.classes.get(c))
+            .and_then(|c| c.superclass.clone())
+        {
+            if chain.contains(&parent) || chain.len() > 32 {
+                break;
+            }
+            chain.push(parent);
+        }
+        chain
+    }
+
+    /// The instance method `name` of `class` or its superclasses.
+    fn find_instance_method(&self, class: &str, name: &str) -> Option<Method<'a>> {
+        self.class_chain(class).iter().find_map(|c| {
+            self.module_methods.get(c).and_then(|methods| {
+                methods
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, m)| m.clone())
+            })
+        })
+    }
+
+    /// `Class.new(...)`: a new object, with the class's `initialize` run.
+    fn instantiate(&mut self, class: String, args: Args<'a>, line: usize) -> R<'a> {
+        if let Some(reason) = self.class_errors.get(&class) {
+            return Err(unsupported(
+                line,
+                &format!("`{class}.new` (its class body failed: {reason})"),
+                "",
+            ));
+        }
+        let obj = Rc::new(Object {
+            class: class.clone(),
+            ivars: Default::default(),
+        });
+        if let Some(init) = self.find_instance_method(&class, "initialize") {
+            self.call_on_object(&obj, "initialize", init, args, line)?;
+        }
+        Ok(Value::Object(obj))
+    }
+
+    /// Methods of an object of a tap class.
+    fn object_call(
+        &mut self,
+        obj: &Rc<Object<'a>>,
+        name: &str,
+        args: Args<'a>,
+        line: usize,
+    ) -> R<'a> {
+        if let Some(m) = self.find_instance_method(&obj.class, name) {
+            return self.call_on_object(obj, name, m, args, line);
+        }
+        Ok(match name {
+            "class" => Value::Class(obj.class.as_str().into()),
+            "is_a?" | "kind_of?" | "instance_of?" => Value::Bool(matches!(
+                args.pos.first(),
+                Some(Value::Class(c)) if self.class_chain(&obj.class).iter().any(|k| **k == **c)
+            )),
+            "respond_to?" => {
+                let method = args.pos.first().map(Value::to_s).unwrap_or_default();
+                Value::Bool(self.find_instance_method(&obj.class, &method).is_some())
+            }
+            "instance_variable_get" => {
+                let ivar = args.pos.first().map(Value::to_s).unwrap_or_default();
+                obj.ivars.borrow().get(&ivar).cloned().unwrap_or(Value::Nil)
+            }
+            "nil?" => Value::Bool(false),
+            "to_s" | "inspect" => Value::str(format!("#<{}>", obj.class)),
+            _ => {
+                return Err(invalid(
+                    line,
+                    format!("undefined method `{name}` for an instance of {}", obj.class),
+                ));
+            }
+        })
+    }
+
+    /// Run a method with `obj` as `self`: its instance variables, its class's
+    /// methods for implicit calls. Globals (`$x`) stay shared.
+    fn call_on_object(
+        &mut self,
+        obj: &Rc<Object<'a>>,
+        name: &str,
+        m: Method<'a>,
+        args: Args<'a>,
+        line: usize,
+    ) -> R<'a> {
+        let mut table = obj.ivars.borrow().clone();
+        for (key, value) in self.ivars.iter().filter(|(k, _)| k.starts_with('$')) {
+            table.insert(key.clone(), value.clone());
+        }
+        let saved_ivars = std::mem::replace(&mut self.ivars, table);
+        let saved_self = self.self_obj.replace(obj.clone());
+        let saved_context = std::mem::replace(&mut self.class_context, false);
+        let r = self.call_user(name, m, args, line);
+        let table = std::mem::replace(&mut self.ivars, saved_ivars);
+        for (key, value) in table {
+            if key.starts_with('$') {
+                self.ivars.insert(key, value);
+            } else {
+                obj.ivars.borrow_mut().insert(key, value);
+            }
+        }
+        self.self_obj = saved_self;
+        self.class_context = saved_context;
+        r
+    }
+
     /// Whether `class` is Formula or descends from it through known classes.
     fn descends_from_formula(&self, class: &str) -> bool {
         let mut current = class.to_owned();
@@ -1005,12 +1139,25 @@ impl<'a> Interp<'a> {
                 file: self.file.clone(),
             },
         );
-        if !matches!(self.dsl, Dsl::Formula(_))
-            || !superclass
-                .as_deref()
-                .is_some_and(|s| self.descends_from_formula(s))
-        {
-            // Helper classes (base formulae, download strategies) are recorded.
+        let formula_class = superclass
+            .as_deref()
+            .is_some_and(|s| self.descends_from_formula(s));
+        if formula_class && !matches!(self.dsl, Dsl::Formula(_)) {
+            return Ok(Value::Nil);
+        }
+        if !formula_class {
+            // A helper class (config readers, requirements, strategies): its
+            // methods are kept for its instances. A body ferment cannot run
+            // only matters if the class is used.
+            let saved_module = self.current_module.replace(short.clone());
+            let saved_sclass = std::mem::replace(&mut self.in_sclass, false);
+            let r = self.eval_body(body, &Scope::root());
+            self.current_module = saved_module;
+            self.in_sclass = saved_sclass;
+            if let Err(flow) = r {
+                self.class_errors
+                    .insert(short, flow.into_error(_line).message);
+            }
             return Ok(Value::Nil);
         }
         let is_formula = match &self.formula_class {
@@ -1351,6 +1498,48 @@ impl<'a> Interp<'a> {
         if name == "super" {
             return self.call_super(args, line);
         }
+        if matches!(name, "attr_reader" | "attr_writer" | "attr_accessor") {
+            for attr in &args.pos {
+                let attr = attr.to_s();
+                let ivar: Rc<str> = format!("@{attr}").into();
+                let mut defs = Vec::new();
+                if name != "attr_writer" {
+                    defs.push((attr.clone(), Method::Reader(ivar.clone())));
+                }
+                if name != "attr_reader" {
+                    defs.push((format!("{attr}="), Method::Writer(ivar)));
+                }
+                for (method, def) in defs {
+                    match (&self.current_module, self.in_sclass) {
+                        (Some(module), false) => {
+                            self.module_methods
+                                .entry(module.clone())
+                                .or_default()
+                                .push((method, def));
+                        }
+                        (Some(module), true) => {
+                            self.module_functions
+                                .entry(module.clone())
+                                .or_default()
+                                .insert(method, def);
+                        }
+                        (None, true) => {
+                            self.smethods.insert(method, def);
+                        }
+                        (None, false) => {
+                            self.methods.insert(method, def);
+                        }
+                    }
+                }
+            }
+            return Ok(Value::Nil);
+        }
+        // A method of the object whose method runs (implicit `self`).
+        if let Some(obj) = self.self_obj.clone()
+            && let Some(m) = self.find_instance_method(&obj.class, name)
+        {
+            return self.call_on_object(&obj, name, m, args, line);
+        }
         // `include`/`extend` of a module of the tap; `prepend` only patches
         // brew's own classes, which ferment does not run.
         if matches!(name, "include" | "extend" | "prepend")
@@ -1363,6 +1552,15 @@ impl<'a> Interp<'a> {
                     .get(&module)
                     .cloned()
                     .unwrap_or_default();
+                if let Some(current) = self.current_module.clone()
+                    && name == "include"
+                {
+                    self.module_methods
+                        .entry(current)
+                        .or_default()
+                        .extend(methods);
+                    return Ok(Value::Nil);
+                }
                 let to_class = name == "extend" || self.in_sclass;
                 for (method, body) in methods {
                     let table = if to_class {
@@ -1559,6 +1757,7 @@ impl<'a> Interp<'a> {
                     "Language" => Value::Module("Language"),
                     // Sorbet: `T.unsafe(x)` and friends are `x`; types are nil.
                     "T" => Value::Module("T"),
+                    "JSON" => Value::Module("JSON"),
                     // Download strategy classes name brew's `using:` symbols.
                     // brew's `info` shows no strategy for the default one.
                     "CurlDownloadStrategy" => Value::Nil,
@@ -1622,6 +1821,10 @@ impl<'a> Interp<'a> {
                 let n = n.clone();
                 self.resource_method(&n, name, args, line)
             }
+            Value::Object(obj) => {
+                let obj = obj.clone();
+                self.object_call(&obj, name, args, line)
+            }
             Value::Range(range) if !matches!(name, "to_s" | "inspect" | "class" | "is_a?") => {
                 let range = range.clone();
                 self.range_method(&range, name, args, line)
@@ -1630,11 +1833,15 @@ impl<'a> Interp<'a> {
                 if !matches!(name, "to_s" | "name" | "inspect" | "==" | "class") =>
             {
                 let class = class.to_string();
-                let function = self
-                    .module_functions
-                    .get(&class)
-                    .and_then(|f| f.get(name))
-                    .cloned();
+                if name == "new" {
+                    return self.instantiate(class, args, line);
+                }
+                let function = self.class_chain(&class).iter().find_map(|c| {
+                    self.module_functions
+                        .get(c)
+                        .and_then(|f| f.get(name))
+                        .cloned()
+                });
                 match function {
                     Some(m) => {
                         let saved_class = self.current_class.replace(class);
@@ -2959,6 +3166,20 @@ impl<'a> Interp<'a> {
         let arg0 = args.pos.first().cloned().unwrap_or(Value::Nil);
         Ok(match (m, name) {
             ("T", "unsafe" | "must" | "let" | "cast" | "bind" | "assert_type!") => arg0,
+            ("JSON", "parse") => {
+                let text = arg0.to_s();
+                let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+                    invalid(
+                        line,
+                        format!("JSON.parse: the text is not valid JSON ({e})"),
+                    )
+                })?;
+                Value::from_json(&json)
+            }
+            ("JSON", "generate" | "dump") => Value::str(arg0.to_plain_json().to_string()),
+            ("JSON", "pretty_generate") => {
+                Value::str(serde_json::to_string_pretty(&arg0.to_plain_json()).unwrap_or_default())
+            }
             ("T", _) => Value::Nil,
             ("OS", "mac?") => Value::Bool(self.is_mac()),
             ("OS", "linux?") => Value::Bool(!self.is_mac()),
