@@ -23,6 +23,7 @@ mod paths;
 mod search;
 mod self_update;
 mod services;
+mod setup;
 mod tap;
 mod uninstall;
 mod vulns;
@@ -117,6 +118,10 @@ const COMMANDS: &[(&str, Command)] = &[
     ("up", maintenance::update),
     ("update-if-needed", maintenance::update_if_needed),
     ("cleanup", maintenance::cleanup),
+    ("gc", setup::gc),
+    ("reset", setup::reset),
+    ("init", setup::init),
+    ("install-alias", setup::install_alias),
     ("postinstall", install::postinstall),
     ("bundle", bundle::bundle),
     ("tap", tap::tap),
