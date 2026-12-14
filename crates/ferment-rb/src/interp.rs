@@ -1225,6 +1225,10 @@ impl<'a> Interp<'a> {
                 let n = n.clone();
                 self.resource_method(&n, name, args, line)
             }
+            Value::Venv(venv) => {
+                let venv = venv.clone();
+                self.venv_method(&venv.0, &venv.1, name, args, line)
+            }
             Value::Proc(c) if matches!(name, "call" | "()" | "yield") => {
                 let c = c.clone();
                 self.yield_block(&BlockArg::Closure(c), args.pos, line)

@@ -1364,6 +1364,8 @@ impl<'a> Interp<'a> {
             "generate_completions_from_executable",
             "with_env",
             "which",
+            "virtualenv_create",
+            "virtualenv_install_with_resources",
             "shell_output",
             "pipe_output",
             "testpath",
@@ -1428,6 +1430,133 @@ impl<'a> Interp<'a> {
                     line,
                 )
                 .expect("cd")
+            })(),
+            "virtualenv_create" => (|| {
+                let root = args.pos.first().map(Value::to_s).ok_or_else(|| {
+                    invalid(line, "`virtualenv_create` needs the virtualenv directory, for example `virtualenv_create(libexec, \"python3.13\")`")
+                })?;
+                let python = args
+                    .pos
+                    .get(1)
+                    .map_or_else(|| "python".to_owned(), Value::to_s);
+                let system_site = args.kw("system_site_packages").is_none_or(|v| v.truthy());
+                let without_pip = args.kw("without_pip").is_none_or(|v| v.truthy());
+                self.virtualenv_create(PathBuf::from(root), python, system_site, without_pip, line)
+            })(),
+            "virtualenv_install_with_resources" => (|| {
+                let python = match args.kw("using").filter(|v| !matches!(v, Value::Nil)) {
+                    Some(using) => using.to_s(),
+                    None => {
+                        let wanted: Vec<String> = self
+                            .runtime_dep_names()
+                            .into_iter()
+                            .filter(|n| {
+                                matches!(n.as_str(), "python" | "python3" | "pypy" | "pypy3")
+                                    || n.starts_with("python@")
+                            })
+                            .collect();
+                        match wanted.as_slice() {
+                            [one] if one == "python" => "python3".to_owned(),
+                            [one] => one.clone(),
+                            [] => {
+                                return Err(invalid(
+                                    line,
+                                    format!(
+                                        "{} does not depend on a Python formula, so `virtualenv_install_with_resources` cannot pick one; the formula must depend on python@3.x or pass `using:`",
+                                        self.name
+                                    ),
+                                ));
+                            }
+                            _ => {
+                                return Err(invalid(
+                                    line,
+                                    format!(
+                                        "{} depends on several Python formulae ({}); the formula must pass `using:`",
+                                        self.name,
+                                        wanted.join(", ")
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                };
+                let names = |key: &str| -> Vec<String> {
+                    match args.kw(key) {
+                        Some(Value::Array(items)) => {
+                            items.borrow().iter().map(Value::to_s).collect()
+                        }
+                        Some(Value::Nil) | None => Vec::new(),
+                        Some(other) => vec![other.to_s()],
+                    }
+                };
+                let (without, start, end) =
+                    (names("without"), names("start_with"), names("end_with"));
+                let all: Vec<String> = self
+                    .install
+                    .map(|ctx| ctx.resources.iter().map(|r| r.spec.name.clone()).collect())
+                    .unwrap_or_default();
+                for name in without.iter().chain(&start).chain(&end) {
+                    if !all.contains(name) {
+                        return Err(invalid(
+                            line,
+                            format!(
+                                "Resource \"{name}\" is not defined in formula or is already used."
+                            ),
+                        ));
+                    }
+                }
+                let middle = all
+                    .iter()
+                    .filter(|n| !without.contains(n) && !start.contains(n) && !end.contains(n))
+                    .cloned();
+                let ordered: Vec<Value<'a>> = start
+                    .iter()
+                    .cloned()
+                    .chain(middle)
+                    .chain(end.iter().cloned())
+                    .map(|n| Value::Resource(n.as_str().into()))
+                    .collect();
+                let link_manpages = args.kw("link_manpages").is_none_or(|v| v.truthy());
+                let root = self.formula_path("libexec").expect("libexec");
+                let system_site = args.kw("system_site_packages").is_none_or(|v| v.truthy());
+                let without_pip = args.kw("without_pip").is_none_or(|v| v.truthy());
+                let venv = self.virtualenv_create(
+                    root,
+                    python.replace('@', ""),
+                    system_site,
+                    without_pip,
+                    line,
+                )?;
+                let Value::Venv(state) = &venv else {
+                    unreachable!("venv")
+                };
+                let state = state.clone();
+                self.venv_method(
+                    &state.0,
+                    &state.1,
+                    "pip_install",
+                    Args {
+                        pos: vec![Value::array(ordered)],
+                        ..Args::default()
+                    },
+                    line,
+                )?;
+                let buildpath = Value::path(self.cwd.clone());
+                self.venv_method(
+                    &state.0,
+                    &state.1,
+                    "pip_install_and_link",
+                    Args {
+                        pos: vec![buildpath],
+                        kw: Some(Value::hash(vec![(
+                            Value::Sym("link_manpages".into()),
+                            Value::Bool(link_manpages),
+                        )])),
+                        ..Args::default()
+                    },
+                    line,
+                )?;
+                Ok(venv)
             })(),
             "with_env" => (|| {
                 let Some(blk) = args.block.clone() else {
@@ -1564,6 +1693,393 @@ impl<'a> Interp<'a> {
                 line,
                 &format!("`resource.{method}`"),
                 "stage, name, url, version, cached_download, fetch",
+            )),
+        }
+    }
+
+    /// Names of the formula's dependencies that are not build- or test-only.
+    fn runtime_dep_names(&mut self) -> Vec<String> {
+        self.fstate()
+            .deps
+            .iter()
+            .filter(|(spec, _)| *spec != Spec::Head)
+            .filter_map(|(_, dep)| match dep {
+                Json::String(name) => Some(name.clone()),
+                Json::Object(map) => map.iter().next().and_then(|(name, tags)| {
+                    let tags: Vec<&str> = match tags {
+                        Json::Array(list) => list.iter().filter_map(Json::as_str).collect(),
+                        Json::String(tag) => vec![tag.as_str()],
+                        _ => Vec::new(),
+                    };
+                    (!tags.iter().any(|tag| matches!(*tag, "build" | "test"))).then(|| name.clone())
+                }),
+                _ => None,
+            })
+            .filter(|name| !name.starts_with(':'))
+            .map(|name| name.rsplit('/').next().unwrap_or(&name).to_owned())
+            .collect()
+    }
+
+    /// brew's `virtualenv_create` and `Virtualenv#create`.
+    fn virtualenv_create(
+        &mut self,
+        root: PathBuf,
+        python: String,
+        system_site: bool,
+        without_pip: bool,
+        line: usize,
+    ) -> R<'a> {
+        let root = self.abs(&root);
+        let io = |what: String, error: std::io::Error| {
+            crate::interp::fail(ErrorKind::Io, line, format!("{what}: {error}"))
+        };
+        if !root.join("bin/python").exists() {
+            let mut command = vec![
+                Value::str(python.as_str()),
+                Value::str("-m"),
+                Value::str("venv"),
+            ];
+            if system_site {
+                command.push(Value::str("--system-site-packages"));
+            }
+            if without_pip {
+                command.push(Value::str("--without-pip"));
+            }
+            command.push(Value::path(root.clone()));
+            let (_, ok) = self.run_command(&command, &[], false, line)?;
+            if !ok {
+                return Err(crate::interp::fail(
+                    ErrorKind::Command,
+                    line,
+                    format!("`{python} -m venv {}` failed", root.display()),
+                ));
+            }
+            // Links and paths into a Cellar keg of python become opt paths.
+            // Python reports resolved paths (`/private/tmp/...` for `/tmp/...`).
+            let cellar = std::fs::canonicalize(&self.cellar)
+                .unwrap_or_else(|_| self.cellar.clone())
+                .to_string_lossy()
+                .into_owned();
+            let plain_cellar = self.cellar.to_string_lossy().into_owned();
+            let opt = self.prefix.join("opt").to_string_lossy().into_owned();
+            let to_opt = |text: &str| -> String {
+                let Some(rest) = text
+                    .strip_prefix(&format!("{cellar}/"))
+                    .or_else(|| text.strip_prefix(&format!("{plain_cellar}/")))
+                else {
+                    return text.to_owned();
+                };
+                let mut parts = rest.splitn(3, '/');
+                match (parts.next(), parts.next(), parts.next()) {
+                    (Some(formula), Some(_), tail)
+                        if formula == "python" || formula.starts_with("python@") =>
+                    {
+                        match tail {
+                            Some(tail) => format!("{opt}/{formula}/{tail}"),
+                            None => format!("{opt}/{formula}"),
+                        }
+                    }
+                    _ => text.to_owned(),
+                }
+            };
+            let mut stack = vec![root.clone()];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir)
+                    .map_err(|e| io(format!("read {}", dir.display()), e))?
+                    .flatten()
+                {
+                    let path = entry.path();
+                    let Ok(kind) = entry.file_type() else {
+                        continue;
+                    };
+                    if kind.is_symlink() {
+                        let Ok(real) = std::fs::canonicalize(&path) else {
+                            continue;
+                        };
+                        let real = real.to_string_lossy().into_owned();
+                        let target = to_opt(&real);
+                        if target != real {
+                            std::fs::remove_file(&path)
+                                .map_err(|e| io(format!("replace {}", path.display()), e))?;
+                            std::os::unix::fs::symlink(&target, &path)
+                                .map_err(|e| io(format!("link {}", path.display()), e))?;
+                        }
+                    } else if kind.is_dir() {
+                        stack.push(path);
+                    } else if path.file_name().is_some_and(|n| n == "orig-prefix.txt") {
+                        if let Ok(text) = std::fs::read_to_string(&path) {
+                            let fixed = to_opt(&text);
+                            if fixed != text {
+                                std::fs::write(&path, fixed)
+                                    .map_err(|e| io(format!("write {}", path.display()), e))?;
+                            }
+                        }
+                    }
+                }
+            }
+            let lib64 = root.join("lib64");
+            if std::fs::symlink_metadata(&lib64).is_err() {
+                std::os::unix::fs::symlink("lib", &lib64)
+                    .map_err(|e| io(format!("link {}", lib64.display()), e))?;
+            }
+            // brew: the first `= <Cellar>/python@x/<version>[/Frameworks/...]/bin`
+            // in pyvenv.cfg becomes `<opt>/python@x/bin`.
+            let cfg = root.join("pyvenv.cfg");
+            if let Ok(text) = std::fs::read_to_string(&cfg) {
+                let pattern = format!(
+                    r"= *((?:{}|{})/(python@[\d.]+)/[^/\s]+(?:/Frameworks/Python\.framework/Versions/[\d.]+)?/bin)",
+                    regex::escape(&cellar),
+                    regex::escape(&plain_cellar)
+                );
+                if let Ok(re) = regex::Regex::new(&pattern)
+                    && let Some(found) = re.captures(&text)
+                {
+                    let fixed = text.replacen(&found[1], &format!("{opt}/{}/bin", &found[2]), 1);
+                    std::fs::write(&cfg, fixed)
+                        .map_err(|e| io(format!("write {}", cfg.display()), e))?;
+                }
+            }
+            if let Ok(entries) = std::fs::read_dir(root.join("bin")) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("activate") || name.starts_with("Activate") {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+        // `homebrew_deps.pth`: site-packages of runtime dependencies.
+        let (version, _) = self.run_command(
+            &[
+                Value::str(python.as_str()),
+                Value::str("-c"),
+                Value::str(
+                    "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')",
+                ),
+            ],
+            &[],
+            true,
+            line,
+        )?;
+        let site = format!("lib/python{}/site-packages", version.trim());
+        let mut pth = String::new();
+        for dep in self.runtime_dep_names() {
+            if dep == "python"
+                || dep == "python3"
+                || dep.starts_with("python@")
+                || dep.starts_with("pypy")
+            {
+                continue;
+            }
+            let dir = self.prefix.join("opt").join(&dep).join(&site);
+            if dir.exists() {
+                pth.push_str(&format!(
+                    "import site; site.addsitedir('{}')\n",
+                    dir.display()
+                ));
+            }
+        }
+        if !pth.is_empty() {
+            let site_dir = root.join(&site);
+            std::fs::create_dir_all(&site_dir)
+                .map_err(|e| io(format!("create {}", site_dir.display()), e))?;
+            std::fs::write(site_dir.join("homebrew_deps.pth"), pth)
+                .map_err(|e| io("write homebrew_deps.pth".into(), e))?;
+        }
+        Ok(Value::Venv(std::rc::Rc::new((root, python))))
+    }
+
+    /// Methods of a virtualenv: `pip_install`, `pip_install_and_link`,
+    /// `root`, `site_packages`.
+    pub(crate) fn venv_method(
+        &mut self,
+        root: &std::path::Path,
+        python: &str,
+        method: &str,
+        args: Args<'a>,
+        line: usize,
+    ) -> R<'a> {
+        let build_isolation = args.kw("build_isolation").is_none_or(|v| v.truthy());
+        let targets: Vec<Value<'a>> = match args.pos.first() {
+            Some(Value::Array(items)) => items.borrow().clone(),
+            Some(Value::Str(text)) if text.contains('\n') => text
+                .lines()
+                .map(|l| Value::str(l.trim()))
+                .filter(|v| !v.to_s().is_empty())
+                .collect(),
+            Some(value) => vec![value.clone()],
+            None => Vec::new(),
+        };
+        let mut pip = |me: &mut Self, target: Vec<Value<'a>>| -> Result<(), Flow<'a>> {
+            let mut command = vec![
+                Value::str(python),
+                Value::str("-m"),
+                Value::str("pip"),
+                Value::str(format!("--python={}/bin/python", root.display()).as_str()),
+                Value::str("install"),
+            ];
+            let pip_args = Args {
+                kw: Some(Value::hash(vec![
+                    (Value::Sym("prefix".into()), Value::Bool(false)),
+                    (
+                        Value::Sym("build_isolation".into()),
+                        Value::Bool(build_isolation),
+                    ),
+                ])),
+                ..Args::default()
+            };
+            if let Value::Array(items) = me.std_args("std_pip_args", &pip_args, line)? {
+                command.extend(items.borrow().iter().cloned());
+            }
+            command.extend(target);
+            let shown: Vec<String> = command.iter().map(Value::to_s).collect();
+            let (_, ok) = me.run_command(&command, &[], false, line)?;
+            if !ok {
+                return Err(crate::interp::fail(
+                    ErrorKind::Command,
+                    line,
+                    format!("`{}` failed", shown.join(" ")),
+                ));
+            }
+            Ok(())
+        };
+        let mut install = |me: &mut Self, targets: &[Value<'a>]| -> Result<(), Flow<'a>> {
+            for target in targets {
+                match target {
+                    Value::Resource(name) => {
+                        let staged = me
+                            .install
+                            .and_then(|ctx| ctx.resources.iter().find(|r| r.spec.name == **name))
+                            .cloned()
+                            .ok_or_else(|| {
+                                invalid(line, format!("the resource {name:?} was not downloaded"))
+                            })?;
+                        // Stage into a fresh directory and install from it.
+                        let parent = staged.dir.parent().unwrap_or(&staged.dir).to_path_buf();
+                        let stage = parent.join(format!("{name}--pip"));
+                        let _ = std::fs::remove_dir_all(&stage);
+                        me.resource_method(
+                            name,
+                            "stage",
+                            Args {
+                                pos: vec![Value::path(stage.clone())],
+                                ..Args::default()
+                            },
+                            line,
+                        )?;
+                        let wheel = staged
+                            .spec
+                            .url
+                            .split(['?', '#'])
+                            .next()
+                            .unwrap_or("")
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or("")
+                            .to_owned();
+                        let is_wheel = wheel.ends_with("-none-any.whl")
+                            && (wheel.contains("-py3") || wheel.contains(".py3"));
+                        let target = if is_wheel { stage.join(&wheel) } else { stage };
+                        let saved = std::mem::replace(&mut me.cwd, target.clone());
+                        let r = pip(me, vec![Value::path(target)]);
+                        me.cwd = saved;
+                        r?;
+                    }
+                    other => pip(
+                        me,
+                        vec![Value::path(me.abs(std::path::Path::new(&other.to_s())))],
+                    )?,
+                }
+            }
+            Ok(())
+        };
+        match method {
+            "root" => Ok(Value::path(root.to_path_buf())),
+            "pip_install" => {
+                install(self, &targets)?;
+                Ok(Value::Nil)
+            }
+            "pip_install_and_link" => {
+                let list = |dir: &std::path::Path| -> Vec<PathBuf> {
+                    std::fs::read_dir(dir)
+                        .map(|it| it.flatten().map(|e| e.path()).collect())
+                        .unwrap_or_default()
+                };
+                let man_pages = |root: &std::path::Path| -> Vec<PathBuf> {
+                    list(&root.join("share/man"))
+                        .into_iter()
+                        .filter(|d| {
+                            d.file_name()
+                                .is_some_and(|n| n.to_string_lossy().starts_with("man"))
+                        })
+                        .flat_map(|d| list(&d))
+                        .collect()
+                };
+                let link_manpages = args.kw("link_manpages").is_none_or(|v| v.truthy());
+                let bin_before = list(&root.join("bin"));
+                let man_before = man_pages(root);
+                install(self, &targets)?;
+                let bin = self.formula_path("bin").expect("bin");
+                let io = |what: String, error: std::io::Error| {
+                    crate::interp::fail(ErrorKind::Io, line, format!("{what}: {error}"))
+                };
+                let mut links: Vec<(PathBuf, PathBuf)> = list(&root.join("bin"))
+                    .into_iter()
+                    .filter(|p| !bin_before.contains(p))
+                    .map(|p| (bin.clone(), p))
+                    .collect();
+                if link_manpages {
+                    let man = self.formula_path("man").expect("man");
+                    links.extend(
+                        man_pages(root)
+                            .into_iter()
+                            .filter(|p| !man_before.contains(p))
+                            .map(|p| {
+                                (
+                                    man.join(
+                                        p.parent().and_then(|d| d.file_name()).unwrap_or_default(),
+                                    ),
+                                    p,
+                                )
+                            }),
+                    );
+                }
+                links.sort();
+                for (dir, target) in links {
+                    std::fs::create_dir_all(&dir)
+                        .map_err(|e| io(format!("create {}", dir.display()), e))?;
+                    let link = dir.join(target.file_name().unwrap_or_default());
+                    let real_dir = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                    let real_target = target
+                        .parent()
+                        .and_then(|parent| std::fs::canonicalize(parent).ok())
+                        .map_or_else(
+                            || target.clone(),
+                            |parent| parent.join(target.file_name().unwrap_or_default()),
+                        );
+                    let relative = crate::fsops::relative_path(&real_target, &real_dir);
+                    let _ = std::fs::remove_file(&link);
+                    std::os::unix::fs::symlink(&relative, &link)
+                        .map_err(|e| io(format!("link {}", link.display()), e))?;
+                }
+                Ok(Value::Nil)
+            }
+            "site_packages" => {
+                let (version, _) = self.run_command(
+                    &[Value::str(python), Value::str("-c"), Value::str("import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")],
+                    &[],
+                    true,
+                    line,
+                )?;
+                Ok(Value::path(root.join(format!(
+                    "lib/python{}/site-packages",
+                    version.trim()
+                ))))
+            }
+            _ => Err(unsupported(
+                line,
+                &format!("`Virtualenv#{method}`"),
+                "pip_install, pip_install_and_link, root, site_packages",
             )),
         }
     }
