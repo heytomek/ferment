@@ -70,6 +70,14 @@ pub fn installed_casks(paths: &Paths) -> Vec<(String, String)> {
     out
 }
 
+/// `user/repo/token` of an installed cask from a third-party tap, read from
+/// its install receipt; `None` for homebrew/cask casks and unknown tokens.
+pub fn installed_tap_full_name(paths: &Paths, token: &str) -> Option<String> {
+    let receipt = read_receipt(paths, token)?;
+    let tap = receipt.pointer("/source/tap")?.as_str()?;
+    (tap != "homebrew/cask" && tap.contains('/')).then(|| format!("{tap}/{token}"))
+}
+
 /// brew's metadata timestamp: UTC `%Y%m%d%H%M%S.%L`.
 pub fn timestamp() -> String {
     let now = jiff::Timestamp::now();

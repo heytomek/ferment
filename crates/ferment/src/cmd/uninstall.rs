@@ -152,6 +152,10 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                 Some(canonical) if !cellar::kegs(&paths, &canonical).is_empty() && !cask_only => {
                     formulae.push(canonical)
                 }
+                // brew's messages: a cask name with --cask, else the keg.
+                _ if cask_only => bail!(
+                    "Cask '{short}' is not installed. See installed casks with `fm list --cask`"
+                ),
                 _ => bail!("No such keg: {}", paths.cellar.join(&short).display()),
             }
         }

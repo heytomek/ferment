@@ -235,6 +235,26 @@ pub fn resolve(index: &Index, paths: &Paths, name: &str, only: Only) -> Result<P
         }
         return Err(no_tap_item_error(paths, name));
     }
+    // brew: an installed formula from a third-party tap wins over the core
+    // formula of the same name, with a warning.
+    if only.formulae()
+        && !name.contains('/')
+        && let Some(rack) = Rack::read(paths, &name.to_lowercase())
+        && rack
+            .tap()
+            .is_some_and(|tap| !tap.is_empty() && tap != "homebrew/core")
+    {
+        if index.formula_id(&rack.name).is_some() {
+            crate::ui::warn(&format!(
+                "`{}` shadows `homebrew/core/{}`.",
+                rack.name, rack.name
+            ));
+        }
+        return Ok(Package::Installed {
+            name: rack.name.clone(),
+            full_name: rack.full_name(),
+        });
+    }
     if only.formulae()
         && !name.starts_with("homebrew/cask/")
         && let Some(id) = index.resolve_formula(name)

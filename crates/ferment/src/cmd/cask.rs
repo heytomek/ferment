@@ -116,6 +116,14 @@ pub fn install(
         let mut seen: Vec<String> = Vec::new();
         let mut waiting: Vec<String> = Vec::new();
         while let Some((token, named)) = stack.pop() {
+            // A bare token of an installed tap cask means that tap's cask.
+            let token = if ferment_core::tap::split_full_name(&token).is_none()
+                && index.resolve_cask(&token).is_none()
+            {
+                state::installed_tap_full_name(&paths, &token).unwrap_or(token)
+            } else {
+                token
+            };
             // `user/repo/token` comes from a tap's Ruby file, everything else from the API.
             let source = if ferment_core::tap::split_full_name(&token).is_some() {
                 ferment_core::tap::load_cask_json(&config, &token, options.quiet)

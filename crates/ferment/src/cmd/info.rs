@@ -1330,6 +1330,19 @@ mod human {
                     }
                 }
                 Err(message) => {
+                    // An installed cask from a third-party tap, by its token.
+                    let installed_cask = only
+                        .casks()
+                        .then(|| ferment_core::cask::state::installed_tap_full_name(&paths, name))
+                        .flatten();
+                    if let Some(full) = installed_cask {
+                        if let Err(error) = tap_info(ctx, &full, only, &mut out) {
+                            out.flush()?;
+                            ferment_core::ui::error(&format!("{error:#}"));
+                            failed = true;
+                        }
+                        continue;
+                    }
                     // A short name that only a tapped third-party tap has.
                     if let [full] = ferment_core::tap::find_in_taps(&paths, name).as_slice() {
                         if let Err(error) = tap_info(ctx, full, only, &mut out) {
@@ -1500,14 +1513,26 @@ fn print_json(
             }
             let resolved = match names::resolve(index, &paths, name, only) {
                 Ok(package) => package,
-                Err(message) => match ferment_core::tap::find_in_taps(&paths, name).as_slice() {
-                    [full] => {
-                        let formula = ferment_core::tap::load_formula(&config, full, true)?;
-                        formulae.push(json::tap_formula(&config, &formula));
+                Err(message) => {
+                    // An installed cask from a third-party tap, by its token.
+                    if only.casks()
+                        && let Some(full) =
+                            ferment_core::cask::state::installed_tap_full_name(&paths, name)
+                    {
+                        if let TapPackage::Cask(object) = tap_package(&config, &full, Only::Cask)? {
+                            casks.push(object);
+                        }
                         continue;
                     }
-                    _ => bail!(message),
-                },
+                    match ferment_core::tap::find_in_taps(&paths, name).as_slice() {
+                        [full] => {
+                            let formula = ferment_core::tap::load_formula(&config, full, true)?;
+                            formulae.push(json::tap_formula(&config, &formula));
+                            continue;
+                        }
+                        _ => bail!(message),
+                    }
+                }
             };
             match resolved {
                 Package::Formula(id) => formulae.push(json::formula(&config, index, id)?),

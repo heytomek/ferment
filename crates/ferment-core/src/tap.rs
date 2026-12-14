@@ -1648,6 +1648,10 @@ pub fn install_formula(
         })?;
     let keg = Keg::new(paths, &formula.name, &pkg_version);
     if keg.path.exists() {
+        // A reinstall: unlink the keg first, as brew does, then replace it.
+        if cellar::linked_version(paths, &formula.name).as_deref() == Some(pkg_version.as_str()) {
+            link::unlink(paths, &keg, false)?;
+        }
         crate::install::make_writable_and_remove(&keg.path)?;
     }
     let context = ferment_rb::InstallContext {
