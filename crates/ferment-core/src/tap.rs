@@ -572,6 +572,160 @@ fn source_file_name(name: &str, version: &str, url: &str) -> String {
     format!("{name}--{version}{ext}")
 }
 
+/// What a git source checks out (brew's `ref_type` and `ref`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitRef {
+    /// `tag`, `branch` or `revision`.
+    kind: &'static str,
+    name: String,
+    /// `revision:` given with `tag:`: the commit the tag must resolve to.
+    expect: Option<String>,
+}
+
+impl GitRef {
+    /// brew's order: the first of `tag:`, `branch:`, `revision:`; else the
+    /// `master` branch.
+    pub fn from_specs(tag: Option<&str>, branch: Option<&str>, revision: Option<&str>) -> GitRef {
+        let (kind, name) = match (tag, branch, revision) {
+            (Some(tag), _, _) => ("tag", tag),
+            (None, Some(branch), _) => ("branch", branch),
+            (None, None, Some(revision)) => ("revision", revision),
+            (None, None, None) => ("branch", "master"),
+        };
+        GitRef {
+            kind,
+            name: name.to_owned(),
+            expect: revision.filter(|_| kind == "tag").map(str::to_owned),
+        }
+    }
+}
+
+/// brew's GitDownloadStrategy: clone (or update) `url` into
+/// `<cache>/<name>--git`, check out the ref, update submodules, and check
+/// that a tag resolves to the formula's `revision:`.
+fn fetch_git(config: &Config, name: &str, url: &str, git_ref: GitRef) -> Result<PathBuf> {
+    let cache = config.paths.cache.join(format!("{name}--git"));
+    let git = |args: &[&str], dir: Option<&Path>| -> Result<String> {
+        let mut command = Command::new("git");
+        command.args(args).env("GIT_TERMINAL_PROMPT", "0");
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        let output = command.output().context(
+            "run git. Install git (Xcode Command Line Tools on macOS, the git package on Linux) and try again",
+        )?;
+        if !output.status.success() {
+            bail!(
+                "`git {}` failed for {url}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let reference = git_ref.name.as_str();
+    ui::ohai(&format!("Cloning {url}"));
+    let valid = cache.join(".git").is_dir() && git(&["status", "-s"], Some(&cache)).is_ok();
+    if valid {
+        let refspec = match git_ref.kind {
+            "branch" => format!("+refs/heads/{reference}:refs/remotes/origin/{reference}"),
+            "tag" => format!("+refs/tags/{reference}:refs/tags/{reference}"),
+            _ => "+refs/heads/*:refs/remotes/origin/*".to_owned(),
+        };
+        git(&["config", "remote.origin.url", url], Some(&cache))?;
+        git(&["config", "remote.origin.fetch", &refspec], Some(&cache))?;
+        git(
+            &["config", "remote.origin.tagOpt", "--no-tags"],
+            Some(&cache),
+        )?;
+        let commit = format!("{reference}^{{commit}}");
+        let have = git(
+            &["rev-parse", "-q", "--verify", "--end-of-options", &commit],
+            Some(&cache),
+        )
+        .is_ok();
+        if git_ref.kind == "branch" || !have {
+            let mut args = vec!["fetch", "--no-recurse-submodules", "origin"];
+            if cache.join(".git/shallow").exists() {
+                args.push("--unshallow");
+            }
+            git(&args, Some(&cache))?;
+        }
+    } else {
+        if cache.exists() {
+            std::fs::remove_dir_all(&cache)
+                .with_context(|| format!("remove the invalid repository {}", cache.display()))?;
+        }
+        std::fs::create_dir_all(&config.paths.cache)?;
+        let target = cache.to_string_lossy().into_owned();
+        let mut args = vec!["clone", "--no-recurse-submodules"];
+        if git_ref.kind != "revision" {
+            args.extend(["--branch", reference]);
+        }
+        args.extend([
+            "--config",
+            "advice.detachedHead=false",
+            "--config",
+            "core.fsmonitor=false",
+            "--end-of-options",
+            url,
+            &target,
+        ]);
+        git(&args, None)?;
+    }
+    git(
+        &["checkout", "--no-recurse-submodules", "-f", reference, "--"],
+        Some(&cache),
+    )?;
+    let reset = match git_ref.kind {
+        "branch" => format!("origin/{reference}"),
+        _ => reference.to_owned(),
+    };
+    git(
+        &["reset", "--no-recurse-submodules", "--hard", &reset, "--"],
+        Some(&cache),
+    )?;
+    if cache.join(".gitmodules").exists() {
+        git(
+            &["submodule", "foreach", "--recursive", "git submodule sync"],
+            Some(&cache),
+        )?;
+        git(
+            &["submodule", "update", "--init", "--recursive"],
+            Some(&cache),
+        )?;
+    }
+    if let Some(expected) = &git_ref.expect {
+        let actual = git(&["rev-parse", "-q", "--verify", "HEAD"], Some(&cache))?;
+        if !actual.is_empty() && actual != *expected {
+            bail!(
+                "{reference} should be {expected}\nbut is actually {actual}\nThe tag moved upstream; the tap must update the formula's revision"
+            );
+        }
+    }
+    Ok(cache)
+}
+
+/// Copy a checkout (with its `.git`) into a build directory, as brew's
+/// directory unpack strategy does.
+fn stage_git(checkout: &Path, into: &Path) -> Result<()> {
+    std::fs::create_dir_all(into)?;
+    let status = Command::new("cp")
+        .arg("-pR")
+        .arg(format!("{}/.", checkout.display()))
+        .arg(into)
+        .status()
+        .context("run cp")?;
+    if !status.success() {
+        bail!(
+            "could not copy {} to {} ({status})",
+            checkout.display(),
+            into.display()
+        );
+    }
+    Ok(())
+}
+
 /// Download (or reuse) a source archive and verify its sha256.
 fn fetch_source(
     config: &Config,
@@ -883,7 +1037,7 @@ pub fn not_yet_supported(formula: &TapFormula) -> Option<NotYetSupported> {
             (url.ends_with(".git") || url.starts_with("git://") || url.starts_with("git+"))
                 .then(|| ":git".to_owned())
         })
-        .filter(|using| !matches!(using.as_str(), ":curl" | ":homebrew_curl"));
+        .filter(|using| !matches!(using.as_str(), ":curl" | ":homebrew_curl" | ":git"));
     using.map(|using| NotYetSupported {
         full_name,
         reason: format!("its source downloads with `using: {using}`"),
@@ -1034,16 +1188,32 @@ fn build_with_ruby_subset(
         return Err(anyhow::Error::new(needs));
     }
     let full_name = format!("{}/{}", formula.tap.full(), formula.name);
-    let archive = fetch_source(
-        config,
-        &formula.name,
-        version,
-        url,
-        formula.def.source_sha256(),
-    )?;
+    let specs = formula.record.pointer("/stable_url_args/1");
+    let spec = |key: &str| specs.and_then(|s| s.get(key)).and_then(Value::as_str);
+    let is_git = spec(":using") == Some(":git")
+        || (spec(":using").is_none()
+            && (url.ends_with(".git") || url.starts_with("git://") || url.starts_with("git+")));
     std::fs::create_dir_all(&context.keg)
         .with_context(|| format!("create {}", context.keg.display()))?;
-    let build_dir = unpack_source(&archive, &context.build_dir, url)?;
+    let build_dir = if is_git {
+        let checkout = fetch_git(
+            config,
+            &formula.name,
+            url,
+            GitRef::from_specs(spec(":tag"), spec(":branch"), spec(":revision")),
+        )?;
+        stage_git(&checkout, &context.build_dir)?;
+        context.build_dir.clone()
+    } else {
+        let archive = fetch_source(
+            config,
+            &formula.name,
+            version,
+            url,
+            formula.def.source_sha256(),
+        )?;
+        unpack_source(&archive, &context.build_dir, url)?
+    };
     apply_patches(config, formula, &build_dir, false)?;
     // brew downloads every resource before the build; each is unpacked once
     // here and copied wherever `def install` stages it.
@@ -1064,6 +1234,29 @@ fn build_with_ruby_subset(
                 full_name: full_name.clone(),
                 reason: format!("its resource {} uses {reason}", spec.name),
             }));
+        }
+        let git = spec.using.as_deref() == Some(":git")
+            || (spec.using.is_none()
+                && (spec.url.ends_with(".git") || spec.url.starts_with("git://")));
+        if git {
+            let checkout = fetch_git(
+                config,
+                &format!("{}--{}", formula.name, spec.name),
+                &spec.url,
+                GitRef::from_specs(
+                    spec.tag.as_deref(),
+                    spec.branch.as_deref(),
+                    spec.revision.as_deref(),
+                ),
+            )?;
+            let dir = resource_root.path().join(spec.name.replace('/', "_"));
+            stage_git(&checkout, &dir)?;
+            resources.push(ferment_rb::StagedResource {
+                spec: spec.clone(),
+                archive: checkout,
+                dir,
+            });
+            continue;
         }
         if let Some(using) = spec
             .using

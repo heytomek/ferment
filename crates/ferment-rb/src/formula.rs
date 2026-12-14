@@ -805,7 +805,13 @@ impl<'a> Interp<'a> {
             match (name, text) {
                 ("url", Some(url)) => {
                     spec.url = url;
-                    spec.using = args.kw("using").map(|v| v.to_s());
+                    spec.using = args.kw("using").map(|v| match v {
+                        Value::Sym(s) => format!(":{s}"),
+                        other => other.to_s(),
+                    });
+                    spec.tag = args.kw("tag").map(|v| v.to_s());
+                    spec.branch = args.kw("branch").map(|v| v.to_s());
+                    spec.revision = args.kw("revision").map(|v| v.to_s());
                 }
                 ("sha256", Some(sum)) => spec.sha256 = Some(sum),
                 ("version", Some(version)) => spec.version = version,

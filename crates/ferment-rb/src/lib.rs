@@ -118,6 +118,10 @@ pub struct ResourceSpec {
     pub version: String,
     /// `using:` of the url (`:git`, ...), if any.
     pub using: Option<String>,
+    /// `tag:`, `branch:` and `revision:` of a git url.
+    pub tag: Option<String>,
+    pub branch: Option<String>,
+    pub revision: Option<String>,
     /// A construct in the block that ferment cannot stage yet (`patch`, ...);
     /// loading still works, staging the resource is refused.
     pub unsupported: Option<String>,
