@@ -201,10 +201,16 @@ pub fn fix_dynamic_linkage(config: &Config, keg: &Path, name: &str) -> Result<()
             } else {
                 PathEdit::Replace(new.into_bytes())
             }
-        })
-        .with_context(|| format!("fix the linkage of {}", file.display()))?;
-        if outcome.needs_signing {
-            signed.push(file.clone());
+        });
+        match outcome {
+            Ok(outcome) if outcome.needs_signing => signed.push(file.clone()),
+            Ok(_) => {}
+            // Not a Mach-O file after all (a Java class starts with the fat magic too).
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {}
+            Err(error) => crate::ui::warn(&format!(
+                "Could not fix the linkage of {}: {error}",
+                file.display()
+            )),
         }
     }
     if !signed.is_empty() {

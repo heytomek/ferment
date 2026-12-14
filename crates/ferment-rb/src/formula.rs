@@ -809,14 +809,12 @@ impl<'a> Interp<'a> {
                 }
                 ("sha256", Some(sum)) => spec.sha256 = Some(sum),
                 ("version", Some(version)) => spec.version = version,
-                ("mirror", _) => {}
+                ("mirror" | "livecheck", _) => {}
                 _ if name.starts_with("on_") => return None,
                 _ => {
-                    return Some(Err(unsupported(
-                        line,
-                        &format!("`{name}` inside `resource do`"),
-                        "url, sha256, version, mirror",
-                    )));
+                    spec.unsupported.get_or_insert_with(|| {
+                        format!("`{name}` inside `resource do` (line {line})")
+                    });
                 }
             }
             return Some(Ok(Value::Nil));

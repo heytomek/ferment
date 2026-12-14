@@ -1048,7 +1048,23 @@ fn build_with_ruby_subset(
     // brew downloads every resource before the build; each is unpacked once
     // here and copied wherever `def install` stages it.
     let mut resources = Vec::new();
+    // Outside the build directory, so `Dir["*"]` in the source never sees them.
+    let resource_root = tempfile::Builder::new()
+        .prefix(&format!("ferment-{}-resources-", formula.name))
+        .tempdir_in(&config.paths.temp)
+        .with_context(|| {
+            format!(
+                "create a resource directory in {}",
+                config.paths.temp.display()
+            )
+        })?;
     for spec in formula.def.resources() {
+        if let Some(reason) = &spec.unsupported {
+            return Err(anyhow::Error::new(NotYetSupported {
+                full_name: full_name.clone(),
+                reason: format!("its resource {} uses {reason}", spec.name),
+            }));
+        }
         if let Some(using) = spec
             .using
             .as_deref()
@@ -1066,9 +1082,7 @@ fn build_with_ruby_subset(
         );
         let archive = fetch_url(config, &spec.url, &file_name, spec.sha256.as_deref())
             .with_context(|| format!("download the resource {} of {}", spec.name, formula.name))?;
-        let into = context
-            .build_dir
-            .join(format!("resource--{}", spec.name.replace('/', "_")));
+        let into = resource_root.path().join(spec.name.replace('/', "_"));
         std::fs::create_dir_all(&into).with_context(|| format!("create {}", into.display()))?;
         let dir = unpack_source(&archive, &into, &spec.url)
             .with_context(|| format!("unpack the resource {} of {}", spec.name, formula.name))?;
@@ -1142,7 +1156,16 @@ fn build_with_ruby_subset(
         &skip_clean,
         !config.platform.is_macos(),
     )?;
-    crate::build::linkage::fix_dynamic_linkage(config, &context.keg, &formula.name)?;
+    // Like brew, a linkage failure is reported and the install goes on.
+    if let Err(error) =
+        crate::build::linkage::fix_dynamic_linkage(config, &context.keg, &formula.name)
+    {
+        ui::warn(&format!(
+            "Failed to fix install linkage of {}: {error:#}\nThe formula built, but you may encounter issues using it or linking other formulae against it.",
+            formula.name
+        ));
+    }
+    drop(resource_root);
     // brew copies top-level metafiles (README, LICENSE, ...) into the keg.
     if let Ok(entries) = std::fs::read_dir(&build_dir) {
         for entry in entries.flatten() {

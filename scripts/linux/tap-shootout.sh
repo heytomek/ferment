@@ -33,10 +33,12 @@ printf 'package\tkind\ttool\tinstalled\tworks\tseconds\tnote\n' > "$out"
 works() {
   local program=""
   for dir in "$@"; do
-    program=$(find "$dir" -maxdepth 1 \( -type f -o -type l \) -perm -u+x 2>/dev/null | LC_ALL=C sort | head -1)
+    program=$(find "$dir" -maxdepth 1 \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort | head -1)
     [ -n "$program" ] && break
   done
   [ -z "$program" ] && { echo "no program"; return 0; }
+  # A file brew or fm left without exec permission (a macOS binary on Linux) does not work.
+  [ -x "$program" ] || { echo "$(basename "$program"): not executable"; return 1; }
   local arg output code
   for arg in --version version --help -h; do
     output=$(timeout 10 "$program" "$arg" </dev/null 2>&1); code=$?
@@ -70,6 +72,18 @@ run() { # run <seconds limit> <command...>: exit code into $code, time into $sec
   seconds=$(( $(date +%s) - start ))
 }
 
+# Downloads, build directories and package-manager caches of the last package
+# go, so large builds do not fill the disk. The API caches (brew's and fm's
+# `api` directories) stay: without them the next install cannot resolve names.
+cleanup() {
+  local cache="${HOME:?}/.cache/Homebrew"
+  find "$cache" -mindepth 1 -maxdepth 1 ! -name api ! -name api-source -exec rm -rf {} + 2>/dev/null
+  rm -rf "${ZEROBREW_ROOT:?}/cache" "${ZEROBREW_ROOT:?}/downloads" 2>/dev/null
+  rm -rf /tmp/tmp* /tmp/ferment-* /tmp/homebrew* /var/tmp/homebrew* /var/tmp/ferment-* 2>/dev/null
+  "$zb" gc >/dev/null 2>&1
+  brew cleanup --prune=all -s >/dev/null 2>&1
+}
+
 kegbins() { # kegbins <cellar> <name>
   local keg; keg=$(ls -d "$1/$2"/*/ 2>/dev/null | head -1)
   [ -n "$keg" ] && echo "${keg}bin ${keg}sbin ${keg}libexec/bin"
@@ -98,6 +112,7 @@ while read -r package kind <&3; do
   # shellcheck disable=SC2046
   record "$package" "$kind" zb "$installed" "$seconds" $(kegbins "$ZEROBREW_PREFIX/Cellar" "$name")
   "$zb" uninstall "$name" >/dev/null 2>&1
+  cleanup
 done 3< /target/shootout-formulae.txt
 
 newbins() { # programs added to <bin dir> since /tmp/bins.before
@@ -127,5 +142,6 @@ while read -r package <&3; do
       zb) "$zb" uninstall "cask:$token" >/dev/null 2>&1 ;;
     esac
   done
+  cleanup
 done 3< /target/shootout-casks.txt
 echo "done: $out"
