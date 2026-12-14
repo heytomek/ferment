@@ -3,6 +3,12 @@
 # Copyright 2022-2024, axodotdev
 # SPDX-License-Identifier: MIT or Apache-2.0
 #
+# ferment overrides: build-local-artifacts updates the stable toolchain (runner
+# images can ship an older stable than the workspace rust-version), the default
+# token permission is read-only, and the Homebrew formula uses the musl builds
+# on Linux and is published after announce with a tap deploy key. `dist
+# generate` removes these overrides. Reapply them after a dist upgrade.
+#
 # CI that:
 #
 # * checks for a Git Tag that looks like a release
@@ -15,7 +21,7 @@
 
 name: Release
 permissions:
-  "contents": "write"
+  "contents": "read"
 
 # This task will run whenever you push a git tag that looks like a version
 # like "1.0.0", "v0.1.0-prerelease.1", "my-app/0.1.0", "releases/v1.0.0", etc.
@@ -127,6 +133,10 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
             echo "$HOME/.cargo/bin" >> $GITHUB_PATH
           fi
+      # rust-toolchain.toml selects "stable", which rustup does not update on
+      # its own. Runner images can ship a stable older than rust-version.
+      - name: Update the stable Rust toolchain
+        run: rustup update stable --no-self-update
       - name: Install dist
         run: ${{ matrix.install_dist.run }}
       # Get the dist-manifest
@@ -257,62 +267,12 @@ jobs:
           name: artifacts-dist-manifest
           path: dist-manifest.json
 
-  publish-homebrew-formula:
-    needs:
-      - plan
-      - host
-    runs-on: "ubuntu-22.04"
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      PLAN: ${{ needs.plan.outputs.val }}
-      GITHUB_USER: "axo bot"
-      GITHUB_EMAIL: "admin+bot@axo.dev"
-    if: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease || fromJson(needs.plan.outputs.val).publish_prereleases }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: true
-          repository: "racetozero/homebrew-tap"
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-      # So we have access to the formula
-      - name: Fetch homebrew formulae
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          pattern: artifacts-*
-          path: Formula/
-          merge-multiple: true
-      # This is extra complex because you can make your Formula name not match your app name
-      # so we need to find releases with a *.rb file, and publish with that filename.
-      - name: Commit formula files
-        run: |
-          git config --global user.name "${GITHUB_USER}"
-          git config --global user.email "${GITHUB_EMAIL}"
-
-          for release in $(echo "$PLAN" | jq --compact-output '.releases[] | select([.artifacts[] | endswith(".rb")] | any)'); do
-            filename=$(echo "$release" | jq '.artifacts[] | select(endswith(".rb"))' --raw-output)
-            name=$(echo "$filename" | sed "s/\.rb$//")
-            version=$(echo "$release" | jq .app_version --raw-output)
-
-            export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
-            brew update
-            # We avoid reformatting user-provided data such as the app description and homepage.
-            brew style --except-cops FormulaAudit/Homepage,FormulaAudit/Desc,FormulaAuditStrict --fix "Formula/${filename}" || true
-
-            git add "Formula/${filename}"
-            git commit -m "${name} ${version}"
-          done
-          git push
-
   # Create a GitHub Release while uploading all files to it
   announce:
     needs:
       - plan
       - host
-      - publish-homebrew-formula
-    # use "always() && ..." to allow us to wait for all publish jobs while
-    # still allowing individual publish jobs to skip themselves (for prereleases).
-    # "host" however must run to completion, no skipping allowed!
-    if: ${{ always() && needs.host.result == 'success' && (needs.publish-homebrew-formula.result == 'skipped' || needs.publish-homebrew-formula.result == 'success') }}
+    if: ${{ needs.host.result == 'success' }}
     runs-on: "ubuntu-22.04"
     permissions:
       "attestations": "write"
@@ -352,3 +312,44 @@ jobs:
           echo "$ANNOUNCEMENT_BODY" > $RUNNER_TEMP/notes.txt
 
           gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
+
+  # ferment override: the formula downloads release assets, so publish it after
+  # announce. The deploy key can write only to the tap repository.
+  publish-homebrew-formula:
+    needs: [plan, announce]
+    if: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease }}
+    runs-on: "ubuntu-22.04"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: true
+          repository: "racetozero/homebrew-tap"
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+      - name: Fetch homebrew formula
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: artifacts-build-global
+          path: ${{ runner.temp }}/global
+      - name: Commit formula
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          mkdir -p Formula
+          cp "$RUNNER_TEMP/global/ferment.rb" Formula/ferment.rb
+          # Homebrew does not pick a libc variant, and the gnu builds need a
+          # recent glibc, so point Linux at the static musl builds.
+          for arch in aarch64 x86_64; do
+            gnu=$(awk -v f="*ferment-$arch-unknown-linux-gnu.tar.gz" '$2 == f { print $1 }' "$RUNNER_TEMP/global/sha256.sum")
+            musl=$(awk -v f="*ferment-$arch-unknown-linux-musl.tar.gz" '$2 == f { print $1 }' "$RUNNER_TEMP/global/sha256.sum")
+            if [ -z "$gnu" ] || [ -z "$musl" ]; then
+              echo "::error::sha256.sum has no checksum for ferment-$arch-unknown-linux-gnu.tar.gz or ferment-$arch-unknown-linux-musl.tar.gz. Keep both Linux targets for $arch in dist-workspace.toml."
+              exit 1
+            fi
+            perl -0777 -pi -e "s/ferment-$arch-unknown-linux-gnu/ferment-$arch-unknown-linux-musl/ or die 'ferment.rb has no $arch gnu URL. Check the dist formula template.'; s/$gnu/$musl/ or die 'ferment.rb has no $arch gnu checksum. Check the dist formula template.'" Formula/ferment.rb
+          done
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/ferment.rb
+          git diff --cached --quiet && exit 0
+          git commit -m "ferment $TAG"
+          git push

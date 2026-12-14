@@ -10,6 +10,16 @@ license = "MIT"
 repository = "https://github.com/racetozero/ferment"
 homepage = "https://github.com/racetozero/ferment"
 
+# The Homebrew release whose behaviour ferment follows. `release` must match
+# HOMEBREW_COMPAT_VERSION in crates/ferment/src/cmd/paths.rs. `parity_commit` is
+# the newest Homebrew/brew commit that the last parity audit covered.
+# scripts/check-homebrew-upstream.sh compares them with the latest release.
+[workspace.metadata.homebrew]
+repository = "Homebrew/brew"
+release = "7.0.21"
+release_commit = "013bf00d550d9645bbbb3bc62071157d5069ec9f"
+parity_commit = "013bf00d550d9645bbbb3bc62071157d5069ec9f"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

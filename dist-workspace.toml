@@ -6,6 +6,10 @@ packages = ["ferment"]
 [dist]
 # The preferred dist version to use in CI (Cargo.toml SemVer syntax)
 cargo-dist-version = "0.32.0"
+# The generated workflow has reviewed ferment overrides, listed in the header of
+# .github/workflows/release.yml. `dist generate` removes them, so review and
+# reapply them after updating dist.
+allow-dirty = ["ci"]
 # CI backends to support
 ci = "github"
 # Where to host releases
