@@ -147,9 +147,9 @@ ferment also has zerobrew's set-up commands:
 
 ## Performance
 
-Lower is better. **Bold** marks a ferment result that is better than both
-brew and zerobrew by more than the run-to-run variation. "Tie" marks a
-difference inside that variation.
+Lower is better. **Bold** marks each ferment result that is the best of the
+tools in its table. "(tie)" marks a lead that is inside the run-to-run
+variation.
 
 ### Linux installs
 
@@ -172,10 +172,10 @@ on this file system.
 
 | Package     | brew            | zerobrew        | ferment                  |
 | ----------- | --------------: | --------------: | -----------------------: |
-| jq          | 1.57 s, 79 MB   | 0.01 s, 8.8 MB  | 0.01 s, 8.5 MB (tie)     |
-| wget        | 13.8 s, 89 MB   | 0.54 s, 14.3 MB | 0.46 s, 14.3 MB (tie)    |
-| go          | 3.77 s, 101 MB  | 0.21 s, 8.9 MB  | 0.50 s, 9.3 MB           |
-| python@3.13 | 19.4 s, 95 MB   | 0.36 s, 12.9 MB | 0.32 s (tie), 13.9 MB    |
+| jq          | 1.57 s, 79 MB   | 0.01 s, 8.8 MB  | 0.01 s, **8.5 MB** (tie)     |
+| wget        | 13.8 s, 89 MB   | 0.54 s, 14.3 MB | **0.46 s** (tie), 14.3 MB    |
+| go          | 3.77 s, 101 MB  | 0.21 s, 8.9 MB  | 0.50 s, 9.3 MB               |
+| python@3.13 | 19.4 s, 95 MB   | 0.36 s, 12.9 MB | **0.32 s** (tie), 13.9 MB    |
 
 ferment is faster than brew in every row. zerobrew reinstalls go faster on
 file systems without copy-on-write, because it hard-links kegs to its store.
@@ -188,16 +188,15 @@ tools.
 macOS 27 on Apple Silicon, both tools in a scratch prefix (this slows
 zerobrew). brew is not in this table, because brew runs only in
 `/opt/homebrew`. Median of 5 hyperfine runs. Run-to-run variation was not
-recorded, so **bold** marks a ferment result more than 10% better than
-zerobrew's.
+recorded for this table.
 
 Cold install:
 
 | Package              | zerobrew        | ferment               |
 | -------------------- | --------------: | --------------------: |
 | jq                   | 627 ms, 23 MB   | **394 ms, 18 MB**     |
-| libheif (13 kegs)    | 2.31 s, 57 MB   | 2.24 s, **25 MB**     |
-| sdl2_image (23 kegs) | 3.54 s, 55 MB   | 3.39 s, **25 MB**     |
+| libheif (13 kegs)    | 2.31 s, 57 MB   | **2.24 s, 25 MB**     |
+| sdl2_image (23 kegs) | 3.54 s, 55 MB   | **3.39 s, 25 MB**     |
 | go                   | 9.21 s, 91 MB   | **6.36 s, 22 MB**     |
 
 Warm reinstall. ferment's reinstall store clones kegs with copy-on-write on
@@ -206,9 +205,9 @@ APFS. "Bottle only" is a reinstall with the store turned off.
 | Package              | zerobrew        | ferment, store        | ferment, bottle only  |
 | -------------------- | --------------: | --------------------: | --------------------: |
 | jq                   | 109 ms, 17 MB   | **8 ms, 11 MB**       | **17 ms, 12 MB**      |
-| libheif (13 kegs)    | 157 ms, 19 MB   | **39 ms, 11 MB**      | **127 ms**, 18 MB     |
+| libheif (13 kegs)    | 157 ms, 19 MB   | **39 ms, 11 MB**      | **127 ms, 18 MB**     |
 | sdl2_image (23 kegs) | 189 ms, 18 MB   | **68 ms, 12 MB**      | 238 ms, 19 MB         |
-| go                   | 261 ms, 17 MB   | **148 ms, 9 MB**      | 943 ms, 15 MB         |
+| go                   | 261 ms, 17 MB   | **148 ms, 9 MB**      | 943 ms, **15 MB**     |
 
 ### Commands that only read
 
@@ -266,8 +265,19 @@ dependencies.
   the store is off unless you set `FERMENT_KEG_STORE=1`.
 - **No database.** The Cellar is the state, as it is for brew.
 
-On Linux, the prefix after `fm install` is identical to brew's, and each tool
-can uninstall what the other installed.
+### Profile-guided release builds
+
+Release builds are trained on `fm` commands in a scratch prefix, then
+rebuilt with that profile. Held-out commands on Apple Silicon, median of 3
+trials:
+
+| Measure                  | Standard build | Optimized build | Change         |
+| ------------------------ | -------------: | --------------: | -------------: |
+| Geometric mean latency   |         1.000x |          0.991x | 0.88% faster   |
+| Executable size          |        9.30 MB |         8.46 MB | 9.04% smaller  |
+| gzip size                |        4.65 MB |         4.34 MB | 6.57% smaller  |
+
+Run `just pgo-bench` to repeat it.
 
 ### Repeat
 
@@ -276,10 +286,6 @@ just bench-linux     # Linux installs against brew and zerobrew, in a container 
 just bench-taps      # third-party tap packages, in the same container
 SCRATCH=/some/empty/dir ZB=/path/to/zb just bench-macos   # macOS installs against zerobrew
 ```
-
-The Linux benchmarks expect zerobrew's source in `target/zerobrew-src`. The
-tap benchmark reads its package lists from `target/linux/shootout-formulae.txt`
-and `target/linux/shootout-casks.txt`.
 
 ## Differences from brew
 
@@ -304,21 +310,12 @@ and `target/linux/shootout-casks.txt`.
 ## Compatibility
 
 ferment follows [brew 7.0.21](https://github.com/Homebrew/brew/releases/tag/7.0.21).
-`[workspace.metadata.homebrew]` in `Cargo.toml` records the release and the
-newest Homebrew commit that the last parity audit covered. `fm --version`
-reports the same release, because scripts read it.
-
-A weekly workflow compares this release with Homebrew's latest one. When
-Homebrew releases a new version, the check fails and links to the changes
-since the last audit. Run the same check locally:
-
-```bash
-just upstream
-```
+A weekly check reports each newer Homebrew release, with a link to its
+changes. Run it with `just upstream`.
 
 ## Development
 
-Use Rust stable and cargo-nextest. All tests run through nextest:
+Use Rust stable and cargo-nextest:
 
 ```bash
 just check    # cargo fmt, clippy with -D warnings, and nextest
@@ -334,18 +331,8 @@ just build    # release build with fat LTO
 4. Commit the version and the lock file.
 5. Run `just release VERSION` from a clean `main` branch.
 
-The release command checks the release, creates the tag, and pushes it. The
-GitHub release workflow then publishes the archives, and after that the
-formula in [racetozero/homebrew-tap](https://github.com/racetozero/homebrew-tap).
-On Linux the formula uses the static musl builds.
-
-The workflow writes to the tap with a deploy key in the
-`HOMEBREW_TAP_DEPLOY_KEY` repository secret. Set or rotate it from 1Password
-with the `op` CLI:
-
-```bash
-just release-secrets
-```
+The release workflow publishes the archives and the formula in
+[racetozero/homebrew-tap](https://github.com/racetozero/homebrew-tap).
 
 ## License
 
