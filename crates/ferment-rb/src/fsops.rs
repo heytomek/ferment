@@ -1290,6 +1290,25 @@ impl<'a> Interp<'a> {
                 let buf = Rc::new(std::cell::RefCell::new(content.clone()));
                 self.yield_block(&b, vec![Value::Inreplace(buf.clone())], line)?;
                 buf.borrow().clone()
+            } else if let Some(Value::Regex(src)) = args.pos.get(1) {
+                let buf = Value::Inreplace(Rc::new(std::cell::RefCell::new(content.clone())));
+                let method = if global { "gsub!" } else { "sub!" };
+                let src = src.clone();
+                let rep = args
+                    .pos
+                    .get(2)
+                    .cloned()
+                    .ok_or_else(|| invalid(line, "`inreplace` needs a replacement"))?;
+                let call = Args {
+                    pos: vec![Value::Regex(src.clone()), rep],
+                    ..Args::default()
+                };
+                match self.string_regex_method(&buf, &src, method, call, line) {
+                    Ok(_) => buf.to_s(),
+                    // Without `audit`, a pattern that matches nothing changes nothing.
+                    Err(_) if !audit => content.clone(),
+                    Err(error) => return Err(error),
+                }
             } else {
                 let before = pattern_text(args.pos.get(1).unwrap_or(&Value::Nil), line)?;
                 let after = args

@@ -20,6 +20,7 @@ mod fsops;
 mod interp;
 mod lexer;
 mod parser;
+mod regexp;
 mod steps;
 mod value;
 

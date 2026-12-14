@@ -181,7 +181,7 @@ fn errors_point_at_the_line() {
     );
     let err = eval("raise \"boom\"").unwrap_err();
     assert_eq!((err.kind, err.message.as_str()), (ErrorKind::Abort, "boom"));
-    let err = eval("\"a\".gsub(/\\d+/, \"\")").unwrap_err();
+    let err = eval("\"a\".gsub(/a(?=b)/, \"\")").unwrap_err();
     assert!(err.message.contains("regular expression"), "{err}");
 }
 
@@ -206,4 +206,41 @@ fn global_variables_hold_values() {
     let def = load_formula(src, "demo", &mac_arm()).unwrap();
     assert_eq!(def.version(), Some("1.2"));
     assert_eq!(def.source_url(), Some("https://x/demo-1.2.tgz"));
+}
+
+/// Ruby regular expressions: flags, MatchData, `$~`/`$1`, replacement
+/// strings, blocks and hashes, `scan`, `split`, `[]`, `case`.
+#[test]
+fn regular_expressions() {
+    check(
+        r##"m = /(\w+)AT(\d)(\d)/.match("XdebugAT56"); "#{m[1]} #{m[2]}.#{m[3]}""##,
+        "Xdebug 5.6",
+    );
+    check(r##""v1.2.3"[/\d+\.\d+/]"##, "1.2");
+    check(r##""v1.2.3"[/(\d+)\.(\d+)/, 2]"##, "2");
+    check(r##""ABC" =~ /b/i ? "yes" : "no""##, "yes");
+    check(r##""a1b22c333".scan(/\d+/).join(",")"##, "1,22,333");
+    check(
+        r##""k=v; x=y".scan(/(\w)=(\w)/).map { |k, v| k + v }.join"##,
+        "kvxy",
+    );
+    check(r##""a, b,c".split(/,\s*/).join("|")"##, "a|b|c");
+    check(r##""1.2.3".gsub(/(\d)/, '<\1>')"##, "<1>.<2>.<3>");
+    check(r##""1.2.3".sub(/\./) { "-" }"##, "1-2.3");
+    check(
+        r##""cat dog".gsub(/cat|dog/, "cat" => "dog", "dog" => "cat")"##,
+        "dog cat",
+    );
+    check(r##""line1\nline2" =~ /^line2$/; $~[0]"##, "line2");
+    check(r##""v10.4" =~ /v(\d+)/; $1"##, "10");
+    check(
+        r##"m = "1.22".match(/(?<major>\d+)\.(?<minor>\d+)/); m[:minor]"##,
+        "22",
+    );
+    check(
+        r##"case "arm64_sonoma" when /^arm64_/ then "arm" when /x86/ then "intel" else "?" end"##,
+        "arm",
+    );
+    check(r##"/\h+/.match?("cafe") ? "hex" : "no""##, "hex");
+    check(r##""x".match(/y/).nil? ? "none" : "some""##, "none");
 }

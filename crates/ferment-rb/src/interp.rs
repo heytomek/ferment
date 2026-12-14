@@ -141,6 +141,8 @@ pub(crate) struct Interp<'a> {
     pub methods: HashMap<String, Method<'a>>,
     pub consts: HashMap<String, Value<'a>>,
     pub ivars: HashMap<String, Value<'a>>,
+    /// Compiled regular expressions by Ruby source.
+    pub regex_cache: HashMap<String, Rc<regex::Regex>>,
     pub dsl: Dsl<'a>,
     pub collector: Collector,
     /// Inside `service do`, `bin` and friends point at `opt_prefix`.
@@ -184,6 +186,7 @@ impl<'a> Interp<'a> {
             methods: HashMap::new(),
             consts: HashMap::new(),
             ivars: HashMap::new(),
+            regex_cache: HashMap::new(),
             dsl,
             collector: Collector::None,
             service_paths: false,
@@ -747,9 +750,19 @@ impl<'a> Interp<'a> {
         Ok(new)
     }
 
-    fn case_eq(&self, pattern: &Value<'a>, v: &Value<'a>) -> bool {
+    fn case_eq(&mut self, pattern: &Value<'a>, v: &Value<'a>) -> bool {
         match pattern {
             Value::Module(m) => v.type_name() == *m,
+            Value::Regex(src) if matches!(v, Value::Str(_) | Value::Sym(_)) => {
+                let src = src.clone();
+                let subject = Value::str(v.to_s());
+                let args = Args {
+                    pos: vec![subject],
+                    ..Args::default()
+                };
+                self.regexp_method(&src, "===", args, 0)
+                    .is_ok_and(|hit| hit.truthy())
+            }
             _ => pattern.eq_value(v),
         }
     }
@@ -1229,6 +1242,24 @@ impl<'a> Interp<'a> {
                 let venv = venv.clone();
                 self.venv_method(&venv.0, &venv.1, name, args, line)
             }
+            Value::Regex(src)
+                if !matches!(
+                    name,
+                    "inspect" | "class" | "is_a?" | "nil?" | "frozen?" | "freeze" | "dup"
+                ) =>
+            {
+                let src = src.clone();
+                self.regexp_method(&src, name, args, line)
+            }
+            Value::Match(m)
+                if !matches!(
+                    name,
+                    "inspect" | "class" | "is_a?" | "frozen?" | "freeze" | "dup"
+                ) =>
+            {
+                let m = m.clone();
+                self.match_method(&m, name, args, line)
+            }
             Value::Proc(c) if matches!(name, "call" | "()" | "yield") => {
                 let c = c.clone();
                 self.yield_block(&BlockArg::Closure(c), args.pos, line)
@@ -1325,6 +1356,27 @@ impl<'a> Interp<'a> {
     }
 
     fn string_method(&mut self, recv: Value<'a>, name: &str, args: Args<'a>, line: usize) -> R<'a> {
+        if let Some(Value::Regex(src)) = args.pos.first()
+            && matches!(
+                name,
+                "match?"
+                    | "=~"
+                    | "match"
+                    | "start_with?"
+                    | "index"
+                    | "[]"
+                    | "slice"
+                    | "scan"
+                    | "split"
+                    | "sub"
+                    | "gsub"
+                    | "sub!"
+                    | "gsub!"
+            )
+        {
+            let src = src.clone();
+            return self.string_regex_method(&recv, &src, name, args, line);
+        }
         let s = recv.to_s();
         let arg = |i: usize| args.pos.get(i).cloned().unwrap_or(Value::Nil);
         let text_arg = |me: &Self, i: usize| -> Result<String, Flow<'a>> {

@@ -1172,11 +1172,14 @@ impl Parser {
             // A formula file is evaluated alone, so its globals live with its
             // instance variables. Special globals (`$1`, `$?`, `$~`) stay unsupported.
             Tok::GVar(name)
-                if name[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                if (name[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                     && name[1..]
                         .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_'))
+                    || name == "$~"
+                    || (name.len() == 2 && name.as_bytes()[1].is_ascii_digit()) =>
             {
+                // `$~` and `$1`..`$9` are set by every regex match.
                 Kind::IVar(name)
             }
             Tok::GVar(name) => Kind::Unsupported(format!("global variable `{name}`")),

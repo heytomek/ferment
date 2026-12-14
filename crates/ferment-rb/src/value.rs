@@ -33,6 +33,8 @@ pub(crate) enum Value<'a> {
     FormulaRef(Rc<str>),
     /// `resource("name")` during install.
     Resource(Rc<str>),
+    /// A successful regex match (`MatchData`).
+    Match(Rc<crate::regexp::MatchInfo>),
     /// A Python virtualenv from `virtualenv_create`: root and python.
     Venv(Rc<(PathBuf, String)>),
     /// The string an `inreplace` block edits.
@@ -144,6 +146,7 @@ impl<'a> Value<'a> {
             Value::FormulaRef(_) => "Formula",
             Value::Resource(_) => "Resource",
             Value::Venv(_) => "Virtualenv",
+            Value::Match(_) => "MatchData",
             Value::Inreplace(_) => "String",
             Value::SelfObj => "self",
         }
@@ -164,6 +167,7 @@ impl<'a> Value<'a> {
             | Value::Resource(s) => s.to_string(),
             Value::Path(p) => p.to_string_lossy().into_owned(),
             Value::Venv(venv) => venv.0.to_string_lossy().into_owned(),
+            Value::Match(m) => m.groups[0].clone().unwrap_or_default(),
             Value::Inreplace(s) => s.borrow().clone(),
             Value::Module(m) => m.to_string(),
             Value::Array(_) | Value::Hash(_) => self.inspect(),

@@ -1947,7 +1947,7 @@ impl<'a> Interp<'a> {
             }
             Ok(())
         };
-        let mut install = |me: &mut Self, targets: &[Value<'a>]| -> Result<(), Flow<'a>> {
+        let install = |me: &mut Self, targets: &[Value<'a>]| -> Result<(), Flow<'a>> {
             for target in targets {
                 match target {
                     Value::Resource(name) => {

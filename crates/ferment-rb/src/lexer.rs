@@ -9,6 +9,15 @@ use crate::{Error, ErrorKind};
 
 /// A piece of a string literal: literal text or the source of an `#{...}`
 /// interpolation (with the line it starts on).
+/// Put a regex literal's `i`, `m` and `x` flags in front of its source as
+/// an inline group, which Ruby reads the same way.
+fn regex_parts(mut parts: Vec<StrPart>, flags: String) -> Vec<StrPart> {
+    if !flags.is_empty() {
+        parts.insert(0, StrPart::Lit(format!("(?{flags})")));
+    }
+    parts
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StrPart {
     Lit(String),
@@ -514,10 +523,7 @@ impl<'s> Lexer<'s> {
             b'/' if !self.prev_is_value() || self.prev_is_command(spaced) => {
                 self.pos += 1;
                 let raw = self.scan_delimited(b'/', b'/', true, line)?;
-                let parts = parse_dq(raw, line, true)?;
-                while self.peek(0).is_ascii_alphabetic() {
-                    self.pos += 1;
-                }
+                let parts = regex_parts(parse_dq(raw, line, true)?, self.regex_flags());
                 self.push(Tok::Regex(parts), line, spaced);
             }
             b'%' if (!self.prev_is_value() || self.prev_is_command(spaced))
@@ -678,10 +684,8 @@ impl<'s> Lexer<'s> {
             b'i' | b'I' => Tok::Symbols(raw.split_whitespace().map(str::to_string).collect()),
             b'q' => Tok::Str(vec![StrPart::Lit(unescape_sq(raw, close))]),
             b'r' => {
-                while self.peek(0).is_ascii_alphabetic() {
-                    self.pos += 1;
-                }
-                Tok::Regex(parse_dq(raw, line, true)?)
+                let parts = parse_dq(raw, line, true)?;
+                Tok::Regex(regex_parts(parts, self.regex_flags()))
             }
             _ => Tok::Str(parse_dq(raw, line, false)?),
         };
@@ -754,6 +758,19 @@ impl<'s> Lexer<'s> {
     /// Scan to the closing delimiter and return the raw text between the
     /// delimiters. Nested brackets of the same kind and `#{...}` (when
     /// interpolating) are skipped as a whole. Counts newlines.
+    /// Consume the flags after a regex literal; keep `i`, `m` and `x`.
+    fn regex_flags(&mut self) -> String {
+        let mut flags = String::new();
+        while self.peek(0).is_ascii_alphabetic() {
+            let flag = self.peek(0) as char;
+            if matches!(flag, 'i' | 'm' | 'x') && !flags.contains(flag) {
+                flags.push(flag);
+            }
+            self.pos += 1;
+        }
+        flags
+    }
+
     fn scan_delimited(
         &mut self,
         open: u8,
