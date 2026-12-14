@@ -83,7 +83,8 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     while let Some(current) = stack.pop() {
         for entry in std::fs::read_dir(&current).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            // Not `is_dir`: a symlink to `..` in a tap would loop forever.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 stack.push(path);
             } else {
                 out.push(path);

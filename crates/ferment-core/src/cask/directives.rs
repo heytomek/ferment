@@ -71,7 +71,7 @@ const UNDELETABLE: &[&str] = &[
     "/var",
 ];
 
-fn undeletable(path: &Path, home: &Path) -> bool {
+pub(super) fn undeletable(path: &Path, home: &Path) -> bool {
     UNDELETABLE.iter().any(|item| path == Path::new(item))
         || path == home
         || [

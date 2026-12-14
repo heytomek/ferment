@@ -223,8 +223,7 @@ fn move_path(from: &Path, to: &Path) -> Result<()> {
                     to.display()
                 );
             }
-            crate::install::make_writable_and_remove(from)
-                .with_context(|| format!("remove {} after copying it", from.display()))
+            remove_path(from).with_context(|| format!("remove {} after copying it", from.display()))
         }
         Err(error) => Err(error).with_context(|| {
             format!(
@@ -642,6 +641,8 @@ fn write_command_wrapper(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    // A restored upgrade brings the old wrapper back read-only (0555).
+    let _ = std::fs::remove_file(&path);
     std::fs::write(&path, content).with_context(|| format!("write {}", path.display()))?;
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o555))?;
@@ -757,6 +758,14 @@ fn generate_completions(env: &Env<'_>, artifact: &Artifact) -> Result<()> {
     } in plan
     {
         guard(&file)?;
+        // A symlink here belongs to a formula; writing would change its keg.
+        if file.is_symlink() {
+            ui::warn(&format!(
+                "{} is a link that another package owns; skipping its completions.",
+                file.display()
+            ));
+            continue;
+        }
         let output = std::process::Command::new(&command[0])
             .args(&command[1..])
             .envs(

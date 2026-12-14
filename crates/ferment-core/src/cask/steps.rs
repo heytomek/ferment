@@ -98,6 +98,22 @@ pub fn expand(env: &Env<'_>, text: &str) -> String {
 
 /// Resolve a path spec (`{"path", "base"}` or a plain string).
 pub fn path(env: &Env<'_>, spec: &Value) -> Result<PathBuf> {
+    let resolved = resolve(env, spec)?;
+    // Step data comes from the API and from tap Ruby files: like the
+    // `delete` directive, a step may not climb out with `..`.
+    if resolved
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        bail!(
+            "the cask step path {} contains `..`, which ferment refuses. Report the cask",
+            resolved.display()
+        );
+    }
+    Ok(resolved)
+}
+
+fn resolve(env: &Env<'_>, spec: &Value) -> Result<PathBuf> {
     let (text, base) = match spec {
         Value::String(text) => (text.as_str(), None),
         Value::Object(map) => (
@@ -296,6 +312,12 @@ fn run_step(env: &Env<'_>, step: &Value) -> Result<()> {
                     target.clone()
                 };
                 if dest.symlink_metadata().is_ok() {
+                    if super::directives::undeletable(&dest, &env.home) {
+                        bail!(
+                            "the cask step would replace {}, which ferment never removes. Report the cask",
+                            dest.display()
+                        );
+                    }
                     let overwrite = step
                         .get("overwrite")
                         .and_then(Value::as_bool)
@@ -374,7 +396,12 @@ fn run_step(env: &Env<'_>, step: &Value) -> Result<()> {
                     {
                         continue;
                     }
-                    if wants_sudo(step, &found) {
+                    if super::directives::undeletable(&found, &env.home) {
+                        crate::ui::warn(&format!(
+                            "the cask step would remove {}, which ferment never removes; skipping it",
+                            found.display()
+                        ));
+                    } else if wants_sudo(step, &found) {
                         let flags = if flag(step, "recursive") { "-rf" } else { "-f" };
                         system::run_checked(
                             &SysCommand::new("/bin/rm", &[flags, "--"])
@@ -686,6 +713,12 @@ mod tests {
             path(&env, &json!({"path": "~/x"})).unwrap(),
             root.join("home/x")
         );
+        assert!(path(&env, &json!({"path": "../../x", "base": "staged_path"})).is_err());
+        // A remove step that resolves to the home folder leaves it alone.
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        let step = json!({"type": "remove", "path": {"path": "", "base": "home"}, "recursive": true});
+        run_step(&env, &step).unwrap();
+        assert!(root.join("home").is_dir());
         assert!(
             guard_matches(
                 &env,
