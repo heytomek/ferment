@@ -231,3 +231,53 @@ pub(crate) fn regex_source_and_options(source: &str) -> (String, i64) {
     }
     (source.to_owned(), 0)
 }
+
+/// brew's `Metafiles.copy?`: whether a top-level file of the source is a
+/// metafile (README, LICENSE, ...) that the keg keeps.
+pub fn is_metafile(name: &str) -> bool {
+    const LICENSES: &[&str] = &["copying", "copyright", "license", "licence"];
+    const EXTENSIONS: &[&str] = &[
+        ".adoc",
+        ".asc",
+        ".asciidoc",
+        ".creole",
+        ".html",
+        ".markdown",
+        ".md",
+        ".mdown",
+        ".mediawiki",
+        ".mkdn",
+        ".org",
+        ".pod",
+        ".rdoc",
+        ".rst",
+        ".rtf",
+        ".textile",
+        ".txt",
+        ".wiki",
+    ];
+    const BASENAMES: &[&str] = &[
+        "about",
+        "authors",
+        "changelog",
+        "changes",
+        "history",
+        "news",
+        "notes",
+        "notice",
+        "readme",
+        "todo",
+    ];
+    let file = name.to_lowercase();
+    let Some(first) = file.split(['.', '-']).next() else {
+        return false;
+    };
+    if LICENSES.contains(&first) {
+        return true;
+    }
+    let stem = match file.rfind('.').filter(|at| *at > 0) {
+        Some(at) if EXTENSIONS.contains(&&file[at..]) => &file[..at],
+        _ => file.as_str(),
+    };
+    BASENAMES.contains(&stem)
+}

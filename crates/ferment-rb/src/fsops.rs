@@ -15,7 +15,7 @@ use crate::ErrorKind;
 use crate::interp::{Args, Flow, Interp, R, fail, invalid, pattern_text, unsupported};
 use crate::value::Value;
 
-const PATH_METHODS: &str = "/, +, join, to_s, basename, dirname, parent, extname, sub_ext, relative_path_from, exist?, directory?, file?, symlink?, executable?, children, entries, glob, read, readlines, realpath, mkpath, write, atomic_write, append_lines, install, install_symlink, make_symlink, make_relative_symlink, write_exec_script, write_env_script, env_script_all_files, chmod, unlink, delete, rmtree, rename";
+const PATH_METHODS: &str = "/, +, join, to_s, basename, dirname, parent, extname, sub_ext, relative_path_from, exist?, directory?, file?, symlink?, executable?, children, entries, glob, read, readlines, realpath, mkpath, write, atomic_write, append_lines, install, install_symlink, install_metafiles, make_symlink, make_relative_symlink, write_exec_script, write_env_script, env_script_all_files, chmod, unlink, delete, rmtree, rename";
 
 /// `FileUtils` methods that a formula may call without a receiver.
 pub(crate) const FILEUTILS: &[&str] = &[
@@ -345,6 +345,7 @@ impl<'a> Interp<'a> {
             | "append_lines"
             | "install"
             | "install_symlink"
+            | "install_metafiles"
             | "make_symlink"
             | "make_relative_symlink"
             | "write_exec_script"
@@ -464,6 +465,35 @@ impl<'a> Interp<'a> {
                 let renamed = full.starts_with(self.prefix.join("etc"));
                 for (src, new_name) in pairs {
                     self.install_one(&src, full, &new_name, renamed, line)?;
+                }
+                Ok(())
+            }
+            // brew's Pathname#install_metafiles(from = Dir.pwd).
+            "install_metafiles" => {
+                self.require_install(line, "`install_metafiles`")?;
+                let from = match args.pos.first() {
+                    Some(v) => self.abs(&self.arg_path(v, line, "a source directory")?),
+                    None => self.cwd.clone(),
+                };
+                fs::create_dir_all(full)
+                    .map_err(|e| io_error(line, format!("cannot create {shown}"), &e))?;
+                let entries = fs::read_dir(&from)
+                    .map_err(|e| io_error(line, format!("cannot read {}", from.display()), &e))?;
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let real = fs::canonicalize(&path).unwrap_or(path.clone());
+                    if real.is_dir()
+                        || fs::metadata(&real).map_or(true, |m| m.len() == 0)
+                        || !crate::is_metafile(&name)
+                    {
+                        continue;
+                    }
+                    let target = full.join(&name);
+                    move_path(&real, &target)
+                        .map_err(|e| io_error(line, format!("cannot install {name}"), &e))?;
+                    use std::os::unix::fs::PermissionsExt as _;
+                    let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o644));
                 }
                 Ok(())
             }

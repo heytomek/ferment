@@ -332,3 +332,25 @@ log.join(",")"##,
         "y",
     );
 }
+
+#[test]
+fn interpolated_word_lists_and_metafiles() {
+    let words = eval(r##"%W[--prefix=#{prefix} --with-x=#{"a b"} plain].join("|")"##).unwrap();
+    assert!(
+        words.starts_with("--prefix=/") && words.ends_with("/Cellar/demo/1.2.3|--with-x=a b|plain"),
+        "{words}"
+    );
+    for (name, copy) in [
+        ("README.md", true),
+        ("LICENSE", true),
+        ("License-MIT.txt", true),
+        ("COPYING.LESSER", true),
+        ("CHANGELOG.rst", true),
+        ("TODO", true),
+        ("Makefile", false),
+        ("readme.c", false),
+        ("NEWS.xyz", false),
+    ] {
+        assert_eq!(ferment_rb::is_metafile(name), copy, "{name}");
+    }
+}

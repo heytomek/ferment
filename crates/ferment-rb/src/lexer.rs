@@ -43,6 +43,8 @@ pub(crate) enum Tok {
     DSym(Vec<StrPart>),
     Regex(Vec<StrPart>),
     Words(Vec<String>),
+    /// `%W[...]`: words with `#{...}` interpolation.
+    DWords(Vec<Vec<StrPart>>),
     Symbols(Vec<String>),
     Kw(&'static str),
     Op(&'static str),
@@ -183,6 +185,7 @@ impl<'s> Lexer<'s> {
                 | Tok::DSym(_)
                 | Tok::Regex(_)
                 | Tok::Words(_)
+                | Tok::DWords(_)
                 | Tok::Symbols(_),
             ) => true,
             Some(Tok::Op(op)) => matches!(*op, ")" | "]" | "}"),
@@ -681,7 +684,42 @@ impl<'s> Lexer<'s> {
         let interpolate = matches!(kind, b'Q' | b'W' | b'I' | b'r' | b'x');
         let raw = self.scan_delimited(open, close, interpolate, line)?;
         let tok = match kind {
-            b'w' | b'W' => Tok::Words(raw.split_whitespace().map(str::to_string).collect()),
+            b'w' => Tok::Words(raw.split_whitespace().map(str::to_string).collect()),
+            b'W' => {
+                // Split on whitespace outside `#{...}`, then interpolate each word.
+                let mut words: Vec<String> = Vec::new();
+                let mut current = String::new();
+                let mut depth = 0usize;
+                let mut chars = raw.chars().peekable();
+                while let Some(c) = chars.next() {
+                    if depth == 0 && c.is_whitespace() {
+                        if !current.is_empty() {
+                            words.push(std::mem::take(&mut current));
+                        }
+                        continue;
+                    }
+                    if c == '#' && chars.peek() == Some(&'{') {
+                        depth += 1;
+                        current.push(c);
+                        current.push(chars.next().expect("brace"));
+                        continue;
+                    }
+                    if depth > 0 && c == '{' {
+                        depth += 1;
+                    } else if depth > 0 && c == '}' {
+                        depth -= 1;
+                    }
+                    current.push(c);
+                }
+                if !current.is_empty() {
+                    words.push(current);
+                }
+                let parts: Result<Vec<Vec<StrPart>>, Error> = words
+                    .iter()
+                    .map(|word| parse_dq(word, line, false))
+                    .collect();
+                Tok::DWords(parts?)
+            }
             b'i' | b'I' => Tok::Symbols(raw.split_whitespace().map(str::to_string).collect()),
             b'q' => Tok::Str(vec![StrPart::Lit(unescape_sq(raw, close))]),
             b'r' => {

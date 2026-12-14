@@ -1396,21 +1396,7 @@ fn build_with_ruby_subset(
     // brew copies top-level metafiles (README, LICENSE, ...) into the keg.
     if let Ok(entries) = std::fs::read_dir(&build_dir) {
         for entry in entries.flatten() {
-            let file_name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            let stem = file_name.split('.').next().unwrap_or("");
-            let is_meta = matches!(
-                stem,
-                "readme"
-                    | "license"
-                    | "licence"
-                    | "copying"
-                    | "copyright"
-                    | "changelog"
-                    | "changes"
-                    | "news"
-                    | "authors"
-                    | "notice"
-            );
+            let is_meta = ferment_rb::is_metafile(&entry.file_name().to_string_lossy());
             if is_meta && entry.path().is_file() && !context.keg.join(entry.file_name()).exists() {
                 let _ = std::fs::copy(entry.path(), context.keg.join(entry.file_name()));
             }

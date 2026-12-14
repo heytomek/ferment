@@ -1894,6 +1894,9 @@ impl<'a> Interp<'a> {
                     "IGNORECASE, EXTENDED, MULTILINE",
                 )),
             },
+            Some(Value::Module("Language")) if name == "Node" => {
+                Ok(Value::Module("Language::Node"))
+            }
             Some(Value::Module("Language")) => Ok(Value::Module("Language")),
             Some(Value::Module("Utils")) if name == "Shell" => Ok(Value::Module("Utils::Shell")),
             Some(Value::Module(m)) => Err(unsupported(
@@ -3281,6 +3284,26 @@ impl<'a> Interp<'a> {
         let arg0 = args.pos.first().cloned().unwrap_or(Value::Nil);
         Ok(match (m, name) {
             ("T", "unsafe" | "must" | "let" | "cast" | "bind" | "assert_type!") => arg0,
+            // brew's Language::Node helpers are std_npm_args with a prefix,
+            // or without one for a local install.
+            ("Language::Node", "std_npm_install_args" | "local_npm_install_args") => {
+                let mut kw = vec![(
+                    Value::Sym("prefix".into()),
+                    if name == "local_npm_install_args" {
+                        Value::Bool(false)
+                    } else {
+                        arg0.clone()
+                    },
+                )];
+                if let Some(ignore) = args.kw("ignore_scripts") {
+                    kw.push((Value::Sym("ignore_scripts".into()), ignore));
+                }
+                let call = Args {
+                    kw: Some(Value::hash(kw)),
+                    ..Args::default()
+                };
+                return self.call_fn("std_npm_args", call, line, &Scope::root());
+            }
             ("Regexp", "new" | "compile") => {
                 let source = match &arg0 {
                     Value::Regex(src) => src.to_string(),

@@ -62,7 +62,7 @@ fn describe(tok: &Tok) -> String {
         Tok::Sym(s) => format!("`:{s}`"),
         Tok::DSym(_) => "a symbol".into(),
         Tok::Regex(_) => "a regular expression".into(),
-        Tok::Words(_) | Tok::Symbols(_) => "a `%w`/`%i` list".into(),
+        Tok::Words(_) | Tok::DWords(_) | Tok::Symbols(_) => "a `%w`/`%i` list".into(),
         Tok::Kw(k) => format!("`{k}`"),
         Tok::Op(o) => format!("`{o}`"),
         Tok::Nl => "the end of the line".into(),
@@ -810,6 +810,7 @@ impl Parser {
             | Tok::DSym(_)
             | Tok::Regex(_)
             | Tok::Words(_)
+            | Tok::DWords(_)
             | Tok::Symbols(_)
             | Tok::Label(_)
             | Tok::StrLabel(_) => true,
@@ -1251,6 +1252,13 @@ impl Parser {
                     Kind::Interp(nodes) => Kind::Regex(nodes),
                     other => Kind::Regex(vec![Node::new(other, line)]),
                 }
+            }
+            Tok::DWords(words) => {
+                let mut items = Vec::with_capacity(words.len());
+                for parts in words {
+                    items.push(self.str_node(parts, line)?);
+                }
+                Kind::Array(items)
             }
             Tok::Words(words) => Kind::Array(
                 words
