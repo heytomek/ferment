@@ -40,7 +40,7 @@ impl Flow<'_> {
 
 pub(crate) type R<'a> = Result<Value<'a>, Flow<'a>>;
 
-const SUFFIX: &str = "Install this package with brew, or report the construct";
+const SUFFIX: &str = "This version of ferment cannot install it yet; update with `fm self-update`, or report the construct";
 
 pub(crate) fn unsupported<'a>(line: usize, what: &str, supported: &str) -> Flow<'a> {
     let sup = if supported.is_empty() {

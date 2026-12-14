@@ -86,7 +86,7 @@ pub fn detect(path: &Path, explicit: Option<&str>) -> Result<Kind> {
             "xar" => Kind::Xar,
             "seven_zip" => Kind::SevenZip,
             other => bail!(
-                "the cask asks for the container type `{other}`, which ferment cannot extract. Install this cask with `brew install --cask`"
+                "the cask asks for the container type `{other}`, which this version of ferment cannot extract. Update with `fm self-update` and try again"
             ),
         });
     }
@@ -135,7 +135,7 @@ pub fn detect(path: &Path, explicit: Option<&str>) -> Result<Kind> {
             return Ok(Kind::Tar);
         }
         bail!(
-            "{name} is a compressed file that is not a tar archive, which ferment cannot extract. Install this cask with `brew install --cask`"
+            "{name} is a compressed file that is not a tar archive, which this version of ferment cannot extract. Update with `fm self-update` and try again"
         );
     }
     if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
@@ -329,7 +329,7 @@ pub fn extract(path: &Path, dest: &Path, kind: Kind, work: &Path) -> Result<()> 
         }
         Kind::Dmg => extract_dmg(path, dest, work)?,
         Kind::SevenZip => bail!(
-            "{name} is a 7-Zip archive, which ferment cannot extract yet. Install this cask with `brew install --cask`"
+            "{name} is a 7-Zip archive, which this version of ferment cannot extract yet. Update with `fm self-update` and try again"
         ),
     }
     Ok(())

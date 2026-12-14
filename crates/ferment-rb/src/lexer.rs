@@ -535,7 +535,7 @@ impl<'s> Lexer<'s> {
                     return Err(syntax(
                         line,
                         format!(
-                            "unexpected character `{ch}`; ferment's Ruby subset cannot read it. Install this package with brew, or report the construct"
+                            "unexpected character `{ch}`; ferment's Ruby subset cannot read it. This version of ferment cannot install it yet; update with `fm self-update`, or report the construct"
                         ),
                     ));
                 };

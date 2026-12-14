@@ -130,7 +130,7 @@ impl Parser {
             ErrorKind::Syntax,
             self.line(),
             format!(
-                "unexpected {}; expected {expected}. If the file is valid Ruby, ferment's Ruby subset does not support this syntax. Install this package with brew, or report the construct",
+                "unexpected {}; expected {expected}. If the file is valid Ruby, ferment's Ruby subset does not support this syntax. This version of ferment cannot install it yet; update with `fm self-update`, or report the construct",
                 describe(self.peek())
             ),
         )
@@ -260,7 +260,7 @@ impl Parser {
                             _ => Err(Error::new(
                                 ErrorKind::Unsupported,
                                 line,
-                                "multiple assignment to something other than local variables is not supported by ferment's Ruby subset. Install this package with brew, or report the construct".to_string(),
+                                "multiple assignment to something other than local variables is not supported by ferment's Ruby subset. This version of ferment cannot install it yet; update with `fm self-update`, or report the construct".to_string(),
                             )),
                         })
                         .collect::<R<Vec<String>>>()?;
@@ -666,7 +666,7 @@ impl Parser {
                             return Err(Error::new(
                                 ErrorKind::Unsupported,
                                 line,
-                                "`.()` calls are not supported by ferment's Ruby subset. Install this package with brew, or report the construct".to_string(),
+                                "`.()` calls are not supported by ferment's Ruby subset. This version of ferment cannot install it yet; update with `fm self-update`, or report the construct".to_string(),
                             ));
                         }
                         Tok::Op(o) => o.to_string(),
@@ -1514,7 +1514,7 @@ impl Parser {
             return Err(Error::new(
                 ErrorKind::Unsupported,
                 line,
-                "`case ... in` pattern matching is not supported by ferment's Ruby subset (supported: `case ... when`). Install this package with brew, or report the construct".to_string(),
+                "`case ... in` pattern matching is not supported by ferment's Ruby subset (supported: `case ... when`). This version of ferment cannot install it yet; update with `fm self-update`, or report the construct".to_string(),
             ));
         }
         while self.eat_kw("when") {

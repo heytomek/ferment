@@ -60,7 +60,7 @@ pub fn prefix(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let named = args.named()?;
     if unbrewed {
         bail!(
-            "`fm --prefix --unbrewed` is not supported yet. Run `brew --prefix --unbrewed` to list files in the prefix that no formula owns"
+            "`fm --prefix --unbrewed` is not implemented in this version of ferment yet. Update with `fm self-update`"
         );
     }
     if installed && named.is_empty() {
@@ -106,6 +106,7 @@ pub fn cellar(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 }
 
 pub fn cache(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    let tap_config = ctx.config.clone();
     let only = Only::from_flags(
         args.flag(&["--formula", "--formulae"]),
         args.flag(&["--cask", "--casks"]),
@@ -117,7 +118,7 @@ pub fn cache(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     for unsupported in ["--os", "--arch"] {
         if args.value(unsupported).is_some() {
             bail!(
-                "`fm --cache {unsupported}` is not supported yet. Run `fm --cache NAME` for this platform, or `brew --cache {unsupported}=VALUE NAME`"
+                "`fm --cache {unsupported}` is not supported yet. Run `fm --cache NAME` for this platform"
             );
         }
     }
@@ -146,9 +147,10 @@ pub fn cache(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                 &paths,
                 &ferment_core::query::json::localized_cask(index, id)?,
             ),
-            Package::Installed { full_name, .. } => bail!(
-                "{full_name} is a third-party tap formula and ferment cannot read tap formula files yet. Run `brew --cache {full_name}` instead"
-            ),
+            Package::Installed { full_name, .. } => {
+                let formula = ferment_core::tap::load_formula(&tap_config, &full_name, true)?;
+                ferment_core::tap::cache_path(&tap_config, &formula)
+            }
         };
         match path {
             Some(path) => writeln!(out, "{}", path.display())?,

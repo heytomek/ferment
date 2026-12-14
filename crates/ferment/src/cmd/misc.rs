@@ -260,7 +260,7 @@ pub fn analytics(_: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
         Some("off") => Ok(0),
         Some("on") => bail!(
-            "ferment never sends analytics, so `fm analytics on` has nothing to turn on.\nUse `brew analytics on` to turn on Homebrew's analytics for brew itself"
+            "ferment never sends analytics, so `fm analytics on` has nothing to turn on. Run `fm analytics off` or `fm analytics state` instead"
         ),
         Some(other) => bail!(
             "Invalid usage: Unknown `fm analytics` subcommand: {other}\nUse one of: state, on, off"

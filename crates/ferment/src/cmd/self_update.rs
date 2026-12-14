@@ -119,7 +119,7 @@ pub fn self_update(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
     if let Some(keg) = installed_by_package_manager() {
         bail!(
-            "ferment at {} was installed by a package manager, so `fm self-update` will not replace it.\nRun `fm upgrade {TAP_FORMULA}` (or `brew upgrade {TAP_FORMULA}`) instead",
+            "ferment at {} was installed by a package manager, so `fm self-update` will not replace it.\nRun `fm upgrade {TAP_FORMULA}` instead",
             keg.display()
         );
     }

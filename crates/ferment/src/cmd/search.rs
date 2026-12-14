@@ -423,7 +423,7 @@ pub fn search(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     ] {
         if args.flag(&[remote]) {
             bail!(
-                "`fm search {remote}` searches a website and is not supported. Run `brew search {remote}` instead"
+                "`fm search {remote}` searches a website and is not implemented in this version of ferment yet. Update with `fm self-update`"
             );
         }
     }

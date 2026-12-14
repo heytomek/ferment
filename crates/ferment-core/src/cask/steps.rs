@@ -33,7 +33,13 @@ pub fn expand(env: &Env<'_>, text: &str) -> String {
         let value = match name {
             "HOMEBREW_PREFIX" | "homebrew_prefix" => Some(prefix.to_string_lossy().into_owned()),
             "HOMEBREW_CELLAR" => Some(env.paths.cellar.to_string_lossy().into_owned()),
-            "HOMEBREW_BREW_FILE" => Some(prefix.join("bin/brew").to_string_lossy().into_owned()),
+            // ferment stands in for brew in templates and child environments.
+            "HOMEBREW_BREW_FILE" => Some(
+                std::env::current_exe()
+                    .unwrap_or_else(|_| prefix.join("bin/fm"))
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
             "token" | "name" => Some(env.token.to_owned()),
             "arch" => Some(
                 if cfg!(target_arch = "aarch64") {
@@ -119,7 +125,7 @@ pub fn path(env: &Env<'_>, spec: &Value) -> Result<PathBuf> {
         }
         Some(key) if super::DIRS.iter().any(|(name, _)| *name == key) => env.config.dir(key),
         Some(other) => bail!(
-            "the step path base `{other}` is not supported by ferment. Install this cask with `brew install --cask`"
+            "the step path base `{other}` is not supported by this version of ferment. Update with `fm self-update` and try again"
         ),
     };
     Ok(if text.is_empty() {
@@ -611,7 +617,7 @@ fn run_step(env: &Env<'_>, step: &Value) -> Result<()> {
         }
         "warn" => ui::warn(&expand(env, get("message").as_str().unwrap_or_default())),
         other => ui::warn(&format!(
-            "{}: ferment does not support the `{other}` step yet; skipping it. Run `brew reinstall --cask {}` if the cask misbehaves",
+            "{}: ferment does not support the `{other}` step yet; skipping it. Update with `fm self-update` and run `fm reinstall --cask {}` if the cask misbehaves",
             env.token, env.token
         )),
     }

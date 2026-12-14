@@ -673,7 +673,7 @@ impl Runner<'_> {
                 };
                 if !crate::post_install_actions::run(other, step, &ctx)? {
                     bail!(
-                        "the post-install step `{other}` is not supported by ferment yet. Run `brew postinstall {}` to finish it with brew",
+                        "the post-install step `{other}` is not supported by ferment yet. Update with `fm self-update`, then run `fm postinstall {}`",
                         self.keg.name
                     );
                 }

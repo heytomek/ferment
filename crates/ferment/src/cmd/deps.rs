@@ -244,7 +244,7 @@ pub fn deps(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     for unsupported in ["--graph", "--dot", "--HEAD"] {
         if args.flag(&[unsupported]) {
             bail!(
-                "`fm deps {unsupported}` is not supported yet. Run `brew deps {unsupported}` for that view"
+                "`fm deps {unsupported}` is not implemented in this version of ferment yet. Update with `fm self-update`"
             );
         }
     }

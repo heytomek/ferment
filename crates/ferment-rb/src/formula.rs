@@ -600,7 +600,7 @@ impl FormulaDef {
                 ErrorKind::Unsupported,
                 0,
                 format!(
-                    "`{}` applies {} source patch(es); ferment cannot apply patches. Install this package with brew, or report the construct",
+                    "`{}` applies {} source patch(es); ferment cannot apply patches. This version of ferment cannot install it yet; update with `fm self-update`, or report the construct",
                     self.name, self.patches
                 ),
             ));

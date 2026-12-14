@@ -1301,24 +1301,8 @@ mod human {
                 }
                 if let Err(error) = tap_info(ctx, name, only, &mut out) {
                     out.flush()?;
-                    let brew = super::super::real_brew(&ctx.config);
-                    match (error.downcast::<ferment_core::tap::NeedsBrew>(), brew) {
-                        // Ruby outside ferment's subset: brew of the same prefix evaluates it.
-                        (Ok(needs), Some(brew)) => {
-                            let status = std::process::Command::new(brew)
-                                .args(["info", &needs.full_name])
-                                .status()?;
-                            failed |= !status.success();
-                        }
-                        (Ok(needs), None) => {
-                            ferment_core::ui::error(&format!("{needs}"));
-                            failed = true;
-                        }
-                        (Err(error), _) => {
-                            ferment_core::ui::error(&format!("{error:#}"));
-                            failed = true;
-                        }
-                    }
+                    ferment_core::ui::error(&format!("{error:#}"));
+                    failed = true;
                 }
                 continue;
             }
@@ -1388,14 +1372,14 @@ pub fn info(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     ] {
         if args.flag(&[unsupported]) {
             bail!(
-                "`fm info {unsupported}` is not supported yet. Run `brew info {unsupported}` for that view"
+                "`fm info {unsupported}` is not implemented in this version of ferment yet. Update with `fm self-update`"
             );
         }
     }
     for unsupported in ["--days", "--category"] {
         if args.value(unsupported).is_some() {
             bail!(
-                "`fm info {unsupported}` needs `--analytics`, which ferment does not support. Run `brew info --analytics {unsupported}=VALUE`"
+                "`fm info {unsupported}` needs `--analytics`, which ferment does not implement yet. Update with `fm self-update`"
             );
         }
     }
@@ -1510,28 +1494,7 @@ fn print_json(
                         formulae.push(json::tap_formula(&config, &formula));
                     }
                     Ok(TapPackage::Cask(object)) => casks.push(object),
-                    Err(error) => {
-                        // Ruby outside ferment's subset: brew of the same prefix evaluates it.
-                        let needs = error.downcast::<ferment_core::tap::NeedsBrew>()?;
-                        let Some(brew) = super::real_brew(&config) else {
-                            return Err(anyhow::Error::new(needs));
-                        };
-                        let output = std::process::Command::new(&brew)
-                            .args(["info", "--json=v2", &needs.full_name])
-                            .stderr(std::process::Stdio::inherit())
-                            .output()?;
-                        if !output.status.success() {
-                            bail!(
-                                "`brew info --json=v2 {}` failed ({})",
-                                needs.full_name,
-                                output.status
-                            );
-                        }
-                        let document: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-                        for (key, list) in [("formulae", &mut formulae), ("casks", &mut casks)] {
-                            list.extend(document[key].as_array().cloned().unwrap_or_default());
-                        }
-                    }
+                    Err(error) => return Err(error),
                 }
                 continue;
             }
@@ -1575,6 +1538,7 @@ fn print_json(
 }
 
 pub fn desc(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    let tap_config = ctx.config.clone();
     let search_flag = args.flag(&["--search", "-s"]);
     let name_flag = args.flag(&["--name", "-n"]);
     let description_flag = args.flag(&["--description"]);
@@ -1639,9 +1603,15 @@ pub fn desc(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                 };
                 lines.push((index.cask_token(id).to_owned(), text));
             }
-            Package::Installed { full_name, .. } => bail!(
-                "{full_name} is a third-party tap formula and ferment cannot read tap formula files yet. Run `brew desc {full_name}` instead"
-            ),
+            Package::Installed { full_name, .. } => {
+                let formula = ferment_core::tap::load_formula(&tap_config, &full_name, true)?;
+                let desc = formula
+                    .record
+                    .get("desc")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                lines.push((full_name, desc.to_owned()));
+            }
         }
     }
     lines.sort();
@@ -1654,6 +1624,7 @@ pub fn desc(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 }
 
 pub fn home(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    let tap_config = ctx.config.clone();
     let only = Only::from_flags(
         args.flag(&["--formula", "--formulae"]),
         args.flag(&["--cask", "--casks"]),
@@ -1680,9 +1651,15 @@ pub fn home(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                         record.homepage.unwrap_or_default(),
                     ));
                 }
-                Package::Installed { full_name, .. } => bail!(
-                    "{full_name} is a third-party tap formula and ferment cannot read tap formula files yet. Run `brew home {full_name}` instead"
-                ),
+                Package::Installed { full_name, .. } => {
+                    let formula = ferment_core::tap::load_formula(&tap_config, &full_name, true)?;
+                    let homepage = formula
+                        .record
+                        .get("homepage")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    targets.push((full_name, homepage.to_owned()));
+                }
             }
         }
     }

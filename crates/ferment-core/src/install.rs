@@ -100,7 +100,7 @@ pub fn runtime_closure(index: &Index, root: FormulaId) -> Result<Vec<(FormulaId,
             }
             let Some(dep) = edge.id else {
                 bail!(
-                    "{} depends on {}, which is not in homebrew/core. Tap formulae as dependencies need `fm tap` support; install it with brew for now",
+                    "{} depends on {}, which is not in homebrew/core. Tap it with `fm tap <user>/<repo>` and install the formula by its full name",
                     index.formula_name(id),
                     edge.name
                 );
@@ -183,7 +183,7 @@ pub fn plan(
         }
         if flags & formula_flags::HAS_BOTTLE == 0 {
             bail!(
-                "{name}: no bottle available!\nferment installs bottles only. To build it from source, run:\n  brew install --build-from-source {name}"
+                "{name}: no bottle available!\nThis version of ferment installs bottles only; building from source is not implemented yet. Update with `fm self-update` and try again later"
             );
         }
         if flags & formula_flags::DEPRECATED != 0 {
@@ -397,7 +397,7 @@ pub(crate) fn foreign_build_prefix(
     let ours = config.paths.prefix.to_string_lossy();
     if ours.len() > built_prefix.len() {
         bail!(
-            "{name}'s bottle was built for {cellar} and cannot be relocated to the longer prefix {ours}.\nInstall into {built_prefix} (the default prefix), or build from source with brew"
+            "{name}'s bottle was built for {cellar} and cannot be relocated to the longer prefix {ours}.\nInstall into {built_prefix} (the default prefix) with FERMENT_PREFIX unset"
         );
     }
     Ok(Some(built_prefix))

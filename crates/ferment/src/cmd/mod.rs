@@ -139,15 +139,109 @@ pub fn command_names() -> impl Iterator<Item = &'static str> {
     COMMANDS.iter().map(|(name, _)| *name)
 }
 
-/// The real brew of the same prefix (`<prefix>/bin/brew`, when it is not
-/// ferment itself), unless `FERMENT_NO_BREW_FALLBACK` is set.
-pub(crate) fn real_brew(config: &ferment_core::config::Config) -> Option<std::path::PathBuf> {
-    let brew = config.paths.prefix.join("bin/brew");
-    let ourselves = std::env::current_exe().and_then(std::fs::canonicalize).ok();
-    (std::env::var_os("FERMENT_NO_BREW_FALLBACK").is_none()
-        && brew.is_file()
-        && std::fs::canonicalize(&brew).ok() != ourselves)
-        .then_some(brew)
+/// brew commands that ferment does not implement yet (ExecPlan fm-0012).
+const PLANNED: &[&str] = &[
+    "alias",
+    "audit",
+    "bottle",
+    "bump",
+    "bump-cask-pr",
+    "bump-formula-pr",
+    "bump-revision",
+    "bump-unversioned-casks",
+    "bump-compatibility-version",
+    "cat",
+    "command",
+    "command-not-found-init",
+    "completions",
+    "contributions",
+    "create",
+    "developer",
+    "edit",
+    "exec",
+    "extract",
+    "find-appcast",
+    "formula",
+    "generate-cask-token",
+    "generate-man-completions",
+    "generate-zap",
+    "gist-logs",
+    "lc",
+    "linkage",
+    "livecheck",
+    "log",
+    "mcp-server",
+    "migrate",
+    "nodenv-sync",
+    "options",
+    "pyenv-sync",
+    "rbenv-sync",
+    "readall",
+    "sandbox-exec",
+    "setup",
+    "sh",
+    "source",
+    "tap-new",
+    "tc",
+    "test",
+    "unalias",
+    "unbottled",
+    "unpack",
+    "update-perl-resources",
+    "update-python-resources",
+    "update-reset",
+    "verify",
+    "version-install",
+    "which-update",
+    "x",
+    "as-brew-user",
+    "as-console-user",
+    "benchmark",
+    "lgtm",
+];
+
+/// Homebrew's tooling for its own Ruby code; ferment has no Ruby.
+const RUBY_TOOLING: &[&str] = &[
+    "irb",
+    "ruby",
+    "rubocop",
+    "typecheck",
+    "style",
+    "tests",
+    "vendor-gems",
+    "install-bundler-gems",
+    "setup-ruby",
+    "prof",
+    "debugger",
+    "rubydoc",
+    "update-test",
+    "test-bot",
+];
+
+/// An external command: `fm-<name>` or `brew-<name>` on `PATH`, or an
+/// executable `cmd/brew-<name>` in a tapped tap, as brew finds them.
+fn external_command(
+    config: &ferment_core::config::Config,
+    name: &str,
+) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let executable = |path: &std::path::Path| {
+        std::fs::metadata(path)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    let names = [format!("fm-{name}"), format!("brew-{name}")];
+    let path_dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    let tap_dirs: Vec<std::path::PathBuf> = ferment_core::tap::installed_taps(&config.paths)
+        .iter()
+        .map(|tap| tap.path(&config.paths).join("cmd"))
+        .collect();
+    path_dirs
+        .iter()
+        .chain(&tap_dirs)
+        .flat_map(|dir| names.iter().map(move |file| dir.join(file)))
+        .find(|candidate| executable(candidate))
 }
 
 pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
@@ -165,15 +259,33 @@ pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
     let started = std::time::Instant::now();
     let Some((_, run)) = COMMANDS.iter().find(|(name, _)| *name == args.command) else {
-        // Commands ferment does not implement (`edit`, `audit`, `livecheck`,
-        // `cat`, external `brew-*` commands, ...) run with the real brew of
-        // the same prefix when one is installed.
-        if let Some(brew) = real_brew(&ctx.config) {
-            let status = std::process::Command::new(&brew)
-                .args(std::env::args_os().skip(1))
+        if let Some(program) = external_command(&ctx.config, &args.command) {
+            // brew's environment for external commands.
+            let paths = &ctx.config.paths;
+            let ourselves = std::env::current_exe().unwrap_or_else(|_| "fm".into());
+            let status = std::process::Command::new(&program)
+                .args(std::env::args_os().skip(2))
+                .env("HOMEBREW_PREFIX", &paths.prefix)
+                .env("HOMEBREW_CELLAR", &paths.cellar)
+                .env("HOMEBREW_REPOSITORY", &paths.repository)
+                .env("HOMEBREW_LIBRARY", paths.repository.join("Library"))
+                .env("HOMEBREW_CACHE", &paths.cache)
+                .env("HOMEBREW_BREW_FILE", &ourselves)
                 .status()
-                .with_context(|| format!("run {} for `{}`", brew.display(), args.command))?;
+                .with_context(|| format!("run the external command {}", program.display()))?;
             return Ok(status.code().map_or(1, |code| code.clamp(0, 255) as u8));
+        }
+        if RUBY_TOOLING.contains(&args.command.as_str()) {
+            bail!(
+                "`fm {}` is Homebrew's tooling for its own Ruby code, and ferment has no Ruby, so it does not exist in ferment. Run `fm commands` to list the commands ferment supports",
+                args.command
+            );
+        }
+        if PLANNED.contains(&args.command.as_str()) {
+            bail!(
+                "`fm {}` is not implemented in this version of ferment yet. Update with `fm self-update`; run `fm commands` to list the commands it supports now",
+                args.command
+            );
         }
         bail!(
             "Invalid usage: Unknown command: fm {}\nRun `fm commands` to list the commands ferment supports",

@@ -477,7 +477,7 @@ fn unsupported_construct_names_line_and_fix() {
         "{msg}"
     );
     assert!(
-        msg.ends_with("Install this package with brew, or report the construct"),
+        msg.ends_with("update with `fm self-update`, or report the construct"),
         "{msg}"
     );
 
@@ -559,7 +559,7 @@ fn post_install_is_flagged_and_runs() {
 }
 
 #[test]
-fn syntax_errors_suggest_brew() {
+fn syntax_errors_suggest_updating() {
     let err = load_formula(
         "class Demo < Formula\n  foo(1,, 2)\nend\n",
         "demo",
@@ -570,7 +570,7 @@ fn syntax_errors_suggest_brew() {
     assert!(err.message.starts_with("unexpected `,`"), "{err}");
     assert!(
         err.message
-            .ends_with("Install this package with brew, or report the construct"),
+            .ends_with("update with `fm self-update`, or report the construct"),
         "{err}"
     );
 }

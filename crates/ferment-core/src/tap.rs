@@ -388,22 +388,25 @@ pub fn git_head(tap_dir: &Path) -> Option<String> {
         })
 }
 
-/// A tap formula that ferment does not install itself, because it builds
-/// from source or uses Ruby outside ferment's subset. The `brew` of the same
-/// prefix can install it.
+/// A tap package that ferment cannot install yet: it builds from source or
+/// uses Ruby that ferment's interpreter does not run yet (ExecPlan fm-0012).
 #[derive(Debug)]
-pub struct NeedsBrew {
+pub struct NotYetSupported {
     pub full_name: String,
     pub reason: String,
 }
 
-impl std::fmt::Display for NeedsBrew {
+impl std::fmt::Display for NotYetSupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.full_name, self.reason)
+        write!(
+            f,
+            "{} cannot be installed by this version of ferment: {}.\nferment installs bottles, prebuilt downloads and casks; building from source and the rest of tap Ruby are not implemented yet. Update ferment with `fm self-update` and try again later",
+            self.full_name, self.reason
+        )
     }
 }
 
-impl std::error::Error for NeedsBrew {}
+impl std::error::Error for NotYetSupported {}
 
 /// Load `user/repo/name`, tapping `user/repo` first when needed.
 pub fn load_formula(config: &Config, full_name: &str, quiet: bool) -> Result<TapFormula> {
@@ -421,7 +424,7 @@ pub fn load_formula(config: &Config, full_name: &str, quiet: bool) -> Result<Tap
             error.kind,
             ferment_rb::ErrorKind::Unsupported | ferment_rb::ErrorKind::Syntax
         ) {
-            anyhow::Error::new(NeedsBrew {
+            anyhow::Error::new(NotYetSupported {
                 full_name: format!("{}/{name}", tap_name.full()),
                 reason: format!("{} {error}", file.display()),
             })
@@ -464,6 +467,23 @@ pub fn runtime_dependency_names(record: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// brew's cache file name for a source download: `<name>--<version><ext>`.
+fn source_file_name(name: &str, version: &str, url: &str) -> String {
+    let last = url
+        .rsplit('/')
+        .next()
+        .unwrap_or("source")
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("source");
+    let ext = [".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".zip", ".tar"]
+        .iter()
+        .find(|ext| last.ends_with(**ext))
+        .copied()
+        .unwrap_or("");
+    format!("{name}--{version}{ext}")
+}
+
 /// Download (or reuse) a source archive and verify its sha256.
 fn fetch_source(
     config: &Config,
@@ -472,21 +492,7 @@ fn fetch_source(
     url: &str,
     sha256: Option<&str>,
 ) -> Result<PathBuf> {
-    let file_name = {
-        let last = url
-            .rsplit('/')
-            .next()
-            .unwrap_or("source")
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("source");
-        let ext = [".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".zip", ".tar"]
-            .iter()
-            .find(|ext| last.ends_with(**ext))
-            .copied()
-            .unwrap_or("");
-        format!("{name}--{version}{ext}")
-    };
+    let file_name = source_file_name(name, version, url);
     let cache = crate::download::cache_path(config, url, &file_name);
     let check = |path: &Path| -> Result<bool> {
         let Some(expected) = sha256 else {
@@ -598,14 +604,13 @@ fn only_directory(dir: &Path) -> PathBuf {
 
 /// Download, unpack and relocate the tap formula's bottle into a staging
 /// directory, then move it to `keg`. Returns the files relocation changed.
-fn pour_bottle(
+/// The download job for a tap formula's bottle (brew's URL and file naming).
+fn tap_bottle_job(
     config: &Config,
     formula: &TapFormula,
     pkg_version: &str,
     sha256: &str,
-    keg: &Keg,
-    quiet: bool,
-) -> Result<Vec<String>> {
+) -> Result<crate::download::BottleJob> {
     let record = &formula.record;
     let tag = record
         .get("bottle_tag")
@@ -628,7 +633,7 @@ fn pour_bottle(
         .unwrap_or_else(|| crate::download::DEFAULT_BOTTLE_DOMAIN.to_owned());
     let cellar = record.get("bottle_cellar").and_then(Value::as_str);
     let build_prefix = crate::install::foreign_build_prefix(config, &formula.name, cellar)?;
-    let job = crate::download::BottleJob {
+    Ok(crate::download::BottleJob {
         name: formula.name.clone(),
         pkg_version: pkg_version.to_owned(),
         sha256: sha256.to_owned(),
@@ -652,7 +657,52 @@ fn pour_bottle(
         ),
         extra_needles: build_prefix.clone().into_iter().collect(),
         store_key: None,
+    })
+}
+
+/// Where the tap formula's bottle (or, without one, its source download) is
+/// cached, as `fm --cache user/repo/name` prints it.
+pub fn cache_path(config: &Config, formula: &TapFormula) -> Option<PathBuf> {
+    let version = formula
+        .record
+        .get("stable_version")
+        .and_then(Value::as_str)?;
+    let pkg_version = match formula.record.get("revision").and_then(Value::as_u64) {
+        Some(revision) if revision > 0 => format!("{version}_{revision}"),
+        _ => version.to_owned(),
     };
+    if let Some(sha256) = formula
+        .record
+        .get("bottle_checksum")
+        .and_then(Value::as_str)
+    {
+        let job = tap_bottle_job(config, formula, &pkg_version, sha256).ok()?;
+        return Some(crate::download::cache_path(
+            config,
+            job.urls.first()?,
+            &job.file_name,
+        ));
+    }
+    let url = formula.def.source_url()?;
+    Some(crate::download::cache_path(
+        config,
+        url,
+        &source_file_name(&formula.name, version, url),
+    ))
+}
+
+fn pour_bottle(
+    config: &Config,
+    formula: &TapFormula,
+    pkg_version: &str,
+    sha256: &str,
+    keg: &Keg,
+    quiet: bool,
+) -> Result<Vec<String>> {
+    let record = &formula.record;
+    let cellar = record.get("bottle_cellar").and_then(Value::as_str);
+    let build_prefix = crate::install::foreign_build_prefix(config, &formula.name, cellar)?;
+    let job = tap_bottle_job(config, formula, pkg_version, sha256)?;
     let staging_root = config.paths.prefix.join("var/homebrew/tmp/.cellar");
     std::fs::create_dir_all(&staging_root).with_context(|| {
         format!(
@@ -711,7 +761,7 @@ fn pour_bottle(
 
 /// Why a tap formula must be installed by brew, when its record already
 /// shows it: no bottle for this host, and build dependencies.
-pub fn needs_brew(formula: &TapFormula) -> Option<NeedsBrew> {
+pub fn not_yet_supported(formula: &TapFormula) -> Option<NotYetSupported> {
     if formula.record.get("bottle_checksum").is_some() {
         return None;
     }
@@ -727,7 +777,7 @@ pub fn needs_brew(formula: &TapFormula) -> Option<NeedsBrew> {
         .collect();
     let full_name = format!("{}/{}", formula.tap.full(), formula.name);
     if !build_deps.is_empty() {
-        return Some(NeedsBrew {
+        return Some(NotYetSupported {
             full_name,
             reason: format!(
                 "it builds from source (build dependencies: {})",
@@ -740,7 +790,7 @@ pub fn needs_brew(formula: &TapFormula) -> Option<NeedsBrew> {
         .pointer("/stable_url_args/0")
         .and_then(Value::as_str)
     else {
-        return Some(NeedsBrew {
+        return Some(NotYetSupported {
             full_name,
             reason: "it has no stable version (only HEAD)".into(),
         });
@@ -757,7 +807,7 @@ pub fn needs_brew(formula: &TapFormula) -> Option<NeedsBrew> {
                 .then(|| ":git".to_owned())
         })
         .filter(|using| !matches!(using.as_str(), ":curl" | ":homebrew_curl"));
-    using.map(|using| NeedsBrew {
+    using.map(|using| NotYetSupported {
         full_name,
         reason: format!("its source downloads with `using: {using}`"),
     })
@@ -777,7 +827,7 @@ fn build_with_ruby_subset(
             config.platform.bottle_tag()
         )
     })?;
-    if let Some(needs) = needs_brew(formula) {
+    if let Some(needs) = not_yet_supported(formula) {
         return Err(anyhow::Error::new(needs));
     }
     let full_name = format!("{}/{}", formula.tap.full(), formula.name);
@@ -800,7 +850,7 @@ fn build_with_ruby_subset(
             error.kind,
             ferment_rb::ErrorKind::NeedsBuild | ferment_rb::ErrorKind::Unsupported
         ) {
-            anyhow::Error::new(NeedsBrew {
+            anyhow::Error::new(NotYetSupported {
                 full_name: full_name.clone(),
                 reason: error.to_string(),
             })
@@ -1070,7 +1120,7 @@ pub fn install_formula(
         Some(sha256) => pour_bottle(config, formula, &pkg_version, sha256, &keg, quiet)
             .map(Some)
             .map_err(|error| {
-                anyhow::Error::new(NeedsBrew {
+                anyhow::Error::new(NotYetSupported {
                     full_name: full_name.clone(),
                     reason: format!("its bottle could not be poured ({error:#})"),
                 })
@@ -1315,7 +1365,7 @@ pub fn update_all(paths: &Paths) -> (Vec<String>, Vec<String>) {
 /// Load `user/repo/token` from its tap (tapping it first) and return the
 /// token and the cask in Homebrew's API JSON shape.
 /// Load `user/repo/token` and return its token and API-shaped record.
-/// `for_install` refuses casks with Ruby flight blocks (`NeedsBrew`), which
+/// `for_install` refuses casks with Ruby flight blocks (`NotYetSupported`), which
 /// ferment cannot run; `info` and other readers still get the record.
 pub fn load_cask_json(
     config: &Config,
@@ -1335,8 +1385,8 @@ pub fn load_cask_json(
     crate::trust::require(&config.paths, crate::trust::Kind::Cask, &tap_name, &token)?;
     let source =
         std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
-    let needs_brew = |reason: String| {
-        anyhow::Error::new(NeedsBrew {
+    let not_yet = |reason: String| {
+        anyhow::Error::new(NotYetSupported {
             full_name: format!("{}/{token}", tap_name.full()),
             reason,
         })
@@ -1346,13 +1396,13 @@ pub fn load_cask_json(
             error.kind,
             ferment_rb::ErrorKind::Unsupported | ferment_rb::ErrorKind::Syntax
         ) {
-            needs_brew(format!("{} {error}", file.display()))
+            not_yet(format!("{} {error}", file.display()))
         } else {
             anyhow!("{full_name} ({}): {error}", file.display())
         }
     })?;
     if for_install && !def.ruby_blocks().is_empty() {
-        return Err(needs_brew(format!(
+        return Err(not_yet(format!(
             "it runs Ruby `{}` blocks",
             def.ruby_blocks().join("`, `")
         )));

@@ -116,21 +116,17 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
     for name in names {
         let formula = match ferment_core::tap::load_formula(&config, name, options.quiet) {
             Ok(formula) => formula,
+            // An untrusted, broken or not yet supported tap formula fails
+            // alone, like brew; the other names still install.
             Err(error) => {
-                match error.downcast::<ferment_core::tap::NeedsBrew>() {
-                    Ok(needs) => code |= install_with_brew(&config, &needs, false, options)?,
-                    // An untrusted or broken tap formula fails alone, like brew;
-                    // the other names still install.
-                    Err(error) => {
-                        ui::error(&format!("{error:#}"));
-                        code = 1;
-                    }
-                }
+                ui::error(&format!("{error:#}"));
+                code = 1;
                 continue;
             }
         };
-        if let Some(needs) = ferment_core::tap::needs_brew(&formula) {
-            code |= install_with_brew(&config, &needs, false, options)?;
+        if let Some(needs) = ferment_core::tap::not_yet_supported(&formula) {
+            ui::error(&needs.to_string());
+            code = 1;
             continue;
         }
         // A bare name that homebrew/core lacks is a formula of the same tap.
@@ -195,8 +191,8 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
         ) {
             Ok(keg) => keg,
             Err(error) => {
-                let needs = error.downcast::<ferment_core::tap::NeedsBrew>()?;
-                code |= install_with_brew(&config, &needs, false, options)?;
+                ui::error(&format!("{error:#}"));
+                code = 1;
                 continue;
             }
         };
@@ -211,55 +207,6 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
         }
     }
     Ok(code)
-}
-
-/// Hand a tap formula that builds from source (or a tap formula or cask
-/// whose Ruby is outside ferment's subset) to the real brew of the same prefix.
-pub(super) fn install_with_brew(
-    config: &ferment_core::config::Config,
-    needs: &ferment_core::tap::NeedsBrew,
-    cask: bool,
-    options: &InstallOptions,
-) -> Result<u8> {
-    let what = if cask { "cask" } else { "formula" };
-    let flag = if cask { " --cask" } else { "" };
-    let Some(brew) = super::real_brew(config) else {
-        bail!(
-            "{needs}\nferment installs bottles, prebuilt downloads and casks without Ruby blocks itself, but this {what} needs Homebrew.\nInstall Homebrew into {} (see https://brew.sh), then run `fm install{flag} {}` again: ferment hands such packages to brew",
-            config.paths.prefix.display(),
-            needs.full_name
-        );
-    };
-    let verb = if options.force {
-        "reinstall"
-    } else {
-        "install"
-    };
-    if !options.quiet {
-        ui::ohai(&format!(
-            "{} needs Homebrew; running `brew {verb}{flag} {}`",
-            needs.full_name, needs.full_name
-        ));
-    }
-    let mut command = std::process::Command::new(&brew);
-    command.arg(verb);
-    if cask {
-        command.arg("--cask");
-    }
-    if options.quiet {
-        command.arg("--quiet");
-    }
-    if options.verbose {
-        command.arg("--verbose");
-    }
-    let status = command.arg(&needs.full_name).status().map_err(|error| {
-        anyhow::anyhow!(
-            "run {} {verb}{flag} {}: {error}",
-            brew.display(),
-            needs.full_name
-        )
-    })?;
-    Ok(status.code().map_or(1, |code| code.clamp(0, 255) as u8))
 }
 
 pub(super) fn run_formulae(

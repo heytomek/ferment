@@ -387,10 +387,9 @@ fn mismatch(job: &FetchJob, expected: &str, actual: &str) -> anyhow::Error {
 async fn fetch_one(client: reqwest::Client, config: Arc<Config>, job: FetchJob) -> Result<Fetched> {
     if is_git(&job.url, &job.url_kwargs) {
         bail!(
-            "{} downloads a git checkout ({}), which ferment does not support yet. Install it with `brew install --cask {}`",
+            "{} downloads a git checkout ({}), which ferment does not support yet. Update ferment with `fm self-update` and try again later",
             job.token,
-            job.url,
-            job.token
+            job.url
         );
     }
     if let Some(expected) = &job.sha256
