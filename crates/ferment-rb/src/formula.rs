@@ -1395,6 +1395,10 @@ impl<'a> Interp<'a> {
                     }
                 }
                 "name" | "full_name" => return Ok(Some(Value::str(&self.name))),
+                // brew 7's canonical launchd and systemd names (`Homebrew::Service`).
+                "plist_name" | "service_name" => {
+                    return Ok(Some(Value::str(format!("sh.brew.{}", self.name))));
+                }
                 "pkg_version" => {
                     let rev = self.fstate().revision;
                     let v = self.current_version();

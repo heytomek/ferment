@@ -276,3 +276,11 @@ fn ranges() {
     );
     check(r#"(..3).cover?(-50) ? "yes" : "no""#, "yes");
 }
+
+#[test]
+fn service_names_follow_brew_7() {
+    check(
+        "plist_name + \" \" + service_name",
+        "sh.brew.demo sh.brew.demo",
+    );
+}
