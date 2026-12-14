@@ -19,6 +19,8 @@ use crate::{Error, ErrorKind, Host, InstallContext, Os};
 
 #[derive(Default)]
 pub(crate) struct FormulaState<'a> {
+    /// `version` inside `head do`.
+    head_version: Option<String>,
     pub class_name: Option<String>,
     desc: Option<String>,
     homepage: Option<String>,
@@ -438,6 +440,7 @@ fn build_record(
     );
     let empty_caveats = caveats.as_deref() == Some("");
     put("caveats", json!(caveats));
+    put("head_version", json!(st.head_version));
     if let Some(s) = service {
         let run = s.run.map(|r| json!([r])).unwrap_or(Json::Null);
         put("service_run_args", run);
@@ -1046,7 +1049,10 @@ impl<'a> Interp<'a> {
                         ))));
                     }
                     let t = text0(self)?;
-                    if !self.fstate().in_head {
+                    if self.fstate().in_head {
+                        // `head do version "1.2pre" end`: brew's head version.
+                        self.fstate().head_version = Some(t);
+                    } else {
                         self.fstate().version = Some(t);
                     }
                 }

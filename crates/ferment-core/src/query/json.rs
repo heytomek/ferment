@@ -651,7 +651,7 @@ fn formula_object(config: &Config, record: &Value, origin: &Origin<'_>) -> Value
         "versions".into(),
         json!({
             "stable": get("stable_version"),
-            "head": head_args.map(|_| "HEAD"),
+            "head": head_args.map(|_| get("head_version").and_then(Value::as_str).unwrap_or("HEAD")),
             "bottle": has_bottle,
         }),
     );
@@ -931,7 +931,10 @@ fn formula_object(config: &Config, record: &Value, origin: &Origin<'_>) -> Value
         "ruby_source_checksum".into(),
         get("ruby_source_checksum").map_or_else(|| json!({}), |sum| json!({ "sha256": sum })),
     );
-    if head_args.is_some() && head_deps != stable_deps {
+    // brew: head dependencies appear unless they equal the stable ones; a
+    // head-only formula has no stable spec, so they always appear.
+    let stable_spec = get("stable_url_args").is_some();
+    if head_args.is_some() && (!stable_spec || head_deps != stable_deps) {
         let mut head = Map::new();
         dependency_keys(&head_deps, &mut head);
         object.insert("head_dependencies".into(), Value::Object(head));
