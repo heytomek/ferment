@@ -177,6 +177,19 @@ fn limits_stop_huge_values() {
         assert!(eval(body).is_err(), "{body} should fail, not allocate");
     }
     assert!(eval("\"\\u1\u{e9}\u{e9}\"").is_err());
+    // Deep nesting is a syntax error, not a stack overflow. fm parses on
+    // its main thread (8 MiB of stack); test threads have 2 MiB.
+    let on_main_stack = |source: String| {
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(move || eval(&source))
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    assert!(on_main_stack(format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000))).is_err());
+    assert!(on_main_stack(format!("{}1{}", "\"#{".repeat(5_000), "}\"".repeat(5_000))).is_err());
+    assert_eq!(on_main_stack(format!("{}1{}", "(".repeat(25), ")".repeat(25))).unwrap(), "1");
 }
 
 #[test]

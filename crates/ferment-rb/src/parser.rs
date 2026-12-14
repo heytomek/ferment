@@ -34,7 +34,13 @@ struct Parser {
     scopes: Vec<(Vec<String>, bool)>,
     /// While parsing command arguments, a `do` belongs to the outer command.
     no_do: usize,
+    /// Nesting of expressions, so that tap code nested thousands of levels
+    /// deep is a syntax error instead of a stack overflow.
+    depth: usize,
 }
+
+/// How deep expressions, blocks and interpolations may nest.
+const MAX_DEPTH: usize = 32;
 
 pub(crate) fn parse(src: &str) -> R<Vec<Node>> {
     let mut p = Parser {
@@ -42,6 +48,7 @@ pub(crate) fn parse(src: &str) -> R<Vec<Node>> {
         pos: 0,
         scopes: vec![(Vec::new(), true)],
         no_do: 0,
+        depth: 0,
     };
     let body = p.stmts(&[])?;
     if !matches!(p.peek(), Tok::Eof) {
@@ -619,6 +626,20 @@ impl Parser {
     }
 
     fn unary(&mut self) -> R<Node> {
+        if self.depth >= MAX_DEPTH {
+            return Err(Error::new(
+                ErrorKind::Syntax,
+                self.line(),
+                format!("expressions nest more than {MAX_DEPTH} levels deep"),
+            ));
+        }
+        self.depth += 1;
+        let node = self.unary_inner();
+        self.depth -= 1;
+        node
+    }
+
+    fn unary_inner(&mut self) -> R<Node> {
         let line = self.line();
         match self.peek() {
             Tok::Op("!") => {
@@ -1185,6 +1206,7 @@ impl Parser {
                         pos: 0,
                         scopes: self.scopes.clone(),
                         no_do: 0,
+                        depth: self.depth,
                     };
                     let mut body = sub.stmts(&[])?;
                     if !matches!(sub.peek(), Tok::Eof) {
