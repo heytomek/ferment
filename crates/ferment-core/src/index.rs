@@ -646,7 +646,7 @@ fn offset_of(payload: &str, part: &str) -> u32 {
 }
 
 /// Whether a `uses_from_macos` dependency is needed on this platform.
-fn uses_from_macos_needed(platform: &Platform, since: Option<&str>) -> bool {
+pub(crate) fn uses_from_macos_needed(platform: &Platform, since: Option<&str>) -> bool {
     if !platform.is_macos() {
         return true;
     }

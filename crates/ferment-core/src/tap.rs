@@ -501,35 +501,59 @@ pub fn load_formula(config: &Config, full_name: &str, quiet: bool) -> Result<Tap
 }
 
 /// Core dependencies of a tap formula, runtime only.
-pub fn runtime_dependency_names(record: &Value) -> Vec<String> {
-    record
-        .get("stable_dependencies")
-        .and_then(Value::as_array)
-        .map(|deps| {
-            deps.iter()
-                .filter_map(crate::api::parse_dependency)
-                .filter(|dep| dep.tags.is_runtime() && !dep.name.starts_with(':'))
-                .map(|dep| dep.name)
-                .collect()
-        })
-        .unwrap_or_default()
+pub fn runtime_dependency_names(record: &Value, platform: &crate::config::Platform) -> Vec<String> {
+    dependency_names(record, platform, false)
 }
 
 /// Build dependencies of a tap formula (`depends_on "x" => :build`).
-pub fn build_dependency_names(record: &Value) -> Vec<String> {
-    record
+pub fn build_dependency_names(record: &Value, platform: &crate::config::Platform) -> Vec<String> {
+    dependency_names(record, platform, true)
+}
+
+/// Runtime or build dependencies, with the `uses_from_macos` ones this
+/// platform needs (all of them on Linux), as brew resolves them.
+fn dependency_names(
+    record: &Value,
+    platform: &crate::config::Platform,
+    build: bool,
+) -> Vec<String> {
+    let wanted = |tags: crate::api::DepTags| {
+        if build {
+            tags.has(crate::api::DepTags::BUILD)
+        } else {
+            tags.is_runtime()
+        }
+    };
+    let mut names: Vec<String> = record
         .get("stable_dependencies")
         .and_then(Value::as_array)
-        .map(|deps| {
-            deps.iter()
-                .filter_map(crate::api::parse_dependency)
-                .filter(|dep| {
-                    dep.tags.has(crate::api::DepTags::BUILD) && !dep.name.starts_with(':')
-                })
-                .map(|dep| dep.name)
-                .collect()
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(crate::api::parse_dependency)
+        .filter(|dep| wanted(dep.tags) && !dep.name.starts_with(':'))
+        .map(|dep| dep.name)
+        .collect();
+    for value in record
+        .get("stable_uses_from_macos")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let entries = match value {
+            Value::Array(items) => items.clone(),
+            other => vec![other.clone()],
+        };
+        for entry in entries {
+            if let Some((name, tags, since)) = crate::api::parse_uses_from_macos(&entry)
+                && wanted(tags)
+                && crate::index::uses_from_macos_needed(platform, since.as_deref())
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+        }
+    }
+    names
 }
 
 /// The dependencies a build sees (brew's `ENV.deps`): the formula's build
@@ -537,12 +561,12 @@ pub fn build_dependency_names(record: &Value) -> Vec<String> {
 /// with its `opt` path and whether it is keg-only.
 fn build_deps(config: &Config, formula: &TapFormula) -> Vec<crate::build::env::Dep> {
     let index = crate::store::open_index(config).ok();
-    let runtime = runtime_dependency_names(&formula.record);
+    let runtime = runtime_dependency_names(&formula.record, &config.platform);
     let direct: Vec<(String, bool)> = runtime
         .iter()
         .map(|name| (name.clone(), true))
         .chain(
-            build_dependency_names(&formula.record)
+            build_dependency_names(&formula.record, &config.platform)
                 .into_iter()
                 .map(|name| (name, false)),
         )
@@ -1008,7 +1032,7 @@ fn pour_bottle(
         ui::ohai(&format!("Pouring {}", job.file_name));
     }
     crate::install::linux_global_setup(config)?;
-    let deps: Vec<String> = runtime_dependency_names(record)
+    let deps: Vec<String> = runtime_dependency_names(record, &config.platform)
         .into_iter()
         .map(|dep| dep.rsplit('/').next().unwrap_or(&dep).to_owned())
         .collect();
@@ -1679,25 +1703,26 @@ pub fn install_formula(
     )?;
     // Same entry shape as core receipts, so brew's dependents checks read them.
     let index = crate::store::open_index(config).ok();
-    let runtime_dependencies: Vec<Value> = runtime_dependency_names(&formula.record)
-        .into_iter()
-        .map(|dep| {
-            let found = index
-                .as_ref()
-                .and_then(|index| index.formula_id(&dep).map(|id| (index, id)));
-            let Some((index, id)) = found else {
-                return json!({"full_name": dep, "declared_directly": true});
-            };
-            json!({
-                "full_name": dep,
-                "version": index.formula_version(id),
-                "revision": index.formula_revision(id),
-                "bottle_rebuild": index.formula_rebuild(id),
-                "pkg_version": index.formula_pkg_version(id),
-                "declared_directly": true,
+    let runtime_dependencies: Vec<Value> =
+        runtime_dependency_names(&formula.record, &config.platform)
+            .into_iter()
+            .map(|dep| {
+                let found = index
+                    .as_ref()
+                    .and_then(|index| index.formula_id(&dep).map(|id| (index, id)));
+                let Some((index, id)) = found else {
+                    return json!({"full_name": dep, "declared_directly": true});
+                };
+                json!({
+                    "full_name": dep,
+                    "version": index.formula_version(id),
+                    "revision": index.formula_revision(id),
+                    "bottle_rebuild": index.formula_rebuild(id),
+                    "pkg_version": index.formula_pkg_version(id),
+                    "declared_directly": true,
+                })
             })
-        })
-        .collect();
+            .collect();
     let receipt = json!({
         "homebrew_version": format!("ferment {}", env!("CARGO_PKG_VERSION")),
         "used_options": [],

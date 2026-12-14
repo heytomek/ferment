@@ -134,28 +134,29 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
         let index = ferment_core::store::open_index(&config).ok();
         // A formula built from source needs its build dependencies too.
         let built = formula.record.get("bottle_checksum").is_none();
-        let deps: Vec<String> = ferment_core::tap::runtime_dependency_names(&formula.record)
-            .into_iter()
-            .chain(if built {
-                ferment_core::tap::build_dependency_names(&formula.record)
-            } else {
-                Vec::new()
-            })
-            .map(|dep| {
-                let in_core = index
-                    .as_ref()
-                    .is_some_and(|index| index.resolve_formula(&dep).is_some());
-                if dep.contains('/')
-                    || in_core
-                    || ferment_core::tap::find_formula_file(&config.paths, &formula.tap, &dep)
-                        .is_none()
-                {
-                    dep
+        let deps: Vec<String> =
+            ferment_core::tap::runtime_dependency_names(&formula.record, &config.platform)
+                .into_iter()
+                .chain(if built {
+                    ferment_core::tap::build_dependency_names(&formula.record, &config.platform)
                 } else {
-                    format!("{}/{dep}", formula.tap.full())
-                }
-            })
-            .collect();
+                    Vec::new()
+                })
+                .map(|dep| {
+                    let in_core = index
+                        .as_ref()
+                        .is_some_and(|index| index.resolve_formula(&dep).is_some());
+                    if dep.contains('/')
+                        || in_core
+                        || ferment_core::tap::find_formula_file(&config.paths, &formula.tap, &dep)
+                            .is_none()
+                    {
+                        dep
+                    } else {
+                        format!("{}/{dep}", formula.tap.full())
+                    }
+                })
+                .collect();
         if !deps.is_empty() && !options.ignore_dependencies {
             let dep_options = InstallOptions {
                 as_dependency: true,
