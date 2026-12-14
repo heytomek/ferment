@@ -543,7 +543,12 @@ mod tests {
         options.env.insert("appdir".into(), "/EnvApps".into());
         let config = CaskConfig::for_install(home, None, &options);
         assert_eq!(config.dir("appdir"), Path::new("/EnvApps"));
-        assert_eq!(config.dir("fontdir"), Path::new("/H/Library/Fonts"));
+        let fonts = if cfg!(target_os = "macos") {
+            "/H/Library/Fonts"
+        } else {
+            "/H/.local/share/fonts"
+        };
+        assert_eq!(config.dir("fontdir"), Path::new(fonts));
         let mut saved = config.clone();
         saved.explicit.insert("appdir".into(), "/Saved".into());
         let again = CaskConfig::for_install(home, Some(&saved), &CaskOptions::default());
