@@ -1185,9 +1185,14 @@ mod tests {
         }
         assert!(manpage_section("x.9").is_none());
         let font = artifact(json!([":font", ["ttf/FiraCode-Bold.ttf"]]), &fixture);
+        let fonts = if cfg!(target_os = "macos") {
+            "home/Library/Fonts"
+        } else {
+            "home/.local/share/fonts"
+        };
         assert_eq!(
             env.moved_target(&font).unwrap(),
-            fixture.root.join("home/Library/Fonts/FiraCode-Bold.ttf")
+            fixture.root.join(fonts).join("FiraCode-Bold.ttf")
         );
         let generic = artifact(
             json!([":artifact", ["x"], {":target": "/$HOME/Library/X"}]),
