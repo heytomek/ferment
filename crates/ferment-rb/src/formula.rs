@@ -326,11 +326,11 @@ fn load(
     };
     // Static caveats: evaluated with placeholder paths, omitted if they need install-time state.
     let caveats = match it.methods.get("caveats").cloned() {
-        Some(m) => it
-            .call_user("caveats", m, Args::default(), 0)
-            .ok()
-            .map(|v| v.to_s())
-            .filter(|s| !s.is_empty()),
+        // brew keeps an empty String ("") and shows nil as null.
+        Some(m) => match it.call_user("caveats", m, Args::default(), 0) {
+            Ok(Value::Nil) | Err(_) => None,
+            Ok(value) => Some(value.to_s()),
+        },
         None => None,
     };
     let has_install = it.methods.contains_key("install");
@@ -436,6 +436,7 @@ fn build_record(
         "pour_bottle_args",
         st.pour_bottle.clone().unwrap_or(Json::Null),
     );
+    let empty_caveats = caveats.as_deref() == Some("");
     put("caveats", json!(caveats));
     if let Some(s) = service {
         let run = s.run.map(|r| json!([r])).unwrap_or(Json::Null);
@@ -476,6 +477,10 @@ fn build_record(
     }
     if !st.incompatible.is_empty() {
         rec.insert("incompatible".into(), json!(true));
+    }
+    // An empty caveats String stays in the record, as in brew's API.
+    if empty_caveats {
+        rec.insert("caveats".into(), json!(""));
     }
     Json::Object(rec)
 }
