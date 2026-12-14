@@ -8,6 +8,10 @@ use std::process::ExitCode;
 
 /// Parse the process arguments, run the command and return its exit code.
 pub fn run() -> ExitCode {
+    // brew.sh runs `umask go-w`: files fm creates are never group- or
+    // world-writable, whatever the caller's umask.
+    let old = rustix::process::umask(rustix::fs::Mode::from_bits_truncate(0o022));
+    rustix::process::umask(old | rustix::fs::Mode::from_bits_truncate(0o022));
     // Started as `cc`, `clang++`, `ld`, ... from a build's wrapper
     // directory: act as brew's superenv compiler wrapper.
     let mut raw = std::env::args();

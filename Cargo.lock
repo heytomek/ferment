@@ -317,6 +317,7 @@ dependencies = [
  "flate2",
  "regex",
  "reqwest",
+ "rustix",
  "self-replace",
  "semver",
  "serde",

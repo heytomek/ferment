@@ -278,7 +278,16 @@ pub fn build_environment(
     set("HOMEBREW_OPT", s(&prefix.join("opt")));
     set("HOMEBREW_TEMP", temp.clone());
     set("HOMEBREW_CACHE", s(cache));
-    set("HOMEBREW_OPTFLAGS", "-march=native".into());
+    // brew's optimization flags for a local build: the native CPU on Linux;
+    // on macOS the oldest CPU of the platform (none on Apple silicon,
+    // westmere for Intel on Ventura and later, else nehalem).
+    let optflags = match (mac, config.platform.arch, config.platform.macos_version) {
+        (false, _, _) => "-march=native",
+        (true, crate::config::Arch::Arm64, _) => "",
+        (true, _, Some((major, _))) if major >= 13 => "-march=westmere",
+        (true, _, _) => "-march=nehalem",
+    };
+    set("HOMEBREW_OPTFLAGS", optflags.into());
     if let Some(cmake) = join(
         keg_only
             .iter()
