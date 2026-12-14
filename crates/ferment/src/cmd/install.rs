@@ -92,6 +92,8 @@ fn split_kinds(
             formulae.push(name.clone());
         } else if index.resolve_cask(name).is_some() {
             casks.push(name.clone());
+        } else if let [full] = ferment_core::tap::find_in_taps(&paths, name).as_slice() {
+            formulae.push(full.clone());
         } else {
             bail!(
                 "No available formula or cask with the name \"{name}\".\nSearch for it with `fm search {name}`"
@@ -151,7 +153,19 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
             code |= run_formulae(ctx, &deps, Mode::Install, &dep_options)?;
         }
         let installed = cellar::kegs(&config.paths, &formula.name);
-        let version = formula.def.version().unwrap_or("");
+        let version = formula
+            .record
+            .get("stable_version")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let version = match formula
+            .record
+            .get("revision")
+            .and_then(serde_json::Value::as_u64)
+        {
+            Some(revision) if revision > 0 => format!("{version}_{revision}"),
+            _ => version.to_owned(),
+        };
         if installed.iter().any(|keg| keg.version == version) && !options.force {
             ui::warn(&format!(
                 "{name} {version} is already installed and up-to-date.\nTo reinstall {version}, run:\n  fm reinstall {name}"
@@ -308,6 +322,39 @@ pub(super) fn run_formulae(
     Ok(u8::from(!outcome.failures.is_empty()))
 }
 
+/// brew's `Trust.trust_fully_qualified_items!`: a `user/repo/name` the user
+/// typed is trusted (as a formula, or a cask when only the tap has a cask of
+/// that name or `--cask` is given) before it loads. Taps it first.
+fn trust_named(ctx: &Ctx, names: &[String], cask_only: bool, formula_only: bool) -> Result<()> {
+    let paths = &ctx.config.paths;
+    for name in names {
+        let Some((tap, item)) =
+            ferment_core::tap::split_full_name(name).filter(|(tap, _)| !tap.is_official())
+        else {
+            continue;
+        };
+        ferment_core::tap::tap(paths, &tap, None, true)?;
+        let formula =
+            !cask_only && ferment_core::tap::find_formula_file(paths, &tap, &item).is_some();
+        let cask = !formula_only && ferment_core::tap::find_cask_file(paths, &tap, &item).is_some();
+        let kind = if formula {
+            ferment_core::trust::Kind::Formula
+        } else if cask {
+            ferment_core::trust::Kind::Cask
+        } else {
+            continue;
+        };
+        if ferment_core::trust::item_trusted(paths, kind, &tap, &item) {
+            continue;
+        }
+        let entry = ferment_core::trust::item_entry(paths, &tap, &item);
+        if ferment_core::trust::update(kind, &entry, true)? {
+            eprintln!("==> Trusted {} {}/{item}", kind.name(), tap.full());
+        }
+    }
+    Ok(())
+}
+
 pub fn install(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     super::cask::parse_flags(args)?;
     let cask_only = args.flag(&["--cask", "--casks"]);
@@ -318,6 +365,9 @@ pub fn install(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         bail!(
             "Invalid usage: This command requires at least 1 formula or cask argument.\nExample: fm install wget"
         );
+    }
+    if !options.dry_run {
+        trust_named(ctx, &names, cask_only, formula_only)?;
     }
     let (formulae, casks) = split_kinds(ctx, &names, cask_only, formula_only)?;
     let mut code = run_formulae(ctx, &formulae, Mode::Install, &options)?;
@@ -337,6 +387,9 @@ pub fn reinstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         bail!(
             "Invalid usage: This command requires at least 1 formula or cask argument.\nExample: fm reinstall wget"
         );
+    }
+    if !options.dry_run {
+        trust_named(ctx, &names, cask_only, formula_only)?;
     }
     let (formulae, casks) = split_kinds(ctx, &names, cask_only, formula_only)?;
     for name in &formulae {
@@ -401,6 +454,9 @@ pub fn upgrade(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         };
         (formulae, casks)
     } else {
+        if !options.dry_run {
+            trust_named(ctx, &names, cask_only, formula_only)?;
+        }
         split_kinds(ctx, &names, cask_only, formula_only)?
     };
     if formulae.is_empty() && casks.is_empty() {

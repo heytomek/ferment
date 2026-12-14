@@ -119,6 +119,8 @@ const COMMANDS: &[(&str, Command)] = &[
     ("bundle", bundle::bundle),
     ("tap", tap::tap),
     ("untap", tap::untap),
+    ("trust", tap::trust),
+    ("untrust", tap::untrust),
     ("tap-info", tap::tap_info),
     ("self-update", self_update::self_update),
     ("selfupdate", self_update::self_update),

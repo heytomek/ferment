@@ -145,35 +145,14 @@ pub fn tap_items(paths: &Paths, casks: bool) -> Vec<TapItem> {
 /// Trusted taps and the trusted items under `key` (`trustedformulae`,
 /// `trustedcasks`) from brew's trust store, `trust.json`.
 pub fn trust_store(key: &str) -> (Vec<String>, Vec<String>) {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let config_home = std::env::var("HOMEBREW_USER_CONFIG_HOME")
-        .ok()
-        .filter(|dir| !dir.is_empty())
-        .unwrap_or_else(|| {
-            let xdg = std::env::var("XDG_CONFIG_HOME")
-                .ok()
-                .filter(|dir| !dir.is_empty())
-                .map(|dir| format!("{dir}/homebrew"));
-            xdg.filter(|dir| std::path::Path::new(dir).is_dir())
-                .unwrap_or_else(|| format!("{home}/.homebrew"))
-        });
-    let store: serde_json::Value = std::fs::read(format!("{config_home}/trust.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    let list = |name: &str| -> Vec<String> {
-        store
-            .get(name)
-            .and_then(|v| v.as_array())
-            .map_or_else(Vec::new, |items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.as_str())
-                    .map(str::to_owned)
-                    .collect()
-            })
+    use crate::trust::{Kind, entries};
+    let kind = match key {
+        "trustedcasks" => Kind::Cask,
+        "trustedcommands" => Kind::Command,
+        "trustedtaps" => Kind::Tap,
+        _ => Kind::Formula,
     };
-    (list("trustedtaps"), list(key))
+    (entries(Kind::Tap), entries(kind))
 }
 
 /// brew's `FormulaUnavailableError` text with the spell-checker suffix.

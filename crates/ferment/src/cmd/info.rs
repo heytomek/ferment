@@ -1133,6 +1133,142 @@ mod human {
         Ok(0)
     }
 
+    /// `info user/repo/name`: brew's main lines for a tap formula or cask.
+    fn tap_info(ctx: &mut Ctx, full: &str, only: Only, out: &mut dyn std::io::Write) -> Result<()> {
+        let config = ctx.config.clone();
+        let (object, kind) = match super::tap_package(&config, full, only)? {
+            super::TapPackage::Formula(formula) => {
+                (json::tap_formula(&config, &formula), "formula")
+            }
+            super::TapPackage::Cask(object) => (object, "cask"),
+        };
+        let text = |key: &str| object.get(key).and_then(Value::as_str).unwrap_or("");
+        let list = |value: Option<&Value>| -> Vec<String> {
+            value
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        };
+        if kind == "formula" {
+            let mut flags = Vec::new();
+            if object.pointer("/versions/bottle") == Some(&Value::Bool(true)) {
+                flags.push("bottled");
+            }
+            let flags = if flags.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", flags.join(", "))
+            };
+            let head = if object
+                .pointer("/versions/head")
+                .is_some_and(|v| !v.is_null())
+            {
+                ", HEAD"
+            } else {
+                ""
+            };
+            writeln!(
+                out,
+                "{}",
+                term::ohai_title(&format!(
+                    "{}: stable {}{flags}{head}",
+                    text("full_name"),
+                    object
+                        .pointer("/versions/stable")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                ))
+            )?;
+        } else {
+            writeln!(
+                out,
+                "{}",
+                term::ohai_title(&format!("{}: {}", text("full_token"), text("version")))
+            )?;
+            let names = list(object.get("name"));
+            if !names.is_empty() {
+                writeln!(out, "{}", names.join(", "))?;
+            }
+        }
+        for line in [text("desc"), text("homepage")] {
+            if !line.is_empty() {
+                writeln!(out, "{line}")?;
+            }
+        }
+        let paths = &config.paths;
+        if kind == "formula" {
+            let kegs = object
+                .get("installed")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if kegs.is_empty() {
+                writeln!(out, "Not installed")?;
+            } else {
+                writeln!(out, "Installed")?;
+                let linked = object.get("linked_keg").and_then(Value::as_str);
+                for keg in &kegs {
+                    let version = keg.get("version").and_then(Value::as_str).unwrap_or("");
+                    let path = paths.cellar.join(text("name")).join(version);
+                    let mark = if Some(version) == linked { " *" } else { "" };
+                    writeln!(out, "{} ({}){mark}", path.display(), installed::abv(&path))?;
+                }
+            }
+        } else if let Some(version) = object.get("installed").and_then(Value::as_str) {
+            writeln!(out, "Installed")?;
+            writeln!(
+                out,
+                "{}",
+                paths.caskroom.join(text("token")).join(version).display()
+            )?;
+        } else {
+            writeln!(out, "Not installed")?;
+        }
+        let (tap, _) =
+            ferment_core::tap::split_full_name(full).unwrap_or_else(|| unreachable!("tap name"));
+        let source = text("ruby_source_path");
+        let from = if kind == "cask" && source.is_empty() {
+            String::new()
+        } else if tap.remote().starts_with("https://github.com/") {
+            format!(
+                "{}/blob/HEAD/{source}",
+                tap.remote().trim_end_matches(".git")
+            )
+        } else {
+            tap.path(paths).join(source).display().to_string()
+        };
+        if !from.is_empty() {
+            writeln!(out, "From: {from}")?;
+        }
+        if kind == "formula" {
+            if !text("license").is_empty() {
+                writeln!(out, "License: {}", text("license"))?;
+            }
+            let build = list(object.get("build_dependencies"));
+            let required = list(object.get("dependencies"));
+            if !build.is_empty() || !required.is_empty() {
+                writeln!(out, "{}", term::ohai_title("Dependencies"))?;
+                if !build.is_empty() {
+                    writeln!(out, "Build: {}", build.join(", "))?;
+                }
+                if !required.is_empty() {
+                    writeln!(out, "Required: {}", required.join(", "))?;
+                }
+            }
+        }
+        if !text("caveats").is_empty() {
+            writeln!(out, "{}", term::ohai_title("Caveats"))?;
+            writeln!(
+                out,
+                "{}",
+                ferment_core::api::expand_placeholders(text("caveats"), paths).trim_end()
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn print(ctx: &mut Ctx, named: &[String], installed_flag: bool, only: Only) -> Result<u8> {
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
         if installed_flag {
@@ -1159,6 +1295,17 @@ mod human {
         let mut failed = false;
         let mut seen: Vec<Package> = Vec::new();
         for (position, name) in named.iter().enumerate() {
+            if super::is_tap_name(name) {
+                if position > 0 {
+                    writeln!(out)?;
+                }
+                if let Err(error) = tap_info(ctx, name, only, &mut out) {
+                    out.flush()?;
+                    ferment_core::ui::error(&format!("{error:#}"));
+                    failed = true;
+                }
+                continue;
+            }
             let resolved = {
                 let index = ctx.index()?;
                 names::resolve(index, &paths, name, only)
@@ -1174,15 +1321,24 @@ mod human {
                         Package::Formula(id) => formula_info(ctx, id, &mut out)?,
                         Package::Cask(id) => cask_info(ctx, id, &mut out)?,
                         Package::Installed { full_name, .. } => {
-                            out.flush()?;
-                            ferment_core::ui::error(&format!(
-                                "{full_name} is a third-party tap formula and ferment cannot read tap formula files yet. Run `brew info {full_name}` instead"
-                            ));
-                            failed = true;
+                            if let Err(error) = tap_info(ctx, &full_name, only, &mut out) {
+                                out.flush()?;
+                                ferment_core::ui::error(&format!("{error:#}"));
+                                failed = true;
+                            }
                         }
                     }
                 }
                 Err(message) => {
+                    // A short name that only a tapped third-party tap has.
+                    if let [full] = ferment_core::tap::find_in_taps(&paths, name).as_slice() {
+                        if let Err(error) = tap_info(ctx, full, only, &mut out) {
+                            out.flush()?;
+                            ferment_core::ui::error(&format!("{error:#}"));
+                            failed = true;
+                        }
+                        continue;
+                    }
                     out.flush()?;
                     ferment_core::ui::error(&message);
                     failed = true;
@@ -1228,59 +1384,51 @@ pub fn info(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
     }
     let named = args.named()?;
-    // `user/repo/name` from a third-party tap: evaluate its Ruby file.
-    let (taps, named): (Vec<String>, Vec<String>) = named.into_iter().partition(|name| {
-        ferment_core::tap::split_full_name(name).is_some_and(|(tap, _)| !tap.is_official())
-    });
-    for full in &taps {
-        let formula = ferment_core::tap::load_formula(&ctx.config, full, true)?;
-        let record = &formula.record;
-        let text = |key: &str| {
-            record
-                .get(key)
-                .and_then(|value| value.as_str())
-                .unwrap_or("")
-        };
-        let version = formula.def.version().unwrap_or("");
-        ferment_core::ui::ohai(&format!("{full}: stable {version}"));
-        for line in [text("desc"), text("homepage")] {
-            if !line.is_empty() {
-                println!("{line}");
-            }
-        }
-        let kegs = ferment_core::cellar::kegs(&ctx.config.paths, &formula.name);
-        if kegs.is_empty() {
-            println!("Not installed");
-        } else {
-            for keg in kegs {
-                println!(
-                    "{} ({})",
-                    keg.path.display(),
-                    ferment_core::cellar::abv(&keg.path)
-                );
-            }
-        }
-        println!("From: {}", formula.file.display());
-        if let Some(license) = record
-            .get("license")
-            .map(ferment_core::api::license_to_string)
-            .filter(|text| !text.is_empty())
-        {
-            println!("License: {license}");
-        }
-        let deps = ferment_core::tap::runtime_dependency_names(record);
-        if !deps.is_empty() {
-            ferment_core::ui::ohai("Dependencies");
-            println!("Required: {}", deps.join(", "));
-        }
-    }
-    if named.is_empty() && !taps.is_empty() {
-        return Ok(0);
-    }
     match json.as_deref() {
         Some(version) => print_json(ctx, version, &named, installed_flag, only),
         None => human::print(ctx, &named, installed_flag, only),
     }
+}
+
+/// `user/repo/name` of a third-party tap (not homebrew/core or homebrew/cask).
+fn is_tap_name(name: &str) -> bool {
+    ferment_core::tap::split_full_name(name).is_some_and(|(tap, _)| !tap.is_official())
+}
+
+/// A package from a third-party tap, evaluated from its Ruby file.
+enum TapPackage {
+    Formula(Box<ferment_core::tap::TapFormula>),
+    /// The cask's `info --json=v2` object.
+    Cask(serde_json::Value),
+}
+
+/// Load `user/repo/name` as a formula, or as a cask when `--cask` is given
+/// or the tap has only a cask of that name. Taps the repository if needed.
+fn tap_package(
+    config: &ferment_core::config::Config,
+    full: &str,
+    only: Only,
+) -> Result<TapPackage> {
+    let (tap, name) = ferment_core::tap::split_full_name(full)
+        .ok_or_else(|| anyhow::anyhow!("{full} is not a tap package name. Use user/repo/name"))?;
+    ferment_core::tap::tap(&config.paths, &tap, None, true)?;
+    let cask = match only {
+        Only::Cask => true,
+        Only::Formula => false,
+        _ => {
+            ferment_core::tap::find_formula_file(&config.paths, &tap, &name).is_none()
+                && ferment_core::tap::find_cask_file(&config.paths, &tap, &name).is_some()
+        }
+    };
+    if cask {
+        let (token, bytes) = ferment_core::tap::load_cask_json(config, full, true, false)?;
+        let record = serde_json::from_slice(&bytes)?;
+        return Ok(TapPackage::Cask(json::tap_cask(
+            config, &tap, &token, record,
+        )));
+    }
+    let formula = ferment_core::tap::load_formula(config, full, true)?;
+    Ok(TapPackage::Formula(Box::new(formula)))
 }
 
 /// `info --json[=v1|v2]`.
@@ -1322,7 +1470,11 @@ fn print_json(
             for rack in installed::racks(&paths) {
                 match (rack.tap(), index.formula_id(&rack.name)) {
                     (None, Some(id)) => formulae.push(json::formula(&config, index, id)?),
-                    _ => formulae.push(json::installed_tap_formula(&rack)),
+                    _ => formulae.push(
+                        ferment_core::tap::load_formula(&config, &rack.full_name(), true)
+                            .map(|formula| json::tap_formula(&config, &formula))
+                            .unwrap_or_else(|_| json::installed_tap_formula(&rack)),
+                    ),
                 }
             }
         }
@@ -1336,12 +1488,37 @@ fn print_json(
     } else {
         let only = if version == "v1" { Only::Formula } else { only };
         for name in named {
-            match names::resolve(index, &paths, name, only).map_err(anyhow::Error::msg)? {
+            if is_tap_name(name) {
+                match tap_package(&config, name, only)? {
+                    TapPackage::Formula(formula) => {
+                        formulae.push(json::tap_formula(&config, &formula));
+                    }
+                    TapPackage::Cask(object) => casks.push(object),
+                }
+                continue;
+            }
+            let resolved = match names::resolve(index, &paths, name, only) {
+                Ok(package) => package,
+                Err(message) => match ferment_core::tap::find_in_taps(&paths, name).as_slice() {
+                    [full] => {
+                        let formula = ferment_core::tap::load_formula(&config, full, true)?;
+                        formulae.push(json::tap_formula(&config, &formula));
+                        continue;
+                    }
+                    _ => bail!(message),
+                },
+            };
+            match resolved {
                 Package::Formula(id) => formulae.push(json::formula(&config, index, id)?),
                 Package::Cask(id) => casks.push(json::cask(&config, index, id)?),
-                Package::Installed { name, .. } => {
-                    if let Some(rack) = Rack::read(&paths, &name) {
-                        formulae.push(json::installed_tap_formula(&rack));
+                Package::Installed { name, full_name } => {
+                    match ferment_core::tap::load_formula(&config, &full_name, true) {
+                        Ok(formula) => formulae.push(json::tap_formula(&config, &formula)),
+                        Err(_) => {
+                            if let Some(rack) = Rack::read(&paths, &name) {
+                                formulae.push(json::installed_tap_formula(&rack));
+                            }
+                        }
                     }
                 }
             }

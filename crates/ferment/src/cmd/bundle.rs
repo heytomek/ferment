@@ -131,6 +131,40 @@ fn install(ctx: &mut Ctx, path: &Path, no_upgrade: bool) -> Result<u8> {
         let config = ctx.config.clone();
         ferment_core::install::outdated_names(&config, ctx.index()?)
     };
+    // brew applies `trusted: true` before anything loads the entries.
+    let paths = ctx.config.paths.clone();
+    for entry in &entries {
+        let (kind, name, options) = match entry {
+            BrewfileEntry::Tap { name, options, .. } => {
+                (ferment_core::trust::Kind::Tap, name, options)
+            }
+            BrewfileEntry::Brew { name, options } => {
+                (ferment_core::trust::Kind::Formula, name, options)
+            }
+            BrewfileEntry::Cask { token, options } => {
+                (ferment_core::trust::Kind::Cask, token, options)
+            }
+            _ => continue,
+        };
+        if options.get("trusted").and_then(serde_json::Value::as_bool) != Some(true) {
+            continue;
+        }
+        let full = options
+            .get("full_name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(name);
+        let entry = if kind == ferment_core::trust::Kind::Tap {
+            let tap = ferment_core::tap::TapName::parse(full)
+                .with_context(|| format!("Invalid tap name in Brewfile: {full}"))?;
+            ferment_core::trust::tap_reference(&paths, &tap)
+        } else if let Some((tap, item)) = ferment_core::tap::split_full_name(full) {
+            ferment_core::trust::item_entry(&paths, &tap, &item)
+        } else {
+            // Only fully-qualified names map to a tap.
+            continue;
+        };
+        ferment_core::trust::update(kind, &entry, true)?;
+    }
     let mut formulae = Vec::new();
     let mut casks = Vec::new();
     let mut failures = 0u8;
@@ -161,12 +195,17 @@ fn install(ctx: &mut Ctx, path: &Path, no_upgrade: bool) -> Result<u8> {
                 }
                 count += 1;
             }
-            BrewfileEntry::Cask { token, .. } => {
+            BrewfileEntry::Cask { token, options } => {
                 if is_installed_cask(ctx, token) {
                     println!("Using {token}");
                 } else {
                     println!("Installing {token}");
-                    casks.push(token.clone());
+                    // `user/repo/token` keeps a tap cask in its tap.
+                    let full = options
+                        .get("full_name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(token);
+                    casks.push(full.to_owned());
                 }
                 count += 1;
             }

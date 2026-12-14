@@ -128,7 +128,7 @@ pub fn install(
         while let Some((token, named)) = stack.pop() {
             // `user/repo/token` comes from a tap's Ruby file, everything else from the API.
             let source = if ferment_core::tap::split_full_name(&token).is_some() {
-                ferment_core::tap::load_cask_json(&config, &token, options.quiet)
+                ferment_core::tap::load_cask_json(&config, &token, options.quiet, true)
             } else {
                 match index.resolve_cask(&token) {
                     Some(id) => index

@@ -538,10 +538,76 @@ fn installed_kegs(rack: &Rack) -> Vec<Value> {
 
 /// brew's `Formula#to_hash` for a core formula.
 pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<Value> {
-    let paths = &config.paths;
     let bytes = index.formula_json(id)?;
     let record: Value = serde_json::from_slice(&bytes)?;
     let name = index.formula_name(id);
+    let outdated = super::installed::core_rack(&config.paths, name)
+        .is_some_and(|rack| !crate::outdated::outdated_kegs(index, &rack, id).is_empty());
+    Ok(formula_object(
+        config,
+        &record,
+        &Origin {
+            name,
+            full_name: name,
+            tap: "homebrew/core",
+            tap_git_head: Some(index.meta.formula_tap_git_head.clone()),
+            ruby_source_path: ruby_source_path(name),
+            outdated,
+        },
+    ))
+}
+
+/// The `info --json=v2` object of a third-party tap formula from the record
+/// that `ferment-rb` evaluated.
+pub fn tap_formula(config: &Config, formula: &crate::tap::TapFormula) -> Value {
+    let full_name = format!("{}/{}", formula.tap.full(), formula.name);
+    let tap_dir = formula.tap.path(&config.paths);
+    let pkg_version = {
+        let version = formula
+            .record
+            .get("stable_version")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match formula.record.get("revision").and_then(Value::as_u64) {
+            Some(revision) if revision > 0 => format!("{version}_{revision}"),
+            _ => version.to_owned(),
+        }
+    };
+    let tap = formula.tap.full();
+    let outdated = Rack::read(&config.paths, &formula.name)
+        .filter(|rack| rack.tap() == Some(tap.as_str()))
+        .is_some_and(|rack| !rack.kegs.iter().any(|keg| keg.version == pkg_version));
+    formula_object(
+        config,
+        &formula.record,
+        &Origin {
+            name: &formula.name,
+            full_name: &full_name,
+            tap: &tap,
+            tap_git_head: crate::tap::git_head(&tap_dir),
+            ruby_source_path: formula
+                .file
+                .strip_prefix(&tap_dir)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            outdated,
+        },
+    )
+}
+
+/// What a formula's `info --json=v2` object needs beyond its record.
+struct Origin<'a> {
+    name: &'a str,
+    full_name: &'a str,
+    tap: &'a str,
+    tap_git_head: Option<String>,
+    ruby_source_path: String,
+    outdated: bool,
+}
+
+fn formula_object(config: &Config, record: &Value, origin: &Origin<'_>) -> Value {
+    let paths = &config.paths;
+    let name = origin.name;
     let get = |key: &str| record.get(key);
     let strings = |key: &str| -> Value {
         get(key).and_then(Value::as_array).map_or_else(
@@ -551,8 +617,8 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
     };
     let mut object = Map::new();
     object.insert("name".into(), name.into());
-    object.insert("full_name".into(), name.into());
-    object.insert("tap".into(), "homebrew/core".into());
+    object.insert("full_name".into(), origin.full_name.into());
+    object.insert("tap".into(), origin.tap.into());
     object.insert("oldnames".into(), strings("oldnames"));
     let mut aliases: Vec<String> = get("aliases")
         .and_then(Value::as_array)
@@ -811,7 +877,8 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
             .replace(cellar.as_ref(), "$HOMEBREW_CELLAR")
     });
     object.insert("caveats".into(), caveats.into());
-    let rack = super::installed::core_rack(paths, name);
+    let rack =
+        Rack::read(paths, name).filter(|rack| rack.tap().unwrap_or("homebrew/core") == origin.tap);
     let installed = rack.as_ref().map(installed_kegs).unwrap_or_default();
     object.insert("installed".into(), installed.into());
     object.insert(
@@ -824,26 +891,26 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
             .is_some_and(|rack| rack.pinned.is_some())
             .into(),
     );
-    object.insert(
-        "outdated".into(),
-        rack.as_ref()
-            .is_some_and(|rack| !crate::outdated::outdated_kegs(index, rack, id).is_empty())
-            .into(),
-    );
-    Lifecycle::from_record(&record).insert(&mut object);
+    object.insert("outdated".into(), origin.outdated.into());
+    Lifecycle::from_record(record).insert(&mut object);
     object.insert(
         "post_install_steps".into(),
         get("post_install_steps")
             .cloned()
             .unwrap_or_else(|| json!([])),
     );
-    object.insert("post_install_defined".into(), false.into());
-    object.insert("service".into(), service(&record, paths));
     object.insert(
-        "tap_git_head".into(),
-        index.meta.formula_tap_git_head.clone().into(),
+        "post_install_defined".into(),
+        get("post_install_defined")
+            .cloned()
+            .unwrap_or(Value::Bool(false)),
     );
-    object.insert("ruby_source_path".into(), ruby_source_path(name).into());
+    object.insert("service".into(), service(record, paths));
+    object.insert("tap_git_head".into(), origin.tap_git_head.clone().into());
+    object.insert(
+        "ruby_source_path".into(),
+        origin.ruby_source_path.clone().into(),
+    );
     object.insert(
         "ruby_source_checksum".into(),
         get("ruby_source_checksum").map_or_else(|| json!({}), |sum| json!({ "sha256": sum })),
@@ -853,7 +920,7 @@ pub fn formula(config: &Config, index: &Index, id: FormulaId) -> anyhow::Result<
         dependency_keys(&head_deps, &mut head);
         object.insert("head_dependencies".into(), Value::Object(head));
     }
-    Ok(Value::Object(object))
+    Value::Object(object)
 }
 
 /// A minimal object for an installed tap formula that the index does not
@@ -1283,9 +1350,74 @@ fn cask_depends_on(record: &Value) -> Value {
 
 /// brew's `Cask#to_h` for a homebrew/cask cask.
 pub fn cask(config: &Config, index: &Index, id: crate::index::CaskId) -> anyhow::Result<Value> {
-    let paths = &config.paths;
     let token = index.cask_token(id);
-    let mut record: Value = serde_json::from_slice(&index.cask_json(id)?)?;
+    let record: Value = serde_json::from_slice(&index.cask_json(id)?)?;
+    // Old tokens: cask renames, and formulae that migrated to this cask.
+    let migrated = format!("homebrew/cask/{token}");
+    let mut old_tokens: Vec<String> = index
+        .cask_rename_pairs()
+        .filter(|(_, new)| *new == token)
+        .map(|(old, _)| old.to_owned())
+        .collect();
+    old_tokens.extend(
+        index
+            .formula_migration_pairs()
+            .filter(|(_, tap)| *tap == migrated)
+            .map(|(old, _)| old.to_owned()),
+    );
+    let outdated = |cask: &InstalledCask| {
+        crate::outdated::cask(index, cask, id, crate::outdated::Greedy::default()).is_some()
+    };
+    Ok(cask_object(
+        config,
+        record,
+        &CaskOrigin {
+            token,
+            full_token: token,
+            tap: "homebrew/cask",
+            old_tokens,
+            tap_git_head: Some(index.meta.cask_tap_git_head.clone()),
+            outdated: &outdated,
+        },
+    ))
+}
+
+/// The `info --json=v2` object of a third-party tap cask from the record
+/// that `ferment-rb` evaluated (`tap::load_cask_json`).
+pub fn tap_cask(config: &Config, tap: &crate::tap::TapName, token: &str, record: Value) -> Value {
+    let version = record
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let outdated = |cask: &InstalledCask| cask.version != version;
+    cask_object(
+        config,
+        record,
+        &CaskOrigin {
+            token,
+            full_token: &format!("{}/{token}", tap.full()),
+            tap: &tap.full(),
+            old_tokens: Vec::new(),
+            tap_git_head: crate::tap::git_head(&tap.path(&config.paths)),
+            outdated: &outdated,
+        },
+    )
+}
+
+/// What a cask's `info --json=v2` object needs beyond its record.
+struct CaskOrigin<'a> {
+    token: &'a str,
+    full_token: &'a str,
+    tap: &'a str,
+    old_tokens: Vec<String>,
+    tap_git_head: Option<String>,
+    outdated: &'a dyn Fn(&InstalledCask) -> bool,
+}
+
+fn cask_object(config: &Config, mut record: Value, origin: &CaskOrigin<'_>) -> Value {
+    let paths = &config.paths;
+    let token = origin.token;
     localize(&mut record);
     let appdir = std::env::var("HOMEBREW_CASK_OPTS")
         .ok()
@@ -1297,22 +1429,9 @@ pub fn cask(config: &Config, index: &Index, id: crate::index::CaskId) -> anyhow:
     let get = |key: &str| record.get(key);
     let mut object = Map::new();
     object.insert("token".into(), token.into());
-    object.insert("full_token".into(), token.into());
-    // Old tokens: cask renames, and formulae that migrated to this cask.
-    let migrated = format!("homebrew/cask/{token}");
-    let mut old_tokens: Vec<&str> = index
-        .cask_rename_pairs()
-        .filter(|(_, new)| *new == token)
-        .map(|(old, _)| old)
-        .collect();
-    old_tokens.extend(
-        index
-            .formula_migration_pairs()
-            .filter(|(_, tap)| *tap == migrated)
-            .map(|(old, _)| old),
-    );
-    object.insert("old_tokens".into(), old_tokens.into());
-    object.insert("tap".into(), "homebrew/cask".into());
+    object.insert("full_token".into(), origin.full_token.into());
+    object.insert("old_tokens".into(), origin.old_tokens.clone().into());
+    object.insert("tap".into(), origin.tap.into());
     object.insert(
         "name".into(),
         get("names").cloned().unwrap_or_else(|| json!([])),
@@ -1402,9 +1521,9 @@ pub fn cask(config: &Config, index: &Index, id: crate::index::CaskId) -> anyhow:
             .and_then(|cask| cask.pinned.clone())
             .into(),
     );
-    let outdated = installed.as_ref().is_some_and(|cask| {
-        crate::outdated::cask(index, cask, id, crate::outdated::Greedy::default()).is_some()
-    });
+    let outdated = installed
+        .as_ref()
+        .is_some_and(|cask| (origin.outdated)(cask));
     object.insert("outdated".into(), outdated.into());
     let sha256 = get("sha256")
         .and_then(Value::as_str)
@@ -1448,10 +1567,7 @@ pub fn cask(config: &Config, index: &Index, id: crate::index::CaskId) -> anyhow:
             .into(),
     );
     Lifecycle::from_record(&record).insert(&mut object);
-    object.insert(
-        "tap_git_head".into(),
-        index.meta.cask_tap_git_head.clone().into(),
-    );
+    object.insert("tap_git_head".into(), origin.tap_git_head.clone().into());
     object.insert(
         "languages".into(),
         get("languages").cloned().unwrap_or_else(|| json!([])),
@@ -1466,7 +1582,7 @@ pub fn cask(config: &Config, index: &Index, id: crate::index::CaskId) -> anyhow:
             .map(decode)
             .unwrap_or_else(|| json!({})),
     );
-    Ok(Value::Object(object))
+    Value::Object(object)
 }
 
 /// `CFBundleVersion` and `CFBundleShortVersionString` of an app bundle,

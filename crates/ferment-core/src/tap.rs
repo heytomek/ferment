@@ -225,6 +225,48 @@ pub fn find_cask_file(paths: &Paths, tap: &TapName, token: &str) -> Option<PathB
         })
 }
 
+fn stems(files: Vec<PathBuf>) -> Vec<String> {
+    let mut names: Vec<String> = files
+        .iter()
+        .filter_map(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Names of the tap's formulae.
+pub fn formula_names(paths: &Paths, tap: &TapName) -> Vec<String> {
+    let dir = tap.path(paths);
+    let formula_dir = formula_dir(&dir);
+    let recursive = formula_dir != dir;
+    stems(rb_files(&formula_dir, recursive))
+}
+
+/// Tokens of the tap's casks.
+pub fn cask_names(paths: &Paths, tap: &TapName) -> Vec<String> {
+    stems(rb_files(&tap.path(paths).join("Casks"), true))
+}
+
+/// Names of the tap's external commands (`cmd/brew-<name>` or `cmd/<name>.rb`).
+pub fn command_names(paths: &Paths, tap: &TapName) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(tap.path(paths).join("cmd"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(".rb").unwrap_or(&name);
+            (name.ends_with(".rb") || name.starts_with("brew-"))
+                .then(|| stem.trim_start_matches("brew-").to_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
 /// The `ferment-rb` view of this machine.
 pub fn host(config: &Config) -> ferment_rb::Host {
     ferment_rb::Host {
@@ -257,6 +299,37 @@ pub struct TapFormula {
     pub record: Value,
 }
 
+/// `user/repo/name` of every tapped third-party formula called `name`, so
+/// a short name resolves to a tap formula when homebrew/core lacks it.
+pub fn find_in_taps(paths: &Paths, name: &str) -> Vec<String> {
+    installed_taps(paths)
+        .into_iter()
+        .filter(|tap| !tap.is_official() && find_formula_file(paths, tap, name).is_some())
+        .map(|tap| format!("{}/{name}", tap.full()))
+        .collect()
+}
+
+/// The commit a tap's git checkout is at (`.git/HEAD`, following one ref
+/// through loose refs or `packed-refs`), like brew's `tap_git_head`.
+pub fn git_head(tap_dir: &Path) -> Option<String> {
+    let git = tap_dir.join(".git");
+    let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = head.trim();
+    let Some(reference) = head.strip_prefix("ref: ") else {
+        return Some(head.to_owned());
+    };
+    if let Ok(sha) = std::fs::read_to_string(git.join(reference)) {
+        return Some(sha.trim().to_owned());
+    }
+    std::fs::read_to_string(git.join("packed-refs"))
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let (sha, name) = line.split_once(' ')?;
+            (name == reference).then(|| sha.to_owned())
+        })
+}
+
 /// A tap formula that ferment does not install itself, because it builds
 /// from source or uses Ruby outside ferment's subset. The `brew` of the same
 /// prefix can install it.
@@ -282,6 +355,7 @@ pub fn load_formula(config: &Config, full_name: &str, quiet: bool) -> Result<Tap
     let file = find_formula_file(&config.paths, &tap_name, &name).ok_or_else(|| {
         anyhow!("No available formula with the name \"{full_name}\".\nThe tap {} has no Formula/{name}.rb", tap_name.full())
     })?;
+    crate::trust::require(&config.paths, crate::trust::Kind::Formula, &tap_name, &name)?;
     let source =
         std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
     let def = ferment_rb::load_formula(&source, &name, &host(config)).map_err(|error| {
@@ -1033,7 +1107,15 @@ pub fn update_all(paths: &Paths) -> (Vec<String>, Vec<String>) {
 
 /// Load `user/repo/token` from its tap (tapping it first) and return the
 /// token and the cask in Homebrew's API JSON shape.
-pub fn load_cask_json(config: &Config, full_name: &str, quiet: bool) -> Result<(String, Vec<u8>)> {
+/// Load `user/repo/token` and return its token and API-shaped record.
+/// `for_install` refuses casks with Ruby flight blocks (`NeedsBrew`), which
+/// ferment cannot run; `info` and other readers still get the record.
+pub fn load_cask_json(
+    config: &Config,
+    full_name: &str,
+    quiet: bool,
+    for_install: bool,
+) -> Result<(String, Vec<u8>)> {
     let (tap_name, token) = split_full_name(full_name)
         .ok_or_else(|| anyhow!("{full_name} is not a tap cask name. Use user/repo/token"))?;
     tap(&config.paths, &tap_name, None, quiet)?;
@@ -1043,6 +1125,7 @@ pub fn load_cask_json(config: &Config, full_name: &str, quiet: bool) -> Result<(
             tap_name.full()
         )
     })?;
+    crate::trust::require(&config.paths, crate::trust::Kind::Cask, &tap_name, &token)?;
     let source =
         std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
     let needs_brew = |reason: String| {
@@ -1061,7 +1144,7 @@ pub fn load_cask_json(config: &Config, full_name: &str, quiet: bool) -> Result<(
             anyhow!("{full_name} ({}): {error}", file.display())
         }
     })?;
-    if !def.ruby_blocks().is_empty() {
+    if for_install && !def.ruby_blocks().is_empty() {
         return Err(needs_brew(format!(
             "it runs Ruby `{}` blocks",
             def.ruby_blocks().join("`, `")
