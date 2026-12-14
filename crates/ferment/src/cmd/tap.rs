@@ -31,12 +31,11 @@ pub fn tap(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             Ok(0)
         }
         [name] => {
-            let _ = force;
-            tap::tap(paths, &parse(name)?, None, ctx.quiet)?;
+            tap::tap_with(paths, &parse(name)?, None, ctx.quiet, force)?;
             Ok(0)
         }
         [name, url] => {
-            tap::tap(paths, &parse(name)?, Some(url), ctx.quiet)?;
+            tap::tap_with(paths, &parse(name)?, Some(url), ctx.quiet, force)?;
             Ok(0)
         }
         _ => bail!(

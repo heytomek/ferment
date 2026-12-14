@@ -94,13 +94,29 @@ pub fn installed_taps(paths: &Paths) -> Vec<TapName> {
 
 /// Clone a tap. Returns false when it was already tapped.
 pub fn tap(paths: &Paths, tap: &TapName, url: Option<&str>, quiet: bool) -> Result<bool> {
+    tap_with(paths, tap, url, quiet, false)
+}
+
+/// [`tap`] with `force`, which brew requires for homebrew/core and
+/// homebrew/cask (packages normally come from the API).
+pub fn tap_with(
+    paths: &Paths,
+    tap: &TapName,
+    url: Option<&str>,
+    quiet: bool,
+    force: bool,
+) -> Result<bool> {
     let dir = tap.path(paths);
     if dir.join(".git").exists() || dir.is_dir() {
         return Ok(false);
     }
-    if tap.is_official() && matches!(tap.repo.as_str(), "core" | "cask") {
+    if tap.is_official()
+        && matches!(tap.repo.as_str(), "core" | "cask")
+        && !force
+        && std::env::var_os("HOMEBREW_NO_INSTALL_FROM_API").is_none()
+    {
         bail!(
-            "Tapping {} is not allowed: ferment reads homebrew/core and homebrew/cask from the signed API instead.",
+            "Tapping {} is no longer typically necessary.\nAdd --force if you are sure you need it for contributing to Homebrew.",
             tap.full()
         );
     }

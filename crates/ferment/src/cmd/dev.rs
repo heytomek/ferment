@@ -171,3 +171,209 @@ pub fn options(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
     Ok(0)
 }
+
+/// brew's `Utils::Editor.command`: `HOMEBREW_EDITOR`, `EDITOR`, `VISUAL`,
+/// else the first of brew's list on `PATH` (with brew's warning), else vim.
+fn editor() -> String {
+    for key in ["HOMEBREW_EDITOR", "EDITOR", "VISUAL"] {
+        if let Ok(value) = std::env::var(key)
+            && !value.trim().is_empty()
+        {
+            return value;
+        }
+    }
+    let on_path = |name: &str| {
+        std::env::var_os("PATH")
+            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+    };
+    let editor = [
+        "code",
+        "codium",
+        "cursor",
+        "code-insiders",
+        "subl",
+        "mate",
+        "bbedit",
+        "vim",
+    ]
+    .into_iter()
+    .find(|name| on_path(name))
+    .unwrap_or("vim");
+    ferment_core::ui::warn(&format!(
+        "Using {editor} because no editor was set in the environment.\nThis may change in the future, so we recommend setting `$EDITOR`\nor `$HOMEBREW_EDITOR` to your preferred text editor."
+    ));
+    editor.to_owned()
+}
+
+/// The checked-out file of `name` for editing: tap files as they are; core
+/// formulae and casks need the official tap checked out (brew taps it then).
+fn editable_path(ctx: &mut Ctx, name: &str, only: Only) -> Result<PathBuf> {
+    let config = ctx.config.clone();
+    if ferment_core::tap::split_full_name(name).is_some_and(|(tap, _)| !tap.is_official()) {
+        return source_path(ctx, name, only);
+    }
+    let bare = name
+        .trim_start_matches("homebrew/core/")
+        .trim_start_matches("homebrew/cask/");
+    let index = ctx.index()?;
+    let (repo, relative) =
+        match names::resolve(index, &config.paths, bare, only).map_err(anyhow::Error::msg)? {
+            Package::Formula(id) => {
+                let name = index.formula_name(id);
+                let shard = if name.starts_with("lib") {
+                    "lib".to_owned()
+                } else {
+                    name[..1].to_owned()
+                };
+                ("core", format!("Formula/{shard}/{name}.rb"))
+            }
+            Package::Cask(id) => {
+                let record = index.cask_record(id)?;
+                let token = index.cask_token(id);
+                let path = record
+                    .ruby_source_path
+                    .unwrap_or_else(|| format!("Casks/{}/{token}.rb", &token[..1]));
+                ("cask", path)
+            }
+            Package::Installed { .. } => return source_path(ctx, name, only),
+        };
+    let tap = ferment_core::tap::TapName {
+        user: "homebrew".into(),
+        repo: repo.into(),
+    };
+    ferment_core::tap::tap_with(&config.paths, &tap, None, ctx.quiet, true)?;
+    Ok(tap.path(&config.paths).join(relative))
+}
+
+/// `edit [--formula|--cask] [--print-path] [name...]`.
+pub fn edit(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    let only = only(args)?;
+    let print_path = args.flag(&["--print-path"]);
+    let named = args.named()?;
+    let paths: Vec<PathBuf> = if named.is_empty() {
+        vec![ctx.config.paths.repository.clone()]
+    } else {
+        named
+            .iter()
+            .map(|name| editable_path(ctx, name, only))
+            .collect::<Result<_>>()?
+    };
+    if print_path {
+        for path in &paths {
+            println!("{}", path.display());
+        }
+        return Ok(0);
+    }
+    let command = editor();
+    let mut words = command.split_whitespace();
+    let program = words.next().unwrap_or("vim");
+    let shown: Vec<String> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    println!("Editing {}", shown.join("\n"));
+    let status = std::process::Command::new(program)
+        .args(words)
+        .args(&paths)
+        .status()
+        .map_err(|error| anyhow!("could not start the editor `{command}` ({error}). Set $HOMEBREW_EDITOR or $EDITOR to an editor on your PATH"))?;
+    let official = paths.iter().any(|path| {
+        path.starts_with(ctx.config.paths.taps().join("homebrew/homebrew-core"))
+            || path.starts_with(ctx.config.paths.taps().join("homebrew/homebrew-cask"))
+    });
+    if official && std::env::var_os("HOMEBREW_NO_ENV_HINTS").is_none() {
+        let from_source = if only == Only::Cask {
+            ""
+        } else {
+            " --build-from-source"
+        };
+        let no_api = if std::env::var_os("HOMEBREW_NO_INSTALL_FROM_API").is_some() {
+            ""
+        } else {
+            "HOMEBREW_NO_INSTALL_FROM_API=1 "
+        };
+        println!(
+            "To test your local edits, run:\n  {no_api}fm install{from_source} --verbose --debug {}",
+            named.join(" ")
+        );
+    }
+    Ok(status.code().map_or(1, |code| code.clamp(0, 255) as u8))
+}
+
+/// `log [-p] [--stat] [--oneline] [-1] [-n N] [name]`: `git log` of a
+/// formula or cask file in its tap, or of the repository.
+pub fn log(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    let only = only(args)?;
+    let mut git_args: Vec<String> = Vec::new();
+    if args.flag(&["--patch", "-p"]) {
+        git_args.push("--patch".into());
+    }
+    if args.flag(&["--stat"]) {
+        git_args.push("--stat".into());
+    }
+    if args.flag(&["--oneline"]) {
+        git_args.push("--oneline".into());
+    }
+    if args.flag(&["-1"]) {
+        git_args.push("-1".into());
+    }
+    if let Some(count) = args.value("--max-count").or_else(|| args.value("-n")) {
+        git_args.extend(["--max-count".into(), count]);
+    }
+    let named = args.named()?;
+    let (dir, file) = match named.first() {
+        None => (ctx.config.paths.repository.clone(), None),
+        Some(name) => {
+            let path = editable_path(ctx, name, only)?;
+            let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+            (dir, Some(path))
+        }
+    };
+    if let Some(top) = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(&dir)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        && std::path::Path::new(&top).join(".git/shallow").exists()
+    {
+        ferment_core::ui::warn(&format!(
+            "{top} is a shallow clone so only partial output will be shown.\nTo get a full clone, run:\n  git -C \"{top}\" fetch --unshallow"
+        ));
+    }
+    if let Some(file) = &file {
+        git_args.extend(["--follow".into(), "--".into(), file.display().to_string()]);
+    }
+    let status = std::process::Command::new("git")
+        .arg("log")
+        .args(&git_args)
+        .current_dir(&dir)
+        .status()
+        .map_err(|error| anyhow!("could not run git ({error}). Install git and try again"))?;
+    Ok(status.code().map_or(1, |code| code.clamp(0, 255) as u8))
+}
+
+/// `command name...`: where a command is implemented: fm itself for
+/// built-in commands, else the external command's path.
+pub fn command(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    let named = args.named()?;
+    if named.is_empty() {
+        bail!(
+            "Invalid usage: This command requires at least 1 command argument.\nExample: fm command install"
+        );
+    }
+    let ourselves = std::env::current_exe().unwrap_or_else(|_| "fm".into());
+    for name in &named {
+        if super::command_names().any(|known| known == name) {
+            println!("{}", ourselves.display());
+        } else if let Some(path) = super::external_command(&ctx.config, name) {
+            println!("{}", path.display());
+        } else {
+            bail!(
+                "Unknown command: fm {name}\nRun `fm commands` to list the commands ferment supports"
+            );
+        }
+    }
+    Ok(0)
+}

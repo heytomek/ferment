@@ -124,6 +124,9 @@ const COMMANDS: &[(&str, Command)] = &[
     ("cat", dev::cat),
     ("formula", dev::formula),
     ("options", dev::options),
+    ("edit", dev::edit),
+    ("log", dev::log),
+    ("command", dev::command),
     ("untrust", tap::untrust),
     ("tap-info", tap::tap_info),
     ("self-update", self_update::self_update),
@@ -154,13 +157,11 @@ const PLANNED: &[&str] = &[
     "bump-revision",
     "bump-unversioned-casks",
     "bump-compatibility-version",
-    "command",
     "command-not-found-init",
     "completions",
     "contributions",
     "create",
     "developer",
-    "edit",
     "exec",
     "extract",
     "find-appcast",
@@ -171,7 +172,6 @@ const PLANNED: &[&str] = &[
     "lc",
     "linkage",
     "livecheck",
-    "log",
     "mcp-server",
     "migrate",
     "nodenv-sync",
@@ -221,7 +221,7 @@ const RUBY_TOOLING: &[&str] = &[
 
 /// An external command: `fm-<name>` or `brew-<name>` on `PATH`, or an
 /// executable `cmd/brew-<name>` in a tapped tap, as brew finds them.
-fn external_command(
+pub(crate) fn external_command(
     config: &ferment_core::config::Config,
     name: &str,
 ) -> Option<std::path::PathBuf> {
