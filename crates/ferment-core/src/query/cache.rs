@@ -40,7 +40,6 @@ pub fn bottle_url(name: &str, checksum: &str) -> String {
     )
 }
 
-
 /// `downloads/<sha256(url)>--<basename>`, or the one existing download
 /// whose name starts with that hash (brew's `cached_location`).
 fn cached_location(paths: &Paths, url: &str, basename: &str) -> PathBuf {

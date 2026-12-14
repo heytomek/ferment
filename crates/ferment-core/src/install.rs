@@ -157,7 +157,9 @@ pub fn plan(
         let id = index.resolve_formula(name).ok_or_else(|| {
             anyhow!("No available formula with the name \"{name}\".\nSearch for it with `fm search {name}`, or check the spelling")
         })?;
-        let short = name.trim_start_matches("homebrew/core/").to_ascii_lowercase();
+        let short = name
+            .trim_start_matches("homebrew/core/")
+            .to_ascii_lowercase();
         if index.formula_rename(&short).is_some() {
             let canonical = index.formula_name(id);
             ui::warn(&format!("Formula {name} was renamed to {canonical}."));

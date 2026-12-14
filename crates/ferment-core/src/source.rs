@@ -70,9 +70,8 @@ fn fetch(config: &Config, tap: &str, git_head: &str, path: &str, sha256: &str) -
             "the API source path {path} is not a relative path inside the tap. Run `fm update` and try again"
         );
     }
-    let matches = |file: &Path| {
-        std::fs::read(file).is_ok_and(|bytes| crate::sha256_hex(&bytes) == sha256)
-    };
+    let matches =
+        |file: &Path| std::fs::read(file).is_ok_and(|bytes| crate::sha256_hex(&bytes) == sha256);
     let local = config
         .paths
         .taps()
@@ -124,4 +123,3 @@ fn fetch(config: &Config, tap: &str, git_head: &str, path: &str, sha256: &str) -
     crate::store::write_atomic(&cached, &bytes)?;
     Ok(cached)
 }
-

@@ -122,6 +122,31 @@ fn make_jobs() -> usize {
 }
 
 /// The complete environment of a build: everything else is cleared.
+/// brew's `clear_sensitive_environment!`: variables that may hold
+/// credentials never reach code from a tap.
+pub fn sensitive(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    [
+        "cookie",
+        "key",
+        "token",
+        "password",
+        "passphrase",
+        "auth",
+        "secret",
+    ]
+    .iter()
+    .any(|word| key.contains(word))
+}
+
+/// The process environment without [`sensitive`] variables, for tap code
+/// that runs outside a build (post_install, caveats, cask flight blocks).
+pub fn tap_environment() -> Vec<(String, String)> {
+    std::env::vars()
+        .filter(|(key, _)| !sensitive(key))
+        .collect()
+}
+
 pub fn build_environment(
     config: &Config,
     target: &Target<'_>,
@@ -132,13 +157,7 @@ pub fn build_environment(
     let mac = config.platform.is_macos();
     let mut env: Vec<(String, String)> = std::env::vars()
         .filter(|(key, _)| KEPT.contains(&key.as_str()) || key.starts_with("HOMEBREW_"))
-        .filter(|(key, _)| {
-            // brew's `clear_sensitive_environment!` and staging removals.
-            !key.contains("TOKEN")
-                && !key.contains("SECRET")
-                && !key.contains("PASSWORD")
-                && key != "HOMEBREW_PATH"
-        })
+        .filter(|(key, _)| !sensitive(key) && key != "HOMEBREW_PATH")
         .collect();
     // git in a build (git sources, Go and Cargo git dependencies) verifies
     // TLS with the certificates the OS trusts, as ferment's own git does.
@@ -425,4 +444,23 @@ pub fn rustc_wrapper(argv: Vec<String>) -> ! {
         .exec();
     eprintln!("rustc_wrapper: could not run {rustc}: {error}");
     std::process::exit(127)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn credentials_never_reach_tap_code() {
+        for key in [
+            "GITHUB_TOKEN",
+            "AWS_SECRET_ACCESS_KEY",
+            "HOMEBREW_GPG_PASSPHRASE",
+            "npm_config__auth",
+            "Cookie_Jar",
+        ] {
+            assert!(super::sensitive(key), "{key}");
+        }
+        for key in ["PATH", "HOME", "LANG", "HOMEBREW_PREFIX"] {
+            assert!(!super::sensitive(key), "{key}");
+        }
+    }
 }

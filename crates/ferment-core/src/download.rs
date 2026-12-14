@@ -64,13 +64,12 @@ pub fn image_name(name: &str) -> String {
     name.replace('@', "/").replace('+', "x")
 }
 
-
 /// brew's cache file for a URL: `downloads/<sha256(url)>--<file_name>`.
 pub fn cache_path(config: &Config, url: &str, file_name: &str) -> PathBuf {
-    config
-        .paths
-        .downloads()
-        .join(format!("{}--{file_name}", crate::sha256_hex(url.as_bytes())))
+    config.paths.downloads().join(format!(
+        "{}--{file_name}",
+        crate::sha256_hex(url.as_bytes())
+    ))
 }
 
 /// The bottle URLs to try, honouring `HOMEBREW_ARTIFACT_DOMAIN`,

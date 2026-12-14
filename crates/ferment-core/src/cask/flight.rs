@@ -23,6 +23,10 @@ fn ruby_file(env: &Env<'_>) -> Option<PathBuf> {
 /// Run the `which` block of the cask. Install-time blocks need the Ruby
 /// file; an uninstall block without it is reported and skipped.
 pub fn run(env: &Env<'_>, which: &str) -> Result<()> {
+    if env.options.dry_run {
+        crate::ui::ohai(&format!("Would run the `{which}` block of {}", env.token));
+        return Ok(());
+    }
     let uninstalling = which.starts_with("uninstall_");
     let Some(file) = ruby_file(env) else {
         if uninstalling {
@@ -47,6 +51,7 @@ pub fn run(env: &Env<'_>, which: &str) -> Result<()> {
         homebrew_prefix: env.paths.prefix.clone(),
         version: env.version.to_owned(),
         verbose: false,
+        env: crate::build::env::tap_environment(),
     };
     let host = crate::tap::host_for(&crate::config::Platform::detect());
     ferment_rb::run_cask_flight(&source, env.token, &host, which, &context)

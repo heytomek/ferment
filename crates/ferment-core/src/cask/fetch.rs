@@ -61,7 +61,6 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(crate::hex(&hasher.finalize()))
 }
 
-
 /// Whether a URL is a git checkout (Google Fonts casks), which ferment
 /// does not download.
 pub fn is_git(url: &str, kwargs: &Map<String, Value>) -> bool {

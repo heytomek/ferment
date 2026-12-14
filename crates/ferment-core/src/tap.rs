@@ -1652,10 +1652,10 @@ pub fn install_formula(
         homebrew_prefix: paths.prefix.clone(),
         cellar: paths.cellar.clone(),
         build_dir: work.path().to_path_buf(),
-        env: Vec::new(),
+        env: crate::build::env::tap_environment(),
         verbose: false,
         prebuilt_only: true,
-        clean_env: false,
+        clean_env: true,
         resources: Vec::new(),
     };
     let full_name = format!("{}/{}", formula.tap.full(), formula.name);

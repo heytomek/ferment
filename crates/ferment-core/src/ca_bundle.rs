@@ -65,9 +65,7 @@ const SECP521R1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.35")
 /// Whether `script` is the version of the post-install script this module
 /// reproduces byte for byte.
 pub fn is_known_script(script: &Path) -> bool {
-    std::fs::read(script).is_ok_and(|bytes| {
-        crate::sha256_hex(&bytes) == KNOWN_SCRIPT_SHA256
-    })
+    std::fs::read(script).is_ok_and(|bytes| crate::sha256_hex(&bytes) == KNOWN_SCRIPT_SHA256)
 }
 
 /// Build `destination` from the Mozilla bundle `source` (plus the system

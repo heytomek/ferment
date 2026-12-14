@@ -1272,8 +1272,7 @@ impl<'a> Interp<'a> {
                 FILE_TOOLS.contains(&program)
             };
             // A newline starts a second command in `sh -c`, like `;`.
-            if !allowed
-                || (shell_form && words[0].contains(['|', '&', ';', '`', '$', '\n', '\r']))
+            if !allowed || (shell_form && words[0].contains(['|', '&', ';', '`', '$', '\n', '\r']))
             {
                 return Err(fail(
                     ErrorKind::NeedsBuild,

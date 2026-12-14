@@ -654,6 +654,9 @@ pub struct FlightContext {
     pub homebrew_prefix: std::path::PathBuf,
     pub version: String,
     pub verbose: bool,
+    /// The whole environment of the block's commands and `ENV`; the process
+    /// environment is not inherited.
+    pub env: Vec<(String, String)>,
 }
 
 /// Run the cask's `preflight`, `postflight`, `uninstall_preflight` or
@@ -674,10 +677,10 @@ pub fn run_cask_flight(
         homebrew_prefix: ctx.homebrew_prefix.clone(),
         cellar: ctx.homebrew_prefix.join("Cellar"),
         build_dir: ctx.staged_path.clone(),
-        env: Vec::new(),
+        env: ctx.env.clone(),
         verbose: ctx.verbose,
         prebuilt_only: false,
-        clean_env: false,
+        clean_env: true,
         resources: Vec::new(),
     };
     let state = CaskState {

@@ -1015,7 +1015,10 @@ impl<'a> Interp<'a> {
             ));
         };
         let end = if exclusive { *end - 1 } else { *end };
-        if end.checked_sub(*start).is_none_or(|count| count > 1_000_000) {
+        if end
+            .checked_sub(*start)
+            .is_none_or(|count| count > 1_000_000)
+        {
             return Err(invalid(line, "a range of more than a million integers"));
         }
         let items: Vec<Value<'a>> = (*start..=end).map(Value::Int).collect();
@@ -2291,7 +2294,9 @@ impl<'a> Interp<'a> {
             "*" => match arg(0) {
                 Value::Int(n)
                     if n >= 0
-                        && (n as usize).checked_mul(s.len()).is_some_and(|len| len <= MAX_STRING) =>
+                        && (n as usize)
+                            .checked_mul(s.len())
+                            .is_some_and(|len| len <= MAX_STRING) =>
                 {
                     Value::str(s.repeat(n as usize))
                 }
@@ -2364,7 +2369,10 @@ impl<'a> Interp<'a> {
                     _ => 0,
                 };
                 if width > MAX_STRING {
-                    return Err(invalid(line, format!("`String#{name}` to more than 64 MiB")));
+                    return Err(invalid(
+                        line,
+                        format!("`String#{name}` to more than 64 MiB"),
+                    ));
                 }
                 let pad = match arg(1) {
                     Value::Nil => " ".to_string(),

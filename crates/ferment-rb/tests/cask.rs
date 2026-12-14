@@ -338,6 +338,10 @@ end
         homebrew_prefix: root.clone(),
         version: "1.0".into(),
         verbose: false,
+        env: vec![
+            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+            ("FERMENT_TEST_SECRET_TOKEN".into(), String::new()),
+        ],
     };
     let host = common::mac_arm();
     assert!(ferment_rb::run_cask_flight(src, "tool", &host, "postflight", &ctx).unwrap());
