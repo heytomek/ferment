@@ -163,7 +163,14 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
                 force: false,
                 ..options.clone()
             };
-            code |= run_formulae(ctx, &deps, Mode::Install, &dep_options)?;
+            // Like brew, a formula whose dependency failed is not installed.
+            if run_formulae(ctx, &deps, Mode::Install, &dep_options)? != 0 {
+                ui::error(&format!(
+                    "{name} was not installed because a dependency failed (see above). Fix that dependency, for example with `fm trust`, and install {name} again"
+                ));
+                code = 1;
+                continue;
+            }
         }
         let installed = cellar::kegs(&config.paths, &formula.name);
         let version = formula
