@@ -94,9 +94,9 @@ fn dependents(ctx: &mut Ctx, targets: &HashSet<String>) -> Result<HashMap<String
         };
         let deps: Vec<String> = match keg
             .receipt()
-            .and_then(|receipt| receipt.runtime_dependencies)
+            .and_then(|receipt| receipt.runtime_dependency_racks())
         {
-            Some(deps) => deps.into_iter().map(|dep| dep.full_name).collect(),
+            Some(deps) => deps,
             None => {
                 let index = ctx.index()?;
                 match index.resolve_formula(&name) {
@@ -135,6 +135,7 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let mut casks = Vec::new();
     for name in &names {
         let short = name.rsplit('/').next().unwrap_or(name).to_owned();
+        cellar::check_package_name(&short)?;
         let is_formula = !cask_only && !cellar::kegs(&paths, &short).is_empty();
         let is_cask = !formula_only && paths.caskroom.join(&short).is_dir();
         if is_formula {
@@ -180,17 +181,8 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
                 }
             }
             by.sort();
-            let (it, are) = if kegs.len() == 1 {
-                ("it is", "is")
-            } else {
-                ("they are", "are")
-            };
-            let (_, which) = if by.len() == 1 {
-                ("", "is")
-            } else {
-                ("", "are")
-            };
-            let _ = are;
+            let it = if kegs.len() == 1 { "it is" } else { "they are" };
+            let which = if by.len() == 1 { "is" } else { "are" };
             bail!(
                 "Refusing to uninstall {}\nbecause {it} required by {}, which {which} currently installed.\nYou can override this and force removal with:\n  fm uninstall --ignore-dependencies {}",
                 sentence(&kegs),

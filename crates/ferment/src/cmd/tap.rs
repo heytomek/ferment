@@ -60,7 +60,8 @@ pub fn untap(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 
 pub fn tap_info(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let installed = args.flag(&["--installed"]);
-    let json = args.value("--json").is_some() || args.flag(&["--json"]);
+    // The bare flag first: `value` would take the next name as its version.
+    let json = args.flag(&["--json"]) || args.value("--json").is_some();
     let named = args.named()?;
     let paths = &ctx.config.paths;
     let taps: Vec<TapName> = if installed || named.is_empty() {
@@ -180,7 +181,11 @@ fn trust_target(
 /// `trust [--json=v1] [--tap|--formula|--cask|--command] [name ...]`.
 pub fn trust(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let kind = selected_kind(args)?;
-    let json = args.value("--json");
+    let json = if args.flag(&["--json"]) {
+        Some("v1".to_owned())
+    } else {
+        args.value("--json")
+    };
     let named = args.named()?;
     let kinds: Vec<trust::Kind> = kind.map_or_else(|| trust::Kind::ALL.to_vec(), |kind| vec![kind]);
     if let Some(version) = json {

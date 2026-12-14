@@ -476,6 +476,7 @@ pub fn install(
 ) -> Result<()> {
     let paths = &config.paths;
     let token = prepared.token.as_str();
+    crate::cellar::check_package_name(token)?;
     let version = prepared.version();
     let work = work_dir(config)?;
     let temp = tempfile::Builder::new()
@@ -720,6 +721,7 @@ pub fn uninstall(
     zap: bool,
     fallback: Option<Vec<Artifact>>,
 ) -> Result<()> {
+    crate::cellar::check_package_name(token)?;
     let paths = &config.paths;
     let installed = state::installed_version(paths, token);
     if installed.is_none() && !options.force {

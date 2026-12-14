@@ -1036,9 +1036,9 @@ pub fn unneeded_dependencies(config: &Config, index: &Index) -> Vec<String> {
     for (name, receipt) in &receipts {
         let recorded = receipt
             .as_ref()
-            .and_then(|receipt| receipt.runtime_dependencies.clone());
+            .and_then(cellar::Receipt::runtime_dependency_racks);
         match recorded {
-            Some(deps) => required.extend(deps.into_iter().map(|dep| dep.full_name)),
+            Some(deps) => required.extend(deps),
             None => {
                 if let Some(id) = index.resolve_formula(name)
                     && let Ok(closure) = runtime_closure(index, id)

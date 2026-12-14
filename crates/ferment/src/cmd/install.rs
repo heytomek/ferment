@@ -86,10 +86,7 @@ fn split_kinds(
         } else if let Some(full) = ferment_core::tap::installed_full_name(&paths, name) {
             // An installed tap formula keeps resolving to its tap.
             formulae.push(full);
-        } else if formula_only
-            || index.resolve_formula(name).is_some()
-            || name.matches('/').count() == 2
-        {
+        } else if formula_only || index.resolve_formula(name).is_some() || is_tap_name(name) {
             formulae.push(name.clone());
         } else if index.resolve_cask(name).is_some() {
             casks.push(name.clone());
@@ -104,9 +101,10 @@ fn split_kinds(
     Ok((formulae, casks))
 }
 
-/// `user/repo/name` (not `homebrew/core/name`) is a tap formula.
-fn is_tap_name(name: &str) -> bool {
-    name.matches('/').count() == 2 && !name.starts_with("homebrew/core/")
+/// `user/repo/name` from a third-party tap (not `homebrew/core` or
+/// `homebrew/cask`).
+pub(super) fn is_tap_name(name: &str) -> bool {
+    ferment_core::tap::split_full_name(name).is_some_and(|(tap, _)| !tap.is_official())
 }
 
 /// Install tap formulae: their core dependencies first through the bottle
@@ -241,14 +239,15 @@ pub(super) fn run_formulae(
     }
     let (taps, names): (Vec<String>, Vec<String>) =
         names.iter().cloned().partition(|name| is_tap_name(name));
+    let mut tap_code = 0;
     if !taps.is_empty() {
         let options = InstallOptions {
             force: options.force || mode == Mode::Reinstall,
             ..options.clone()
         };
-        let code = run_tap_formulae(ctx, &taps, &options)?;
+        tap_code = run_tap_formulae(ctx, &taps, &options)?;
         if names.is_empty() {
-            return Ok(code);
+            return Ok(tap_code);
         }
     }
     let names = names.as_slice();
@@ -290,14 +289,14 @@ pub(super) fn run_formulae(
                 }
             }
         }
-        return Ok(0);
+        return Ok(tap_code);
     }
     let outcome = install::execute(&config, index, &plan, options)?;
     install::print_caveats(&outcome);
     for (name, error) in &outcome.failures {
         ui::error(&format!("{name}: {error:#}"));
     }
-    Ok(u8::from(!outcome.failures.is_empty()))
+    Ok(tap_code | u8::from(!outcome.failures.is_empty()))
 }
 
 /// brew's `Trust.trust_fully_qualified_items!`: a `user/repo/name` the user

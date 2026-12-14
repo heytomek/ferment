@@ -316,3 +316,46 @@ fn paths_and_shellenv() {
     let version = stdout(&fixture.run(&["--version"]));
     assert!(version.starts_with("Homebrew "), "{version}");
 }
+
+#[test]
+fn help_after_a_command_changes_nothing() {
+    let fixture = Fixture::new();
+    fixture.keg("lonely", "0.1", true, true, &[]);
+    for args in [
+        &["uninstall", "lonely", "--help"][..],
+        &["autoremove", "-h"],
+        &["cleanup", "--help"],
+    ] {
+        let output = fixture.run(args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert!(stdout(&output).starts_with("Example usage:"), "{args:?}");
+    }
+    assert!(fixture.prefix().join("Cellar/lonely/0.1").is_dir());
+}
+
+#[test]
+fn autoremove_keeps_a_dependency_recorded_with_its_tap() {
+    let fixture = Fixture::new();
+    fixture.keg("app", "1.0", true, true, &["user/repo/lib"]);
+    fixture.keg("lib", "1.0", true, false, &[]);
+    fixture.keg("orphan", "1.0", true, false, &[]);
+    let output = fixture.run(&["autoremove", "--dry-run"]);
+    let text = stdout(&output);
+    assert!(text.contains("orphan"), "{text}");
+    assert!(!text.contains("lib"), "{text}");
+    assert!(fixture.prefix().join("Cellar/lib/1.0").is_dir());
+}
+
+#[test]
+fn uninstall_refuses_names_that_are_not_one_directory() {
+    let fixture = Fixture::new();
+    fixture.keg("lonely", "0.1", true, true, &[]);
+    for name in ["..", ".", ""] {
+        for kind in ["--cask", "--formula"] {
+            let output = fixture.run(&["uninstall", kind, "--force", name]);
+            assert_ne!(output.status.code(), Some(0), "{kind} {name:?}");
+        }
+    }
+    assert!(fixture.prefix().join("Cellar/lonely/0.1").is_dir());
+    assert!(fixture.prefix().join("Cellar").is_dir());
+}

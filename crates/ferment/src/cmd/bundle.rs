@@ -392,9 +392,9 @@ fn cleanup(ctx: &mut Ctx, path: &Path, force: bool) -> Result<u8> {
     let mut keep: std::collections::HashSet<String> = wanted_formulae.iter().cloned().collect();
     for name in &wanted_formulae {
         if let Some(receipt) = cellar::current_keg(&paths, name).and_then(|keg| keg.receipt())
-            && let Some(deps) = receipt.runtime_dependencies
+            && let Some(deps) = receipt.runtime_dependency_racks()
         {
-            keep.extend(deps.into_iter().map(|dep| dep.full_name));
+            keep.extend(deps);
         }
     }
     let extra_formulae: Vec<String> = cellar::installed_formulae(&paths)

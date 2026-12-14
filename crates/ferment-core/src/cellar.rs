@@ -63,6 +63,17 @@ pub fn installed_formulae(paths: &Paths) -> Vec<String> {
     names
 }
 
+/// Refuse a formula or cask name that is not one directory name, such as
+/// `..` or `.`: `Cellar/..` is the prefix, and removing it deletes everything.
+pub fn check_package_name(name: &str) -> anyhow::Result<()> {
+    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\0']) {
+        anyhow::bail!(
+            "`{name}` is not a formula or cask name. Names are one word such as `wget` or `firefox`, or `user/repo/name` for a tap; check the spelling"
+        );
+    }
+    Ok(())
+}
+
 /// Installed kegs of one formula, oldest first.
 pub fn kegs(paths: &Paths, name: &str) -> Vec<Keg> {
     let mut versions = dir_names(&paths.cellar.join(name));
@@ -167,6 +178,20 @@ impl Receipt {
     pub fn on_request(&self) -> bool {
         self.installed_on_request
             .unwrap_or_else(|| !self.installed_as_dependency.unwrap_or(false))
+    }
+
+    /// The rack names of the recorded runtime dependencies. A tap dependency
+    /// is recorded as `user/repo/name` but installed as `Cellar/name`.
+    pub fn runtime_dependency_racks(&self) -> Option<Vec<String>> {
+        let deps = self.runtime_dependencies.as_ref()?;
+        Some(
+            deps.iter()
+                .map(|dep| {
+                    let full = dep.full_name.as_str();
+                    full.rsplit('/').next().unwrap_or(full).to_owned()
+                })
+                .collect(),
+        )
     }
 
     /// The tap recorded in `source.tap`, such as `homebrew/core`.

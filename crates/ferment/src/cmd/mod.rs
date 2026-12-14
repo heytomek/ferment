@@ -256,12 +256,8 @@ pub(crate) fn external_command(
 
 pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     if args.command.is_empty() {
-        if args.help {
-            print!("{}", paths::USAGE);
-            return Ok(0);
-        }
         print!("{}", paths::USAGE);
-        return Ok(1);
+        return Ok(u8::from(!args.help));
     }
     if args.command == "help" {
         print!("{}", paths::USAGE);
@@ -302,6 +298,11 @@ pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             args.command
         );
     };
+    // `fm upgrade --help` must print help, never upgrade.
+    if args.help {
+        print!("{}", paths::USAGE);
+        return Ok(0);
+    }
     let result = run(ctx, args);
     if ctx.debug {
         eprintln!(

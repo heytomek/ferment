@@ -1295,7 +1295,7 @@ mod human {
         let mut failed = false;
         let mut seen: Vec<Package> = Vec::new();
         for (position, name) in named.iter().enumerate() {
-            if super::is_tap_name(name) {
+            if crate::cmd::install::is_tap_name(name) {
                 if position > 0 {
                     writeln!(out)?;
                 }
@@ -1403,11 +1403,6 @@ pub fn info(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
 }
 
-/// `user/repo/name` of a third-party tap (not homebrew/core or homebrew/cask).
-fn is_tap_name(name: &str) -> bool {
-    ferment_core::tap::split_full_name(name).is_some_and(|(tap, _)| !tap.is_official())
-}
-
 /// A package from a third-party tap, evaluated from its Ruby file.
 enum TapPackage {
     Formula(Box<ferment_core::tap::TapFormula>),
@@ -1501,7 +1496,7 @@ fn print_json(
     } else {
         let only = if version == "v1" { Only::Formula } else { only };
         for name in named {
-            if is_tap_name(name) {
+            if crate::cmd::install::is_tap_name(name) {
                 match tap_package(&config, name, only) {
                     Ok(TapPackage::Formula(formula)) => {
                         formulae.push(json::tap_formula(&config, &formula));
