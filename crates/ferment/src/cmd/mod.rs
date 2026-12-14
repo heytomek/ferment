@@ -266,11 +266,30 @@ pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let started = std::time::Instant::now();
     let Some((_, run)) = COMMANDS.iter().find(|(name, _)| *name == args.command) else {
         if let Some(program) = external_command(&ctx.config, &args.command) {
-            // brew's environment for external commands.
             let paths = &ctx.config.paths;
+            // A command from a tap is tap code: it needs trust, like the
+            // tap's formulae (`fm trust --command user/repo/<name>`).
+            if let Some(tap) = ferment_core::tap::installed_taps(paths)
+                .into_iter()
+                .find(|tap| program.starts_with(tap.path(paths)))
+            {
+                ferment_core::trust::require(
+                    paths,
+                    ferment_core::trust::Kind::Command,
+                    &tap,
+                    &args.command,
+                )?;
+            }
+            // The arguments after the command name, also after global flags
+            // such as `fm -d mycmd x`.
+            let rest = std::env::args_os()
+                .skip(1)
+                .skip_while(|arg| arg.to_str() != Some(args.command.as_str()))
+                .skip(1);
+            // brew's environment for external commands.
             let ourselves = std::env::current_exe().unwrap_or_else(|_| "fm".into());
             let status = std::process::Command::new(&program)
-                .args(std::env::args_os().skip(2))
+                .args(rest)
                 .env("HOMEBREW_PREFIX", &paths.prefix)
                 .env("HOMEBREW_CELLAR", &paths.cellar)
                 .env("HOMEBREW_REPOSITORY", &paths.repository)

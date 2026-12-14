@@ -136,6 +136,16 @@ pub fn uninstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     for name in &names {
         let short = name.rsplit('/').next().unwrap_or(name).to_owned();
         cellar::check_package_name(&short)?;
+        // `user/repo/wget` names that tap's wget, never the core keg.
+        if let Some((tap, _)) = ferment_core::tap::split_full_name(name)
+            && !tap.is_official()
+            && ferment_core::query::installed::Rack::read(&paths, &short)
+                .is_some_and(|rack| rack.tap() != Some(tap.full().as_str()))
+        {
+            bail!(
+                "No such keg: {name} is not installed; {short} was installed from another tap. Run `fm info {short}` to see where it came from"
+            );
+        }
         let is_formula = !cask_only && !cellar::kegs(&paths, &short).is_empty();
         let is_cask = !formula_only && paths.caskroom.join(&short).is_dir();
         if is_formula {
