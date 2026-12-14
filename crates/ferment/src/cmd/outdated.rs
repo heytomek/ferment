@@ -120,7 +120,7 @@ pub fn outdated(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
     }
     formulae.sort_by(|a, b| installed::short_name(&a.name).cmp(installed::short_name(&b.name)));
-    let cask_entries: Vec<Outdated> = casks
+    let mut cask_entries: Vec<Outdated> = casks
         .iter()
         .filter_map(|(cask, id)| {
             let greedy = Greedy {
@@ -130,6 +130,33 @@ pub fn outdated(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             outdated::cask(index, cask, *id, greedy)
         })
         .collect();
+    // Casks from third-party taps are not in the index; the tap named in
+    // their receipt has the current version.
+    if named.is_empty() && only.casks() && config.platform.is_macos() {
+        let tap_casks = ferment_core::cask::installer::outdated(
+            &config,
+            index,
+            None,
+            ferment_core::cask::installer::Greedy {
+                all: greedy.all,
+                latest: greedy.latest,
+                auto_updates: greedy.auto_updates,
+            },
+        );
+        for cask in tap_casks
+            .into_iter()
+            .filter(|cask| cask.install_name.contains('/'))
+        {
+            let pinned = ferment_core::cask::state::is_pinned(&paths, &cask.token);
+            cask_entries.push(Outdated {
+                name: cask.token,
+                installed_versions: vec![cask.installed.clone()],
+                current_version: cask.current,
+                pinned,
+                pinned_version: pinned.then_some(cask.installed),
+            });
+        }
+    }
     let any = !formulae.is_empty() || !cask_entries.is_empty();
     let mut out = std::io::stdout().lock();
     if json.is_some() {

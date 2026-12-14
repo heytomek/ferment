@@ -541,6 +541,6 @@ pub fn outdated_tokens(
     Ok(outdated(ctx, None, greedy, greedy_latest, greedy_auto)?
         .into_iter()
         .filter(|cask| !state::is_pinned(&paths, &cask.token))
-        .map(|cask| cask.token)
+        .map(|cask| cask.install_name)
         .collect())
 }

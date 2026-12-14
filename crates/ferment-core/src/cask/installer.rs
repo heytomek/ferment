@@ -817,6 +817,8 @@ pub struct OutdatedCask {
     pub token: String,
     pub installed: String,
     pub current: String,
+    /// The name to upgrade it by: `user/repo/token` for a tap cask.
+    pub install_name: String,
 }
 
 /// The app bundle version of a single-app cask, for `auto_updates` casks.
@@ -863,17 +865,59 @@ pub fn outdated(
         if tokens.is_some() && !named {
             continue;
         }
-        let Some(id) = index
+        let id = index
             .cask_id(&token)
-            .or_else(|| index.cask_rename(&token).and_then(|new| index.cask_id(new)))
-        else {
-            continue;
+            .or_else(|| index.cask_rename(&token).and_then(|new| index.cask_id(new)));
+        // A cask from a third-party tap: its receipt names the tap, and the
+        // tap's Ruby file gives the current version.
+        let (flags, current, install_name) = match id {
+            Some(id) => (
+                index.cask_flags(id),
+                index.cask_version(id).to_owned(),
+                token.clone(),
+            ),
+            None => {
+                let Some(tap) = state::read_receipt(&config.paths, &token).and_then(|receipt| {
+                    receipt
+                        .pointer("/source/tap")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                }) else {
+                    continue;
+                };
+                if tap == "homebrew/cask" {
+                    continue;
+                }
+                let full = format!("{tap}/{token}");
+                let record = match crate::tap::load_cask_json(config, &full, true) {
+                    Ok((_, bytes)) => serde_json::from_slice::<Value>(&bytes).unwrap_or_default(),
+                    Err(error) => {
+                        crate::ui::warn(&format!("cannot check {full} for an upgrade: {error:#}"));
+                        continue;
+                    }
+                };
+                let version = record
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let mut flags = 0;
+                if version == "latest" {
+                    flags |= cask_flags::VERSION_LATEST;
+                }
+                if record.get("auto_updates").and_then(Value::as_bool) == Some(true) {
+                    flags |= cask_flags::AUTO_UPDATES;
+                }
+                if crate::api::lifecycle(record.get("deprecate_args"), record.get("disable_args")).1
+                {
+                    flags |= cask_flags::DISABLED;
+                }
+                (flags, version, full)
+            }
         };
-        let flags = index.cask_flags(id);
-        if flags & cask_flags::DISABLED != 0 {
+        if flags & cask_flags::DISABLED != 0 || current.is_empty() {
             continue;
         }
-        let current = index.cask_version(id).to_owned();
         let greedy_here = greedy.all || named || env_greedy || greedy_casks.contains(&token);
         let is_outdated = if flags & cask_flags::VERSION_LATEST != 0 || current == "latest" {
             greedy_here || greedy.latest
@@ -897,6 +941,7 @@ pub fn outdated(
                 token,
                 installed,
                 current,
+                install_name,
             });
         }
     }
@@ -1241,7 +1286,8 @@ end
             [OutdatedCask {
                 token: "auto".into(),
                 installed: "1.0".into(),
-                current: "1.1".into()
+                current: "1.1".into(),
+                install_name: "auto".into(),
             }]
         );
     }
