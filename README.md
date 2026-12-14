@@ -104,12 +104,18 @@ MDM profile or a TLS-inspecting proxy such as Netskope or Zscaler are trusted. E
   implemented yet.
 - Third-party taps: ferment evaluates tap formulae and casks with its own Ruby interpreter; it never runs
   brew. It pours tap bottles, installs prebuilt-binary formulae and casks, and builds formulae from
-  source the way brew does: build dependencies, patches, resources, a superenv with compiler wrappers,
-  `std_*_args` (configure, CMake, cargo, Go, Meson, npm, pip, Cabal, Zig), Python virtualenvs, and
-  brew's linkage fixing and cleaner. Git and Subversion downloads, `require_relative` and other Ruby
-  the interpreter does not run yet stop with an error that names the construct. Tap trust follows brew 7 (`trust.json` is shared; `fm trust`, `fm untrust`,
-  `HOMEBREW_NO_REQUIRE_TAP_TRUST`).
+  source the way brew does: build dependencies, patches, resources, git sources, a superenv with compiler
+  wrappers, `std_*_args` (configure, CMake, cargo, Go, Meson, npm, pip, Cabal, Zig), Python virtualenvs,
+  and brew's linkage fixing and cleaner. Tap files loaded with `require`/`require_relative`, base classes,
+  modules, objects, regular expressions and `rescue` work, and cask `preflight`/`postflight` blocks run.
+  Subversion and Mercurial downloads, a formula that reads another formula's version, and commands run
+  while a formula loads (ferment refuses those on purpose) stop with an error that names the construct.
+  Tap trust follows brew 7 (`trust.json` is shared; `fm trust`, `fm untrust`,
+`HOMEBREW_NO_REQUIRE_TAP_TRUST`).
 - `fm self-update` updates ferment; `fm update` refreshes package data, as `brew update` does.
+- zerobrew's set-up commands also exist: `fm init` (prefix directories and the shell profile line),
+  `fm gc` (empties the keg store), `fm reset` (deletes fm's caches; installed packages stay) and
+  `fm install-alias` (a `brew` link next to fm).
 - `fm uninstall` keeps the keg's store entry (on copy-on-write file systems), so it frees less disk space
   than `brew uninstall` until `fm cleanup` prunes entries unused for `HOMEBREW_CLEANUP_MAX_AGE_DAYS`
   (120 days by default); `fm cleanup --prune=all` removes them all.
