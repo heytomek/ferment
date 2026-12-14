@@ -288,13 +288,16 @@ impl Runner<'_> {
                 let text = std::fs::read_to_string(&path)
                     .with_context(|| format!("read {}", path.display()))?;
                 let replaced = if flag("regexp") {
-                    let pattern = regex::Regex::new(&before)
-                        .with_context(|| format!("compile the inreplace pattern {before}"))?;
-                    if flag("first_only") {
-                        pattern.replace(&text, after.as_str()).into_owned()
-                    } else {
-                        pattern.replace_all(&text, after.as_str()).into_owned()
-                    }
+                    let options = field("regexp_options")
+                        .ok()
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let pattern = ferment_rb::ruby_regex(&before, options).map_err(|what| {
+                        anyhow::anyhow!(
+                            "the inreplace pattern /{before}/ uses {what}, which ferment cannot run"
+                        )
+                    })?;
+                    ferment_rb::ruby_replace(&pattern, &text, &after, flag("first_only"))
                 } else if flag("first_only") {
                     text.replacen(&before, &after, 1)
                 } else {

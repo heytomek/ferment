@@ -439,14 +439,13 @@ fn run_step(env: &Env<'_>, step: &Value) -> Result<()> {
             let before = expand(env, get("before").as_str().unwrap_or_default());
             let after = expand(env, get("after").as_str().unwrap_or_default());
             let replaced = if flag(step, "regexp") {
-                let pattern = regex::Regex::new(&before).with_context(|| {
-                    format!("the inreplace pattern `{before}` is not a valid regular expression")
+                let options = get("regexp_options").as_i64().unwrap_or(0);
+                let pattern = ferment_rb::ruby_regex(&before, options).map_err(|what| {
+                    anyhow::anyhow!(
+                        "the inreplace pattern /{before}/ uses {what}, which ferment cannot run"
+                    )
                 })?;
-                if flag(step, "first_only") {
-                    pattern.replace(&text, after.as_str()).into_owned()
-                } else {
-                    pattern.replace_all(&text, after.as_str()).into_owned()
-                }
+                ferment_rb::ruby_replace(&pattern, &text, &after, flag(step, "first_only"))
             } else if flag(step, "first_only") {
                 text.replacen(&before, &after, 1)
             } else {

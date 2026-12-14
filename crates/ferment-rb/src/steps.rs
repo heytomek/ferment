@@ -373,19 +373,29 @@ impl<'a> Interp<'a> {
             }
             "inreplace" => {
                 let before = arg(1);
-                let regexp = matches!(before, Value::Regex(_));
-                if regexp {
-                    return Err(unsupported(
-                        line,
-                        "a regular expression in an `inreplace` step",
-                        "plain string replacements",
-                    ));
+                // brew records `Regexp#source` and `Regexp#options`.
+                let (source, options) = match &before {
+                    Value::Regex(src) => crate::regex_source_and_options(src),
+                    other => (other.to_s(), -1),
+                };
+                if options >= 0 {
+                    crate::ruby_regex(&source, options).map_err(|what| {
+                        unsupported(line, &what, "Ruby regular expressions without lookaround, atomic groups or backreferences")
+                    })?;
                 }
                 let fields = vec![
                     ("path", path(self)),
-                    ("before", Json::String(before.to_s())),
+                    ("before", Json::String(source)),
                     ("after", Json::String(arg(2).to_s())),
-                    ("regexp", Json::Bool(false)),
+                    ("regexp", Json::Bool(options >= 0)),
+                    (
+                        "regexp_options",
+                        if options >= 0 {
+                            Json::from(options)
+                        } else {
+                            Json::Null
+                        },
+                    ),
                     ("skip_audit", Json::Bool(!flag("audit_result", true))),
                     ("first_only", Json::Bool(!flag("global", true))),
                 ];

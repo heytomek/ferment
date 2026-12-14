@@ -244,3 +244,19 @@ fn regular_expressions() {
     check(r##"/\h+/.match?("cafe") ? "hex" : "no""##, "hex");
     check(r##""x".match(/y/).nil? ? "none" : "some""##, "none");
 }
+
+/// The regex API the step executors use: brew's `regexp_options` bits and
+/// Ruby replacement strings.
+#[test]
+fn ruby_regex_for_steps() {
+    let re = ferment_rb::ruby_regex(r"v(\d+)", 1).unwrap();
+    assert_eq!(
+        ferment_rb::ruby_replace(&re, "V1 v2", r"n\1", false),
+        "n1 n2"
+    );
+    assert_eq!(
+        ferment_rb::ruby_replace(&re, "V1 v2", r"n\1", true),
+        "n1 v2"
+    );
+    assert!(ferment_rb::ruby_regex("a(?=b)", 0).is_err());
+}

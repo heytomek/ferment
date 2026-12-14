@@ -172,3 +172,61 @@ pub struct InstallContext {
     /// The formula's resources, downloaded and unpacked.
     pub resources: Vec<StagedResource>,
 }
+
+/// Compile a Ruby regular expression source with Ruby `Regexp` options
+/// (1 ignore case, 2 extended, 4 multiline), as an `inreplace` step records
+/// it. The error names the construct ferment cannot translate.
+pub fn ruby_regex(source: &str, options: i64) -> Result<regex::Regex, String> {
+    let mut flags = String::new();
+    for (bit, flag) in [(1, 'i'), (2, 'x'), (4, 'm')] {
+        if options & bit != 0 {
+            flags.push(flag);
+        }
+    }
+    let source = if flags.is_empty() {
+        source.to_owned()
+    } else {
+        format!("(?{flags}){source}")
+    };
+    regexp::compile(&source)
+        .map(|re| std::rc::Rc::try_unwrap(re).unwrap_or_else(|re| (*re).clone()))
+}
+
+/// Ruby's `sub`/`gsub` with a replacement string (`\\1`, `\\k<name>`, `\\0`).
+pub fn ruby_replace(re: &regex::Regex, text: &str, replacement: &str, first_only: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for caps in re.captures_iter(text) {
+        let whole = caps.get(0).expect("group 0");
+        out.push_str(&text[last..whole.start()]);
+        out.push_str(&regexp::expand(replacement, &caps));
+        last = whole.end();
+        if first_only {
+            break;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// Split the inline flag group ferment puts in front of a regex literal's
+/// source (`(?im)abc`) into brew's `Regexp#source` and `Regexp#options`.
+pub(crate) fn regex_source_and_options(source: &str) -> (String, i64) {
+    if let Some(rest) = source.strip_prefix("(?")
+        && let Some(end) = rest.find(')')
+        && !rest[..end].is_empty()
+        && rest[..end].chars().all(|c| matches!(c, 'i' | 'm' | 'x'))
+    {
+        let flags = &rest[..end];
+        let options = flags
+            .chars()
+            .map(|c| match c {
+                'i' => 1,
+                'x' => 2,
+                _ => 4,
+            })
+            .sum();
+        return (rest[end + 1..].to_owned(), options);
+    }
+    (source.to_owned(), 0)
+}
