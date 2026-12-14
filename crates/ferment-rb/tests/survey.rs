@@ -1,6 +1,6 @@
 //! Loads every formula and cask in the local Homebrew taps for macOS arm64
 //! and Linux x86_64, and runs each `def install` against placeholder files.
-//! Run with `cargo test -p ferment-rb -- --ignored --nocapture`.
+//! Run with `cargo nextest run -p ferment-rb --run-ignored only --no-capture`.
 
 mod common;
 

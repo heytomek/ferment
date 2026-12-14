@@ -682,7 +682,7 @@ mod tests {
     /// scratch prefix with `fm`, then run
     ///
     ///     FERMENT_CA_KEG=<prefix>/opt/ca-certificates \
-    ///       cargo test -p ferment-core --release ca_bundle -- --ignored --nocapture
+    ///       cargo nextest run -p ferment-core --release --run-ignored only --no-capture ca_bundle
     #[test]
     #[ignore = "runs the real ca-certificates script; set FERMENT_CA_KEG"]
     fn output_matches_the_script() {

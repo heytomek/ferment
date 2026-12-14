@@ -674,7 +674,7 @@ mod tests {
 
 #[cfg(test)]
 mod bench {
-    /// `FERMENT_BENCH_BOTTLE=<file.tar.gz> cargo test --release -p ferment-core stage_timings -- --ignored --nocapture`
+    /// `FERMENT_BENCH_BOTTLE=<file.tar.gz> cargo nextest run --release -p ferment-core --run-ignored only --no-capture stage_timings`
     #[test]
     #[ignore = "benchmark; needs FERMENT_BENCH_BOTTLE"]
     fn stage_timings() {

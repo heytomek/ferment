@@ -1,7 +1,7 @@
 //! End-to-end relocation of real Homebrew bottles (macOS arm64). These tests download from
 //! ghcr.io or need Xcode command line tools, so they are ignored by default:
 //!
-//!     FERMENT_RELOC_WORK=/some/empty/dir cargo test -p ferment-reloc -- --ignored --nocapture
+//!     FERMENT_RELOC_WORK=/some/empty/dir cargo nextest run -p ferment-reloc --run-ignored only --no-capture
 //!
 //! `FERMENT_RELOC_WORK` (optional) is where bottles are downloaded and unpacked; without it a
 //! temporary directory is used.
