@@ -33,6 +33,7 @@ pub mod query;
 pub mod receipt;
 pub mod relocate;
 pub mod services;
+pub mod source;
 pub mod tap;
 pub mod trust;
 pub mod unpack;

@@ -9,6 +9,7 @@ use ferment_core::index::Index;
 mod bundle;
 mod cask;
 mod deps;
+mod dev;
 mod doctor;
 mod info;
 mod install;
@@ -120,6 +121,9 @@ const COMMANDS: &[(&str, Command)] = &[
     ("tap", tap::tap),
     ("untap", tap::untap),
     ("trust", tap::trust),
+    ("cat", dev::cat),
+    ("formula", dev::formula),
+    ("options", dev::options),
     ("untrust", tap::untrust),
     ("tap-info", tap::tap_info),
     ("self-update", self_update::self_update),
@@ -150,7 +154,6 @@ const PLANNED: &[&str] = &[
     "bump-revision",
     "bump-unversioned-casks",
     "bump-compatibility-version",
-    "cat",
     "command",
     "command-not-found-init",
     "completions",
@@ -161,7 +164,6 @@ const PLANNED: &[&str] = &[
     "exec",
     "extract",
     "find-appcast",
-    "formula",
     "generate-cask-token",
     "generate-man-completions",
     "generate-zap",
@@ -173,7 +175,6 @@ const PLANNED: &[&str] = &[
     "mcp-server",
     "migrate",
     "nodenv-sync",
-    "options",
     "pyenv-sync",
     "rbenv-sync",
     "readall",
