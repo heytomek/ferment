@@ -1,5 +1,6 @@
 //! `fm self-update`: replace the running `fm`/`ferment` binaries with the
-//! latest GitHub release, verified against its published sha256.
+//! latest GitHub release, verified against its published sha256. `fm upgrade`
+//! without package names also runs it, after upgrading packages.
 
 use super::Ctx;
 use crate::args::Args;
@@ -124,8 +125,7 @@ pub fn self_update(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         );
     }
 
-    let releases = std::env::var("FERMENT_RELEASES_URL")
-        .unwrap_or_else(|_| format!("https://github.com/{REPOSITORY}/releases"));
+    let releases = releases_url();
     let current = parse_version(env!("CARGO_PKG_VERSION")).context("parse this build's version")?;
     let runtime = ferment_core::runtime()?;
     let client = ferment_core::http::client()?;
@@ -146,7 +146,61 @@ pub fn self_update(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         println!("ferment {current} is up to date.");
         return Ok(0);
     }
+    install_release(ctx, &runtime, &client, &releases, &current, &target)
+}
 
+fn releases_url() -> String {
+    std::env::var("FERMENT_RELEASES_URL")
+        .unwrap_or_else(|_| format!("https://github.com/{REPOSITORY}/releases"))
+}
+
+/// The ferment step of `fm upgrade` without package names: install a newer
+/// release when the install script (not a package manager) installed this
+/// binary. A package manager install is a tap formula, which `fm upgrade`
+/// upgrades with the other packages. A failed check warns and never fails the
+/// upgrade. `FERMENT_NO_SELF_UPDATE=1` turns the step off.
+pub fn upgrade_self(ctx: &mut Ctx, dry_run: bool) -> Result<u8> {
+    if cfg!(debug_assertions)
+        || std::env::var_os("FERMENT_NO_SELF_UPDATE").is_some_and(|value| !value.is_empty())
+        || installed_by_package_manager().is_some()
+    {
+        return Ok(0);
+    }
+    let Some(current) = parse_version(env!("CARGO_PKG_VERSION")) else {
+        return Ok(0);
+    };
+    let releases = releases_url();
+    let runtime = ferment_core::runtime()?;
+    let client = ferment_core::http::client()?;
+    let target = match runtime.block_on(latest_version(&client, &releases)) {
+        Ok(target) => target,
+        Err(error) => {
+            ui::warn(&format!(
+                "could not check for a new ferment release: {error:#}. Run `fm self-update` later to update ferment"
+            ));
+            return Ok(0);
+        }
+    };
+    if target <= current {
+        return Ok(0);
+    }
+    if dry_run {
+        println!("Would upgrade ferment {current} -> {target}");
+        return Ok(0);
+    }
+    install_release(ctx, &runtime, &client, &releases, &current, &target)
+}
+
+/// Download the release archive for this platform, verify its checksum, and
+/// replace the running binary and its sibling (`fm` and `ferment`).
+fn install_release(
+    ctx: &Ctx,
+    runtime: &tokio::runtime::Runtime,
+    client: &reqwest::Client,
+    releases: &str,
+    current: &semver::Version,
+    target: &semver::Version,
+) -> Result<u8> {
     let triple = target_triple();
     let archive = format!("ferment-{triple}.tar.gz");
     let base = format!("{releases}/download/v{target}");

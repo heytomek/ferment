@@ -444,12 +444,17 @@ pub fn upgrade(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         }
         split_kinds(ctx, &names, cask_only, formula_only)?
     };
-    if formulae.is_empty() && casks.is_empty() {
-        return Ok(0);
+    let mut code = 0;
+    if !formulae.is_empty() {
+        code |= run_formulae(ctx, &formulae, Mode::Upgrade, &options)?;
     }
-    let mut code = run_formulae(ctx, &formulae, Mode::Upgrade, &options)?;
     if !casks.is_empty() {
         code |= super::cask::install(ctx, &casks, &options, Mode::Upgrade)?;
+    }
+    // brew upgrades itself in `brew update`; ferment's `fm update` only
+    // refreshes package data, so a full `fm upgrade` also upgrades ferment.
+    if names.is_empty() && !cask_only {
+        code |= super::self_update::upgrade_self(ctx, options.dry_run)?;
     }
     Ok(code)
 }
