@@ -175,6 +175,12 @@ pub(crate) struct Interp<'a> {
     pub current_class: Option<String>,
     /// Class methods (`def self.x`, `class << self`).
     pub smethods: HashMap<String, Method<'a>>,
+    /// The module whose body runs: its `def`s are kept for `include`.
+    current_module: Option<String>,
+    /// Module functions (`def self.x` in a module), by module.
+    module_functions: HashMap<String, HashMap<String, Method<'a>>>,
+    /// Instance methods of modules, for `include` and `extend`.
+    module_methods: HashMap<String, Vec<(String, Method<'a>)>>,
     pub(crate) in_sclass: bool,
     /// A class method runs: `name` is the class name, class methods first.
     pub class_context: bool,
@@ -233,6 +239,9 @@ impl<'a> Interp<'a> {
             formula_class: None,
             current_class: None,
             smethods: HashMap::new(),
+            current_module: None,
+            module_functions: HashMap::new(),
+            module_methods: HashMap::new(),
             in_sclass: false,
             class_context: false,
             supers: HashMap::new(),
@@ -588,6 +597,34 @@ impl<'a> Interp<'a> {
                     }
                 }
                 Ok(Value::Nil)
+            }
+            Kind::Def { name, params, body } if self.current_module.is_some() => {
+                let module = self.current_module.clone().unwrap_or_default();
+                match name.strip_prefix("self.") {
+                    Some(plain) => {
+                        self.module_functions
+                            .entry(module)
+                            .or_default()
+                            .insert(plain.to_owned(), Method::Def(params, body));
+                    }
+                    None => self
+                        .module_methods
+                        .entry(module)
+                        .or_default()
+                        .push((name.clone(), Method::Def(params, body))),
+                }
+                Ok(Value::sym(name.trim_start_matches("self.")))
+            }
+            Kind::Module { name, body } => {
+                self.classes.entry(name.clone()).or_insert(ClassDef {
+                    superclass: None,
+                    body,
+                    file: self.file.clone(),
+                });
+                let saved = self.current_module.replace(name.clone());
+                let r = self.eval_body(body, &Scope::root());
+                self.current_module = saved;
+                r.map(|_| Value::Nil)
             }
             Kind::Def { name, params, body } => {
                 let (class_method, plain) = match name.strip_prefix("self.") {
@@ -1266,6 +1303,30 @@ impl<'a> Interp<'a> {
         if name == "super" {
             return self.call_super(args, line);
         }
+        // `include`/`extend` of a module of the tap; `prepend` only patches
+        // brew's own classes, which ferment does not run.
+        if matches!(name, "include" | "extend" | "prepend")
+            && let Some(Value::Class(module)) = args.pos.first()
+        {
+            let module = module.to_string();
+            if name != "prepend" {
+                let methods = self
+                    .module_methods
+                    .get(&module)
+                    .cloned()
+                    .unwrap_or_default();
+                let to_class = name == "extend" || self.in_sclass;
+                for (method, body) in methods {
+                    let table = if to_class {
+                        &mut self.smethods
+                    } else {
+                        &mut self.methods
+                    };
+                    table.entry(method).or_insert(body);
+                }
+            }
+            return Ok(Value::Nil);
+        }
         // `self.class`: the formula and its class share one method table.
         if name == "class" && args.pos.is_empty() {
             return Ok(Value::SelfObj);
@@ -1420,6 +1481,9 @@ impl<'a> Interp<'a> {
                 if let Some(v) = self.consts.get(name) {
                     return Ok(v.clone());
                 }
+                if self.classes.contains_key(name) {
+                    return Ok(Value::Class(name.into()));
+                }
                 Ok(match name {
                     "OS" => Value::Module("OS"),
                     "Hardware" => Value::Module("Hardware"),
@@ -1509,6 +1573,31 @@ impl<'a> Interp<'a> {
             Value::Resource(n) => {
                 let n = n.clone();
                 self.resource_method(&n, name, args, line)
+            }
+            Value::Class(class)
+                if !matches!(name, "to_s" | "name" | "inspect" | "==" | "class") =>
+            {
+                let class = class.to_string();
+                let function = self
+                    .module_functions
+                    .get(&class)
+                    .and_then(|f| f.get(name))
+                    .cloned();
+                match function {
+                    Some(m) => {
+                        let saved_class = self.current_class.replace(class);
+                        let saved = std::mem::replace(&mut self.class_context, true);
+                        let r = self.call_user(name, m, args, line);
+                        self.class_context = saved;
+                        self.current_class = saved_class;
+                        r
+                    }
+                    None => Err(unsupported(
+                        line,
+                        &format!("`{class}.{name}` (a class or module of the tap)"),
+                        "module functions defined with `def self.name`",
+                    )),
+                }
             }
             Value::Venv(venv) => {
                 let venv = venv.clone();

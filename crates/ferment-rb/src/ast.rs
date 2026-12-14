@@ -111,6 +111,11 @@ pub(crate) enum Kind {
         superclass: Option<Box<Node>>,
         body: Vec<Node>,
     },
+    /// `module Name ... end`.
+    Module {
+        name: String,
+        body: Vec<Node>,
+    },
     /// `class << self ... end`: class methods.
     SClass(Vec<Node>),
     /// `__dir__` or `__FILE__`.

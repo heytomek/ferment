@@ -746,3 +746,37 @@ end
         ferment_rb::load_formula_file(outside, &main, &tap, "tool@3", &mac_arm()).unwrap_err();
     assert!(err.message.contains("not a file of this tap"), "{err}");
 }
+
+/// Modules: module functions, `include` of instance methods, `prepend`
+/// as a no-op, and requirement classes named like brew's Requirement#name.
+#[test]
+fn modules_and_requirement_classes() {
+    let src = r##"module Helpers
+  def self.flavor
+    "mint"
+  end
+  def greet
+    "hi #{Helpers.flavor}"
+  end
+end
+class MacfuseRequirement < Requirement
+end
+class << Hardware::CPU
+  prepend Helpers
+end
+class Demo < Formula
+  include Helpers
+  url "https://x/demo-1.0.tgz"
+  depends_on MacfuseRequirement
+  depends_on EmacsRequirement => "24.1" if false
+  def caveats
+    greet
+  end
+end
+"##;
+    let def = load_formula(src, "demo", &mac_arm()).unwrap();
+    assert_eq!(def.to_api_record()["stable_dependencies"][0], ":macfuse");
+    let tmp = TempDir::new("modules");
+    let ctx = install_context(&tmp.0, "demo", "1.0");
+    assert_eq!(def.caveats(&ctx).unwrap().as_deref(), Some("hi mint"));
+}

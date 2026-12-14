@@ -1435,6 +1435,12 @@ impl<'a> Interp<'a> {
                     let st = self.fstate();
                     st.deps.push((st.spec, json!(format!(":{s}"))));
                 }
+                // A requirement class of the tap, named as brew's `Requirement#name`.
+                Value::Class(class) => {
+                    let name = requirement_name(class);
+                    let st = self.fstate();
+                    st.deps.push((st.spec, json!(format!(":{name}"))));
+                }
                 other => {
                     return Err(invalid(
                         line,
@@ -1474,19 +1480,23 @@ impl<'a> Interp<'a> {
                     }
                     st.deps.push((st.spec, json!({ n.to_string(): tags })));
                 }
-                Value::Sym(req) => {
+                Value::Sym(_) | Value::Class(_) => {
+                    let req: Rc<str> = match &k {
+                        Value::Class(class) => requirement_name(class).into(),
+                        other => other.to_s().into(),
+                    };
                     let mut values: Vec<Value<'a>> = match &v {
                         Value::Array(a) => a.borrow().clone(),
                         other => vec![other.clone()],
                     };
-                    match &**req {
+                    match &*req {
                         "macos" | "maximum_macos" => {
                             if let Some(Value::Sym(rel)) = values.first()
                                 && let Some(want) = crate::value::macos_release(rel)
                                 && self.is_mac()
                             {
                                 let current = self.host.macos_version.unwrap_or((0, 0));
-                                let ok = if &**req == "macos" {
+                                let ok = if &*req == "macos" {
                                     compare_macos(current, want).is_ge()
                                 } else {
                                     compare_macos(current, want).is_le()
@@ -2086,7 +2096,7 @@ impl<'a> Interp<'a> {
             Some(value) => vec![value.clone()],
             None => Vec::new(),
         };
-        let mut pip = |me: &mut Self, target: Vec<Value<'a>>| -> Result<(), Flow<'a>> {
+        let pip = |me: &mut Self, target: Vec<Value<'a>>| -> Result<(), Flow<'a>> {
             let mut command = vec![
                 Value::str(python),
                 Value::str("-m"),
@@ -2759,4 +2769,15 @@ fn jiffless_iso8601_now() -> String {
         rem % 3600 / 60,
         rem % 60
     )
+}
+
+/// brew's `Requirement#name` for a requirement class: the class name
+/// without its namespace and `Requirement`/`Dependency` suffix, downcased.
+fn requirement_name(class: &str) -> String {
+    let short = class.rsplit("::").next().unwrap_or(class);
+    let short = short
+        .strip_suffix("Requirement")
+        .or_else(|| short.strip_suffix("Dependency"))
+        .unwrap_or(short);
+    short.to_lowercase()
 }

@@ -31,6 +31,8 @@ pub(crate) enum Value<'a> {
     Module(&'static str),
     /// `Formula["name"]`: another formula, known only by name.
     FormulaRef(Rc<str>),
+    /// A class or module the formula's files define.
+    Class(Rc<str>),
     /// `resource("name")` during install.
     Resource(Rc<str>),
     /// A successful regex match (`MatchData`).
@@ -145,6 +147,7 @@ impl<'a> Value<'a> {
             Value::Module(m) => m,
             Value::FormulaRef(_) => "Formula",
             Value::Resource(_) => "Resource",
+            Value::Class(_) => "Class",
             Value::Venv(_) => "Virtualenv",
             Value::Match(_) => "MatchData",
             Value::Inreplace(_) => "String",
@@ -164,6 +167,7 @@ impl<'a> Value<'a> {
             | Value::Version(s)
             | Value::Regex(s)
             | Value::FormulaRef(s)
+            | Value::Class(s)
             | Value::Resource(s) => s.to_string(),
             Value::Path(p) => p.to_string_lossy().into_owned(),
             Value::Venv(venv) => venv.0.to_string_lossy().into_owned(),

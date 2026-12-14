@@ -1396,19 +1396,21 @@ impl Parser {
                 }
             }
             "module" => {
-                let name = match self.advance() {
+                let mut name = match self.advance() {
                     Tok::Const(n) => n,
                     _ => String::new(),
                 };
                 while self.eat_op("::") {
-                    self.advance();
+                    if let Tok::Const(n) = self.advance() {
+                        name = n;
+                    }
                 }
                 self.scopes.push((Vec::new(), true));
                 let body = self.stmts(&["end"]);
                 self.scopes.pop();
-                body?;
+                let body = body?;
                 self.expect_kw("end", line)?;
-                Kind::Unsupported(format!("`module {name}`"))
+                Kind::Module { name, body }
             }
             "begin" => {
                 let body = self.body_with_rescue(line)?;
