@@ -8,6 +8,14 @@ use std::process::ExitCode;
 
 /// Parse the process arguments, run the command and return its exit code.
 pub fn run() -> ExitCode {
+    // Started as `cc`, `clang++`, `ld`, ... from a build's wrapper
+    // directory: act as brew's superenv compiler wrapper.
+    let mut raw = std::env::args();
+    let arg0 = raw.next().unwrap_or_default();
+    let name = arg0.rsplit('/').next().unwrap_or(&arg0);
+    if ferment_core::build::cc::is_wrapper_name(name) {
+        ferment_core::build::cc::main(name, raw.collect());
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut args = args::Args::parse(argv);
     let mut ctx = cmd::Ctx::new(&args);

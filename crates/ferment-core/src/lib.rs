@@ -20,6 +20,7 @@ pub fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 }
 pub mod advisories;
 pub mod ca_bundle;
+pub mod build;
 pub mod cask;
 pub mod cellar;
 pub mod completions;
