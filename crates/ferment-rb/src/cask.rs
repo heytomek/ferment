@@ -243,6 +243,11 @@ impl<'a> Interp<'a> {
                     None => Err(invalid(line, format!("`{name}` needs an argument"))),
                 }
             };
+            if let Some(flight) = self.flight.clone()
+                && let Some(value) = self.flight_fn(&flight, name, args, line)?
+            {
+                return Ok(Some(value));
+            }
             match name {
                 "cask" => {
                     let t = text0(self)?;
@@ -460,6 +465,11 @@ impl<'a> Interp<'a> {
                     ));
                 }
                 "preflight" | "postflight" | "uninstall_preflight" | "uninstall_postflight" => {
+                    if self.wanted_block.as_deref() == Some(name)
+                        && let Some(BlockArg::Closure(block)) = args.block.take()
+                    {
+                        self.captured_block = Some(block);
+                    }
                     let rank = ARTIFACT_RANKS
                         .iter()
                         .find(|(k, _)| *k == name)
@@ -629,5 +639,148 @@ impl<'a> Interp<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// Where a cask's flight block runs (brew's `DSL::Preflight`/`Postflight`
+/// context).
+#[derive(Debug, Clone)]
+pub struct FlightContext {
+    /// `Caskroom/<token>/<version>`.
+    pub staged_path: std::path::PathBuf,
+    /// `Caskroom/<token>`.
+    pub caskroom_path: std::path::PathBuf,
+    pub appdir: std::path::PathBuf,
+    pub homebrew_prefix: std::path::PathBuf,
+    pub version: String,
+    pub verbose: bool,
+}
+
+/// Run the cask's `preflight`, `postflight`, `uninstall_preflight` or
+/// `uninstall_postflight` block. Returns whether the cask has that block.
+pub fn run_cask_flight(
+    source: &str,
+    token: &str,
+    host: &Host,
+    which: &str,
+    ctx: &FlightContext,
+) -> Result<bool, Error> {
+    let program = parse(source)?;
+    let install = crate::InstallContext {
+        name: token.to_owned(),
+        version: ctx.version.clone(),
+        keg: ctx.staged_path.clone(),
+        homebrew_prefix: ctx.homebrew_prefix.clone(),
+        cellar: ctx.homebrew_prefix.join("Cellar"),
+        build_dir: ctx.staged_path.clone(),
+        env: Vec::new(),
+        verbose: ctx.verbose,
+        prebuilt_only: false,
+        clean_env: false,
+        resources: Vec::new(),
+    };
+    let state = CaskState {
+        token: token.to_string(),
+        ..CaskState::default()
+    };
+    let mut it = Interp::new(host, token, Dsl::Cask(Box::new(state)), Some(&install));
+    it.wanted_block = Some(which.to_owned());
+    it.eval_body(&program, &Scope::root())
+        .map_err(|f| f.into_error(0))?;
+    let Some(block) = it.captured_block.take() else {
+        return Ok(false);
+    };
+    it.flight = Some(ctx.clone());
+    let line = block.line;
+    it.yield_block(&BlockArg::Closure(block), Vec::new(), line)
+        .map_err(|f| f.into_error(line))?;
+    Ok(true)
+}
+
+impl<'a> Interp<'a> {
+    /// brew's flight block helpers: `staged_path`, `appdir`, `caskroom_path`,
+    /// `system_command`, `system`, `set_permissions`.
+    fn flight_fn(
+        &mut self,
+        flight: &FlightContext,
+        name: &str,
+        args: &mut Args<'a>,
+        line: usize,
+    ) -> Result<Option<Value<'a>>, Flow<'a>> {
+        Ok(Some(match name {
+            "staged_path" => Value::path(flight.staged_path.clone()),
+            "caskroom_path" => Value::path(flight.caskroom_path.clone()),
+            "appdir" => Value::path(flight.appdir.clone()),
+            "token" => Value::str(&self.name),
+            "system_command" | "system_command!" => {
+                let executable = args.pos.first().map(Value::to_s).ok_or_else(|| {
+                    invalid(line, format!("`{name}` needs the program to run, for example `{name} \"/usr/bin/xattr\", args: [...]`"))
+                })?;
+                let mut command: Vec<Value<'a>> = Vec::new();
+                if args.kw("sudo").is_some_and(|v| v.truthy()) {
+                    command.extend([
+                        Value::str("/usr/bin/sudo"),
+                        Value::str("-E"),
+                        Value::str("--"),
+                    ]);
+                }
+                command.push(Value::str(executable.as_str()));
+                if let Some(Value::Array(items)) = args.kw("args") {
+                    command.extend(items.borrow().iter().map(|v| Value::str(v.to_s())));
+                }
+                let env: Vec<(String, String)> = match args.kw("env") {
+                    Some(Value::Hash(pairs)) => pairs
+                        .borrow()
+                        .iter()
+                        .map(|(k, v)| (k.to_s(), v.to_s()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let (stdout, ok) = self.run_command(&command, &env, true, line)?;
+                let must_succeed = name == "system_command!"
+                    || args.kw("must_succeed").is_some_and(|v| v.truthy());
+                if !ok && must_succeed {
+                    let shown: Vec<String> = command.iter().map(Value::to_s).collect();
+                    return Err(crate::interp::fail(
+                        ErrorKind::Command,
+                        line,
+                        format!("`{}` failed", shown.join(" ")),
+                    ));
+                }
+                if args.kw("print_stdout").is_some_and(|v| v.truthy()) {
+                    print!("{stdout}");
+                }
+                crate::interp::system_command_result(stdout, ok)
+            }
+            "set_permissions" => {
+                let paths: Vec<Value<'a>> = match args.pos.first() {
+                    Some(Value::Array(items)) => items.borrow().clone(),
+                    Some(other) => vec![other.clone()],
+                    None => Vec::new(),
+                };
+                let mode = args.pos.get(1).map(Value::to_s).unwrap_or_default();
+                let mut command = vec![
+                    Value::str("/bin/chmod"),
+                    Value::str("-R"),
+                    Value::str("--"),
+                    Value::str(mode.as_str()),
+                ];
+                command.extend(paths.into_iter().map(|p| Value::str(p.to_s())));
+                let (_, ok) = self.run_command(&command, &[], false, line)?;
+                if !ok {
+                    return Err(crate::interp::fail(
+                        ErrorKind::Command,
+                        line,
+                        format!("`chmod -R {mode}` failed in a cask flight block"),
+                    ));
+                }
+                Value::Nil
+            }
+            "system" => {
+                let (_, ok) = self.run_command(&args.all(), &[], false, line)?;
+                Value::Bool(ok)
+            }
+            _ => return Ok(None),
+        }))
     }
 }

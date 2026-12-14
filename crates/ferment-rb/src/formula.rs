@@ -985,7 +985,15 @@ impl<'a> Interp<'a> {
                     args.pos.first().map(|v| json!(v.to_s()))
                 }
                 // CVE identifiers: metadata only.
-                "resolves" => return Some(Ok(Value::Nil)),
+                "resolves" => {
+                    let list = fields
+                        .entry("resolves")
+                        .or_insert_with(|| Json::Array(Vec::new()));
+                    if let Json::Array(items) = list {
+                        items.extend(args.pos.iter().map(|v| json!(v.to_s())));
+                    }
+                    return Some(Ok(Value::Nil));
+                }
                 // `type :libtool`: brew shows it with dashes.
                 "type" => args.pos.first().map(|v| json!(v.to_s().replace('_', "-"))),
                 "apply" => Some(Json::Array(
@@ -1290,6 +1298,57 @@ impl<'a> Interp<'a> {
                         };
                         r?;
                         entry.extend(fields);
+                        // brew: `resolves` ids plus CVEs in the url and apply
+                        // file names, each with its type.
+                        let mut ids: Vec<String> = entry
+                            .remove("resolves")
+                            .and_then(|v| v.as_array().cloned())
+                            .unwrap_or_default()
+                            .iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect();
+                        let mut texts: Vec<String> = Vec::new();
+                        if let Some(url) = entry.get("url").and_then(Json::as_str) {
+                            texts.push(url.to_owned());
+                        }
+                        if let Some(Json::Array(files)) = entry.get("apply") {
+                            texts
+                                .extend(files.iter().filter_map(|f| f.as_str().map(str::to_owned)));
+                        }
+                        if let Some(file) = entry.get("file").and_then(Json::as_str) {
+                            texts.push(file.to_owned());
+                        }
+                        let cve =
+                            regex::Regex::new(r"(?i)CVE-?(\d{4})-(\d{4,})").expect("CVE pattern");
+                        for text in &texts {
+                            for caps in cve.captures_iter(text) {
+                                ids.push(format!("CVE-{}-{}", &caps[1], &caps[2]));
+                            }
+                        }
+                        let mut unique: Vec<String> = Vec::new();
+                        for id in ids {
+                            if !unique.contains(&id) {
+                                unique.push(id);
+                            }
+                        }
+                        if !unique.is_empty() {
+                            let security = regex::Regex::new(
+                                r"\ACVE-\d{4}-\d{4,}\z|\AGHSA(-[23456789cfghjmpqrvwx]{4}){3}\z|\AOSV-\d{4}-\d+\z",
+                            )
+                            .expect("security id pattern");
+                            let list: Vec<Json> = unique
+                                .iter()
+                                .map(|id| {
+                                    let kind = if security.is_match(id) {
+                                        "security"
+                                    } else {
+                                        "defect"
+                                    };
+                                    json!({"type": kind, "id": id})
+                                })
+                                .collect();
+                            entry.insert("resolves".into(), Json::Array(list));
+                        }
                     } else {
                         entry.insert("data".into(), json!(true));
                         // `patch "diff text"` and `patch :p0, "diff text"` carry the

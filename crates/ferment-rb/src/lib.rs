@@ -29,6 +29,7 @@ use std::path::PathBuf;
 
 pub use brewfile::{BrewfileEntry, load_brewfile};
 pub use cask::{CaskDef, load_cask};
+pub use cask::{FlightContext, run_cask_flight};
 pub use formula::{FormulaDef, bottle_url, load_formula, load_formula_file};
 
 /// Operating system of the machine that evaluates a file.

@@ -677,8 +677,8 @@ end
     );
 }
 
-/// A formula that requires a base class from its tap: the base body runs
-/// first, class methods (`class << self`, `def self.x`) see the class name,
+/// A formula that requires a base class from its tap: the base body defines
+/// methods (its stanzas set only the base class, as in brew), class methods (`class << self`, `def self.x`) see the class name,
 /// `super` reaches the base method, `attr_reader` reads the ivar, and the
 /// base's `initialize` runs.
 #[test]
@@ -732,7 +732,8 @@ end
     std::fs::write(&main, source).unwrap();
     let def = ferment_rb::load_formula_file(source, &main, &tap, "tool@3", &mac_arm()).unwrap();
     let record = def.to_api_record();
-    assert_eq!(record["homepage"], "https://example.com/base");
+    // As in brew, a base class's stanzas belong to the base class.
+    assert_eq!(record["homepage"], serde_json::Value::Null);
     assert_eq!(record["stable_dependencies"][0], "dep@3", "{record}");
     let ctx = install_context(&tmp.0, "tool@3", "3.0");
     assert_eq!(

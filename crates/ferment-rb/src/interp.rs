@@ -192,6 +192,15 @@ pub(crate) struct Interp<'a> {
     self_obj: Option<Rc<Object<'a>>>,
     /// Helper classes whose body failed, with the reason.
     class_errors: HashMap<String, String>,
+    /// A cask flight block to keep while the cask is evaluated, and the
+    /// block once seen.
+    pub wanted_block: Option<String>,
+    pub captured_block: Option<Rc<Closure<'a>>>,
+    /// A cask flight block runs: brew's flight helpers are available.
+    pub flight: Option<crate::FlightContext>,
+    /// A base class body of the formula runs: its formula stanzas set the
+    /// base class's own state in brew, which the formula does not inherit.
+    ancestor_body: bool,
     pub(crate) in_sclass: bool,
     /// A class method runs: `name` is the class name, class methods first.
     pub class_context: bool,
@@ -255,6 +264,10 @@ impl<'a> Interp<'a> {
             module_methods: HashMap::new(),
             self_obj: None,
             class_errors: HashMap::new(),
+            wanted_block: None,
+            captured_block: None,
+            flight: None,
+            ancestor_body: false,
             in_sclass: false,
             class_context: false,
             supers: HashMap::new(),
@@ -1036,6 +1049,24 @@ impl<'a> Interp<'a> {
         args: Args<'a>,
         line: usize,
     ) -> R<'a> {
+        if obj.class == "SystemCommand::Result" {
+            let ivar = |key: &str| obj.ivars.borrow().get(key).cloned().unwrap_or(Value::Nil);
+            let ok = ivar("@success").truthy();
+            return Ok(match name {
+                "stdout" | "merged_output" | "to_s" => ivar("@stdout"),
+                "stderr" => Value::str(""),
+                "success?" => Value::Bool(ok),
+                "exit_status" | "status" => Value::Int(if ok { 0 } else { 1 }),
+                _ => {
+                    return Err(invalid(
+                        line,
+                        format!(
+                            "undefined method `{name}` for a system_command result; use stdout, success?, exit_status"
+                        ),
+                    ));
+                }
+            });
+        }
         if let Some(m) = self.find_instance_method(&obj.class, name) {
             return self.call_on_object(obj, name, m, args, line);
         }
@@ -1180,13 +1211,16 @@ impl<'a> Interp<'a> {
             current = self.classes.get(&parent).and_then(|c| c.superclass.clone());
             chain.push(parent);
         }
+        let short_name = short.clone();
         let saved_class = self.current_class.replace(short);
         for class in chain.iter().rev() {
             let Some(def) = self.classes.get(class).cloned() else {
                 continue;
             };
             let saved_file = std::mem::replace(&mut self.file, def.file);
+            self.ancestor_body = *class != short_name;
             let r = self.eval_body(def.body, &Scope::root());
+            self.ancestor_body = false;
             self.file = saved_file;
             if let Err(error) = r {
                 self.current_class = saved_class;
@@ -1596,6 +1630,11 @@ impl<'a> Interp<'a> {
             if yes && let Some(blk) = args.block.take() {
                 self.yield_block(&blk, Vec::new(), line)?;
             }
+            return Ok(Value::Nil);
+        }
+        // brew's stanzas in a base class body set the base class's own
+        // attributes; the formula class does not inherit them.
+        if self.ancestor_body && matches!(self.dsl, Dsl::Formula(_)) {
             return Ok(Value::Nil);
         }
         let dsl_result = match self.dsl {
@@ -3706,4 +3745,20 @@ pub(crate) fn range_bounds(
     }
     let end = (end + 1).clamp(start, len);
     Some((start as usize, end as usize))
+}
+
+/// The result of a cask's `system_command`: an object with `stdout`,
+/// `stderr`, `exit_status` and `success?`.
+pub(crate) fn system_command_result<'a>(stdout: String, ok: bool) -> Value<'a> {
+    let obj = Object {
+        class: "SystemCommand::Result".into(),
+        ivars: Default::default(),
+    };
+    obj.ivars
+        .borrow_mut()
+        .insert("@stdout".into(), Value::str(stdout));
+    obj.ivars
+        .borrow_mut()
+        .insert("@success".into(), Value::Bool(ok));
+    Value::Object(Rc::new(obj))
 }

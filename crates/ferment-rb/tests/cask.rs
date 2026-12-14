@@ -308,3 +308,49 @@ end
         ]
     );
 }
+
+/// A postflight block runs in brew's flight context: `staged_path`,
+/// `system_command` with its result, `set_permissions` and FileUtils.
+#[test]
+fn postflight_blocks_run() {
+    let tmp = common::TempDir::new("flight");
+    let root = tmp.0.clone();
+    let staged = root.join("Caskroom/tool/1.0");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("tool.sh"), "#!/bin/sh\necho hi\n").unwrap();
+    let src = r##"cask "tool" do
+  version "1.0"
+  sha256 :no_check
+  url "https://example.com/tool.zip"
+  binary "tool.sh", target: "tool"
+  postflight do
+    set_permissions "#{staged_path}/tool.sh", "0755"
+    result = system_command "/bin/echo", args: ["from", token]
+    FileUtils.mkdir_p "#{staged_path}/state"
+    File.write "#{staged_path}/state/out.txt", result.stdout.strip if result.success?
+  end
+end
+"##;
+    let ctx = ferment_rb::FlightContext {
+        staged_path: staged.clone(),
+        caskroom_path: root.join("Caskroom/tool"),
+        appdir: root.join("Applications"),
+        homebrew_prefix: root.clone(),
+        version: "1.0".into(),
+        verbose: false,
+    };
+    let host = common::mac_arm();
+    assert!(ferment_rb::run_cask_flight(src, "tool", &host, "postflight", &ctx).unwrap());
+    assert!(!ferment_rb::run_cask_flight(src, "tool", &host, "preflight", &ctx).unwrap());
+    assert_eq!(
+        std::fs::read_to_string(staged.join("state/out.txt")).unwrap(),
+        "from tool"
+    );
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = std::fs::metadata(staged.join("tool.sh"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o755);
+}
