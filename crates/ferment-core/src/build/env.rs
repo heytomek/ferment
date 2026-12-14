@@ -256,6 +256,19 @@ pub fn build_environment(
         "HOMEBREW_OPTIMIZATION_LEVEL",
         if mac { "Os" } else { "O2" }.into(),
     );
+    // brew points HOMEBREW_RUBY_PATH at its Ruby; some install scripts run
+    // `${HOMEBREW_RUBY_PATH} -pi -e ...`. fm has no Ruby of its own: use the
+    // ruby formula if installed, else the system's.
+    if let Some(ruby) = [
+        prefix.join("opt/ruby/bin/ruby"),
+        PathBuf::from("/usr/bin/ruby"),
+        PathBuf::from("/usr/local/bin/ruby"),
+    ]
+    .into_iter()
+    .find(|ruby| ruby.is_file())
+    {
+        set("HOMEBREW_RUBY_PATH", s(&ruby));
+    }
     let ferment = std::env::current_exe()
         .map(|exe| s(&exe))
         .unwrap_or_default();
