@@ -189,7 +189,10 @@ fn limits_stop_huge_values() {
     };
     assert!(on_main_stack(format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000))).is_err());
     assert!(on_main_stack(format!("{}1{}", "\"#{".repeat(5_000), "}\"".repeat(5_000))).is_err());
-    assert_eq!(on_main_stack(format!("{}1{}", "(".repeat(25), ")".repeat(25))).unwrap(), "1");
+    assert_eq!(
+        on_main_stack(format!("{}1{}", "(".repeat(25), ")".repeat(25))).unwrap(),
+        "1"
+    );
 }
 
 #[test]

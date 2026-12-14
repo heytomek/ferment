@@ -527,19 +527,12 @@ pub fn execute(
                         .collect()
                 })
                 .unwrap_or_default();
-            let build_prefix = record
-                .bottle_cellar
-                .as_deref()
-                .filter(|cellar| {
-                    cellar.starts_with('/') && Path::new(cellar) != config.paths.cellar
-                })
-                .and_then(|cellar| Path::new(cellar).parent())
-                .map(|built| {
-                    (
-                        built.to_string_lossy().into_owned(),
-                        config.paths.prefix.to_string_lossy().into_owned(),
-                    )
-                });
+            // `bottle_job` above already refused a prefix that is too long.
+            let build_prefix =
+                foreign_build_prefix(config, &step.name, record.bottle_cellar.as_deref())
+                    .ok()
+                    .flatten()
+                    .map(|built| (built, config.paths.prefix.to_string_lossy().into_owned()));
             (relocate::replacements(config, &deps), build_prefix)
         })
         .collect();

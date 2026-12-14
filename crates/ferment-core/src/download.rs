@@ -50,9 +50,6 @@ pub struct Staged {
     pub unpacked: Unpacked,
     /// The `sh.brew.tab` JSON from the manifest, when it was fetched.
     pub tab: Option<serde_json::Value>,
-    /// Bytes downloaded (0 for a cache hit).
-    pub downloaded: u64,
-    pub from_cache: bool,
     pub cache_path: PathBuf,
     /// Set when the keg was cloned from the keg store: it is already
     /// relocated, and these are the files relocation changed.
@@ -226,8 +223,6 @@ fn fetch_cached(config: &Config, job: &BottleJob, staging: &Path) -> Option<Stag
                     keg_dir,
                     unpacked: Unpacked::default(),
                     tab,
-                    downloaded: 0,
-                    from_cache: true,
                     cache_path: cache_file,
                     from_store: Some(sidecar.changed),
                 });
@@ -255,8 +250,6 @@ fn fetch_cached(config: &Config, job: &BottleJob, staging: &Path) -> Option<Stag
                 keg_dir,
                 unpacked,
                 tab,
-                downloaded: 0,
-                from_cache: true,
                 cache_path: cache_file,
                 from_store: None,
             })
@@ -364,8 +357,6 @@ async fn fetch_one(
                     keg_dir,
                     unpacked,
                     tab,
-                    downloaded: 0,
-                    from_cache: true,
                     cache_path: cache_file,
                     from_store: None,
                 });
@@ -390,7 +381,7 @@ async fn fetch_one(
                 tokio::time::sleep(std::time::Duration::from_millis(250 << attempt)).await;
             }
             match download_and_unpack(&client, url, &job, &cache_file, &staging, &needles).await {
-                Ok((unpacked, downloaded)) => {
+                Ok((unpacked, _bytes)) => {
                     cache_symlink(&config, &job, &cache_file);
                     let tab = match tab_task {
                         Some(task) => task.await.ok().flatten(),
@@ -400,8 +391,6 @@ async fn fetch_one(
                         keg_dir,
                         unpacked,
                         tab,
-                        downloaded,
-                        from_cache: false,
                         cache_path: cache_file,
                         from_store: None,
                     });

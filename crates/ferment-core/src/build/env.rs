@@ -28,23 +28,6 @@ pub struct Target<'a> {
     pub deps: &'a [Dep],
 }
 
-/// Names the wrapper directory links to ferment (brew's `shims/*/super/bin`).
-const WRAPPERS: &[&str] = &[
-    "cc",
-    "c89",
-    "c99",
-    "c++",
-    "cpp",
-    "clang",
-    "clang++",
-    "gcc",
-    "g++",
-    "ld",
-    "ld.gold",
-    "gold",
-    "rustc_wrapper",
-];
-
 /// Create (or refresh) `<prefix>/var/ferment/shims/super`, whose compiler
 /// names are links to this ferment executable.
 pub fn shims_dir(config: &Config) -> Result<PathBuf> {
@@ -52,8 +35,9 @@ pub fn shims_dir(config: &Config) -> Result<PathBuf> {
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let exe = std::env::current_exe().context("find the ferment executable")?;
     let versioned = (8..=16).flat_map(|n| [format!("gcc-{n}"), format!("g++-{n}")]);
-    for name in WRAPPERS
+    for name in super::cc::WRAPPERS
         .iter()
+        .chain(&["rustc_wrapper"])
         .map(|name| (*name).to_owned())
         .chain(versioned)
     {

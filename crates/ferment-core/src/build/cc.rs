@@ -11,26 +11,20 @@ use std::collections::HashSet;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 
+/// The compiler and linker names that a build's wrapper directory links to
+/// ferment (brew's `shims/*/super/bin`), besides versioned `gcc-<n>`.
+pub const WRAPPERS: &[&str] = &[
+    "cc", "c89", "c99", "c++", "cpp", "clang", "clang++", "gcc", "g++", "ld", "ld.gold", "gold",
+];
+
 /// Names ferment answers to as a compiler wrapper.
 pub fn is_wrapper_name(name: &str) -> bool {
-    matches!(
-        name,
-        "cc" | "c89"
-            | "c99"
-            | "c++"
-            | "cpp"
-            | "clang"
-            | "clang++"
-            | "gcc"
-            | "g++"
-            | "ld"
-            | "ld.gold"
-            | "gold"
-    ) || ["gcc-", "g++-"].iter().any(|prefix| {
-        name.strip_prefix(prefix).is_some_and(|rest| {
-            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+    WRAPPERS.contains(&name)
+        || ["gcc-", "g++-"].iter().any(|prefix| {
+            name.strip_prefix(prefix).is_some_and(|rest| {
+                !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+            })
         })
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
