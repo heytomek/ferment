@@ -101,9 +101,14 @@ MDM profile or a TLS-inspecting proxy such as Netskope or Zscaler are trusted. E
 ## Differences from brew
 
 - Bottles only: formulae without a bottle for your platform need `brew install --build-from-source`.
-- Tap formulae and casks are evaluated with a Ruby subset (no Ruby interpreter). Every formula and cask in
-  the common cargo-dist, GoReleaser and HashiCorp tap styles works; unsupported Ruby stops with the line
-  number and a hint.
+- Third-party taps: ferment evaluates tap formulae and casks with a Ruby subset (no Ruby interpreter).
+  It pours tap bottles, installs prebuilt-binary formulae and casks itself (on macOS and Linux), and
+  hands formulae that compile from source, or use Ruby outside the subset, to the `brew` of the same
+  prefix. Without brew those stop with an error that says how to get it. Tap trust follows brew 7
+  (`trust.json` is shared; `fm trust`, `fm untrust`, `HOMEBREW_NO_REQUIRE_TAP_TRUST`).
+  On a corpus of 476 public taps, 80% of formula files and 95% of cask files load in ferment, and for
+  those, `fm info --json=v2` equals `brew info --json=v2` for 98% of formulae and 96% of casks
+  (`scripts/linux/tap-oracle.sh`).
 - `fm self-update` updates ferment; `fm update` refreshes package data, as `brew update` does.
 - `fm uninstall` keeps the keg's store entry (on copy-on-write file systems), so it frees less disk space
   than `brew uninstall` until `fm cleanup` prunes entries unused for `HOMEBREW_CLEANUP_MAX_AGE_DAYS`
