@@ -1671,14 +1671,12 @@ pub fn install_formula(
     };
     let full_name = format!("{}/{}", formula.tap.full(), formula.name);
     let built = match bottle {
-        // brew builds from source when a bottle cannot be poured.
+        // A failed pour (download, checksum, unpack) is that error, not a
+        // missing feature; running `fm install` again retries the download.
         Some(sha256) => pour_bottle(config, formula, &pkg_version, sha256, &keg, quiet)
             .map(Some)
-            .map_err(|error| {
-                anyhow::Error::new(NotYetSupported {
-                    full_name: full_name.clone(),
-                    reason: format!("its bottle could not be poured ({error:#})"),
-                })
+            .with_context(|| {
+                format!("pour the bottle of {full_name}. Check the network and run the install again to retry")
             }),
         None => {
             if !quiet {
