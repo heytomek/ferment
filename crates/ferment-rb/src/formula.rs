@@ -973,7 +973,11 @@ impl<'a> Interp<'a> {
         }
         if let Collector::Patch(fields) = &mut self.collector {
             let value = match name {
-                "url" | "sha256" | "directory" => args.pos.first().map(|v| json!(v.to_s())),
+                "url" | "sha256" | "directory" | "file" => {
+                    args.pos.first().map(|v| json!(v.to_s()))
+                }
+                // CVE identifiers: metadata only.
+                "resolves" => return Some(Ok(Value::Nil)),
                 // `type :libtool`: brew shows it with dashes.
                 "type" => args.pos.first().map(|v| json!(v.to_s().replace('_', "-"))),
                 "apply" => Some(Json::Array(
@@ -1537,6 +1541,7 @@ impl<'a> Interp<'a> {
             "generate_completions_from_executable",
             "with_env",
             "which",
+            "`",
             "virtualenv_create",
             "virtualenv_install_with_resources",
             "shell_output",
@@ -1755,7 +1760,7 @@ impl<'a> Interp<'a> {
                     .find(|p| p.is_file())
                     .map_or(Value::Nil, Value::path))
             }
-            "shell_output" | "pipe_output" => (|| {
+            "shell_output" | "pipe_output" | "`" => (|| {
                 let cmd = args.pos.first().map(Value::to_s).unwrap_or_default();
                 let (out, _) =
                     self.run_command(&[Value::str(format!("{cmd} "))], &[], true, line)?;

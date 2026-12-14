@@ -37,8 +37,8 @@ pub(crate) enum Tok {
     Int(i64),
     Float(f64),
     Str(Vec<StrPart>),
-    /// Backtick command string (unsupported, kept to report it).
-    XStr,
+    /// A backtick or `%x(...)` command string.
+    XStr(Vec<StrPart>),
     Sym(String),
     DSym(Vec<StrPart>),
     Regex(Vec<StrPart>),
@@ -178,7 +178,7 @@ impl<'s> Lexer<'s> {
                 | Tok::Int(_)
                 | Tok::Float(_)
                 | Tok::Str(_)
-                | Tok::XStr
+                | Tok::XStr(_)
                 | Tok::Sym(_)
                 | Tok::DSym(_)
                 | Tok::Regex(_)
@@ -484,8 +484,9 @@ impl<'s> Lexer<'s> {
             }
             b'`' => {
                 self.pos += 1;
-                self.scan_delimited(b'`', b'`', true, line)?;
-                self.push(Tok::XStr, line, spaced);
+                let raw = self.scan_delimited(b'`', b'`', true, line)?;
+                let parts = parse_dq(raw, line, false)?;
+                self.push(Tok::XStr(parts), line, spaced);
             }
             b':' if self.peek(1) == b'"' => {
                 self.pos += 2;
@@ -656,7 +657,7 @@ impl<'s> Lexer<'s> {
         let c1 = self.peek(1);
         let c2 = self.peek(2);
         let is_delim = |c: u8| matches!(c, b'(' | b'[' | b'{' | b'<' | b'|' | b'!' | b'/');
-        (matches!(c1, b'w' | b'W' | b'i' | b'I' | b'q' | b'Q' | b'r') && is_delim(c2))
+        (matches!(c1, b'w' | b'W' | b'i' | b'I' | b'q' | b'Q' | b'r' | b'x') && is_delim(c2))
             || is_delim(c1)
     }
 
@@ -677,7 +678,7 @@ impl<'s> Lexer<'s> {
             c => c,
         };
         self.pos += 1;
-        let interpolate = matches!(kind, b'Q' | b'W' | b'I' | b'r');
+        let interpolate = matches!(kind, b'Q' | b'W' | b'I' | b'r' | b'x');
         let raw = self.scan_delimited(open, close, interpolate, line)?;
         let tok = match kind {
             b'w' | b'W' => Tok::Words(raw.split_whitespace().map(str::to_string).collect()),
@@ -687,6 +688,7 @@ impl<'s> Lexer<'s> {
                 let parts = parse_dq(raw, line, true)?;
                 Tok::Regex(regex_parts(parts, self.regex_flags()))
             }
+            b'x' => Tok::XStr(parse_dq(raw, line, false)?),
             _ => Tok::Str(parse_dq(raw, line, false)?),
         };
         self.push(tok, line, spaced);

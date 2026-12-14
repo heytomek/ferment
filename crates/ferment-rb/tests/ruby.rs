@@ -284,3 +284,8 @@ fn service_names_follow_brew_7() {
         "sh.brew.demo sh.brew.demo",
     );
 }
+
+#[test]
+fn index_method_by_name() {
+    check(r#""v1.2"&.match(/v(\d)/)&.[](1)"#, "1");
+}

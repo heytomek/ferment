@@ -58,7 +58,7 @@ fn describe(tok: &Tok) -> String {
         Tok::Int(n) => format!("`{n}`"),
         Tok::Float(f) => format!("`{f}`"),
         Tok::Str(_) => "a string".into(),
-        Tok::XStr => "a backtick command".into(),
+        Tok::XStr(_) => "a backtick command".into(),
         Tok::Sym(s) => format!("`:{s}`"),
         Tok::DSym(_) => "a symbol".into(),
         Tok::Regex(_) => "a regular expression".into(),
@@ -693,6 +693,11 @@ impl Parser {
                                 "`.()` calls are not supported by ferment's Ruby subset. This version of ferment cannot install it yet; update with `fm self-update`, or report the construct".to_string(),
                             ));
                         }
+                        // `x.[](i)`: the index method called by name.
+                        Tok::Op("[") if self.at_op("]") => {
+                            self.advance();
+                            "[]".to_string()
+                        }
                         Tok::Op(o) => o.to_string(),
                         other => {
                             return Err(Error::new(
@@ -768,7 +773,7 @@ impl Parser {
             | Tok::Int(_)
             | Tok::Float(_)
             | Tok::Str(_)
-            | Tok::XStr
+            | Tok::XStr(_)
             | Tok::Sym(_)
             | Tok::DSym(_)
             | Tok::Regex(_)
@@ -1170,7 +1175,17 @@ impl Parser {
                 }
                 return Ok(node);
             }
-            Tok::XStr => Kind::Unsupported("backtick commands".into()),
+            // `cmd` and %x(cmd): Kernel#` with the command text.
+            Tok::XStr(parts) => {
+                let text = self.str_node(parts, line)?;
+                Kind::Call {
+                    recv: None,
+                    name: "`".into(),
+                    args: vec![text],
+                    block: None,
+                    safe_nav: false,
+                }
+            }
             Tok::Sym(s) => Kind::Sym(s),
             Tok::DSym(parts) => return self.dsym(parts, line),
             Tok::Regex(parts) => {

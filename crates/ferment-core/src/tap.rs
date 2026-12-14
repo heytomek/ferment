@@ -1123,6 +1123,33 @@ fn apply_patches(
                         .with_context(|| format!("read the patch {url}"))?,
                 ));
             }
+        } else if let Some(file) = text("file") {
+            // brew's LocalPatch: a relative path inside the tap repository.
+            let relative = Path::new(file);
+            if relative.is_absolute()
+                || relative
+                    .components()
+                    .any(|part| matches!(part, std::path::Component::ParentDir))
+            {
+                bail!(
+                    "{}: the patch file {file} is not a relative path inside the tap. Report this to the tap",
+                    formula.name
+                );
+            }
+            let root = formula.tap.path(&config.paths);
+            let path = root.join(relative);
+            let real = std::fs::canonicalize(&path).with_context(|| {
+                format!("{}: find the patch file {}", formula.name, path.display())
+            })?;
+            if !real.starts_with(std::fs::canonicalize(&root).unwrap_or(root.clone())) {
+                bail!(
+                    "{}: the patch file {file} resolves outside the tap",
+                    formula.name
+                );
+            }
+            let contents = std::fs::read_to_string(&real)
+                .with_context(|| format!("read the patch file {}", real.display()))?;
+            texts.push((file.trim_start_matches("Patches/").to_owned(), contents));
         } else if let Some(content) = text("content") {
             texts.push(("patch".into(), content.to_owned()));
         } else {
