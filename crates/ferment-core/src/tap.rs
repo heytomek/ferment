@@ -518,7 +518,7 @@ fn build_deps(config: &Config, formula: &TapFormula) -> Vec<crate::build::env::D
         )
         .collect();
     let mut out: Vec<crate::build::env::Dep> = Vec::new();
-    let mut push =
+    let push =
         |name: &str, runtime: bool, keg_only: bool, out: &mut Vec<crate::build::env::Dep>| {
             let short = name.rsplit('/').next().unwrap_or(name).to_owned();
             if let Some(existing) = out.iter_mut().find(|dep| dep.name == short) {

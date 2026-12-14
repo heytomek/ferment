@@ -135,11 +135,11 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
         let built = formula.record.get("bottle_checksum").is_none();
         let deps: Vec<String> = ferment_core::tap::runtime_dependency_names(&formula.record)
             .into_iter()
-            .chain(
-                built
-                    .then(|| ferment_core::tap::build_dependency_names(&formula.record))
-                    .unwrap_or_default(),
-            )
+            .chain(if built {
+                ferment_core::tap::build_dependency_names(&formula.record)
+            } else {
+                Vec::new()
+            })
             .map(|dep| {
                 let in_core = index
                     .as_ref()

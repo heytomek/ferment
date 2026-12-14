@@ -463,7 +463,7 @@ fn inline_formula_dependencies_license_and_bottle() {
 
 #[test]
 fn unsupported_construct_names_line_and_fix() {
-    let src = "class Demo < Formula\n  url \"https://x/demo-1.0.tgz\"\n  def install\n    system \"cargo\", \"install\", *std_cargo_args\n  end\nend\n";
+    let src = "class Demo < Formula\n  url \"https://x/demo-1.0.tgz\"\n  def install\n    system \"npm\", \"install\", *std_npm_args\n  end\nend\n";
     let def = load_formula(src, "demo", &mac_arm()).unwrap();
     let tmp = TempDir::new("unsupported");
     let ctx = install_context(&tmp.0, "demo", "1.0");
@@ -471,7 +471,7 @@ fn unsupported_construct_names_line_and_fix() {
     assert_eq!(err.kind, ErrorKind::Unsupported);
     assert_eq!(err.line, 4);
     let msg = err.to_string();
-    assert!(msg.starts_with("line 4: `std_cargo_args`"), "{msg}");
+    assert!(msg.starts_with("line 4: `std_npm_args`"), "{msg}");
     assert!(
         msg.contains("not supported by ferment's Ruby subset"),
         "{msg}"
@@ -573,4 +573,32 @@ fn syntax_errors_suggest_updating() {
             .ends_with("update with `fm self-update`, or report the construct"),
         "{err}"
     );
+}
+
+/// brew's `std_*_args` lists (`Formula#std_configure_args` and friends).
+#[test]
+fn std_args_match_brew() {
+    let src = r#"class Demo < Formula
+  url "https://x/demo-1.0.tgz"
+  def caveats
+    [std_configure_args, std_cmake_args, std_cargo_args, std_go_args(ldflags: "-X main.v=1"), std_meson_args].map { |a| a.join(" ") }.join("\n")
+  end
+end
+"#;
+    let def = load_formula(src, "demo", &mac_arm()).unwrap();
+    let tmp = TempDir::new("std-args");
+    let mut ctx = install_context(&tmp.0, "demo", "1.0");
+    ctx.env.push(("MAKEFLAGS".into(), "-j8".into()));
+    let text = def.caveats(&ctx).unwrap().unwrap();
+    let keg = ctx.keg.display().to_string();
+    let prefix = ctx.homebrew_prefix.display().to_string();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], format!("--disable-debug --disable-dependency-tracking --prefix={keg} --libdir={keg}/lib"));
+    assert_eq!(
+        lines[1],
+        format!("-DCMAKE_INSTALL_PREFIX={keg} -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DCMAKE_FIND_FRAMEWORK=LAST -DCMAKE_VERBOSE_MAKEFILE=ON -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={prefix}/var/ferment/cmake/trap_fetchcontent_provider.cmake -Wno-author -DBUILD_TESTING=OFF -DCCACHE_FOUND=OFF")
+    );
+    assert_eq!(lines[2], format!("--jobs 8 --locked --root={keg} --path=."));
+    assert_eq!(lines[3], format!("-trimpath -o={keg}/bin/demo -ldflags=-s -w -X main.v=1"));
+    assert_eq!(lines[4], format!("--prefix={keg} --libdir=lib --buildtype=release --wrap-mode=nofallback"));
 }
