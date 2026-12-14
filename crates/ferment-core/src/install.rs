@@ -739,19 +739,14 @@ pub fn execute(
                 ui::ohai(&format!("Pouring {file_name}"));
             }
         }
-        let lock_dir = config.paths.locks();
-        let _ = std::fs::create_dir_all(&lock_dir);
-        let lock = std::fs::File::create(lock_dir.join(format!("{}.formula.lock", step.name)));
-        if let Ok(file) = &lock
-            && file.try_lock().is_err()
-        {
-            failed.insert(step.name.clone());
-            outcome.failures.push((
-                step.name.clone(),
-                anyhow!("another brew or fm process is installing {} right now. Wait for it to finish, then try again", step.name),
-            ));
-            continue;
-        }
+        let _lock = match formula_lock(config, &step.name) {
+            Ok(lock) => lock,
+            Err(error) => {
+                failed.insert(step.name.clone());
+                outcome.failures.push((step.name.clone(), error));
+                continue;
+            }
+        };
         let pour_started = std::time::Instant::now();
         let poured = pour_step(config, index, step, record, staged, changed, options);
         if options.timings {
@@ -797,6 +792,23 @@ pub fn execute(
     linux_global_setup(config)?;
     timing("poured and linked");
     Ok(outcome)
+}
+
+/// brew's `<locks>/<name>.formula.lock`, held while the keg changes. An
+/// error means another brew or fm process is installing the formula; a lock
+/// file that cannot be created is not an error.
+pub fn formula_lock(config: &Config, name: &str) -> Result<Option<std::fs::File>> {
+    let lock_dir = config.paths.locks();
+    let _ = std::fs::create_dir_all(&lock_dir);
+    let Ok(file) = std::fs::File::create(lock_dir.join(format!("{name}.formula.lock"))) else {
+        return Ok(None);
+    };
+    if file.try_lock().is_err() {
+        bail!(
+            "another brew or fm process is installing {name} right now. Wait for it to finish, then try again"
+        );
+    }
+    Ok(Some(file))
 }
 
 /// Removes the staging directory when dropped, whatever happens.

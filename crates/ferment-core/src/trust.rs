@@ -75,14 +75,29 @@ pub fn trust_file() -> PathBuf {
 }
 
 fn read_store() -> Map<String, Value> {
-    std::fs::read(trust_file())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|value| match value {
-            Value::Object(map) => Some(map),
-            _ => None,
-        })
-        .unwrap_or_default()
+    read_store_strict(&trust_file()).unwrap_or_default()
+}
+
+/// The store for a change: a missing file is empty, but an unreadable or
+/// malformed one is an error, so that a change never drops the other
+/// decisions (the file is shared with brew).
+fn read_store_strict(file: &std::path::Path) -> anyhow::Result<Map<String, Value>> {
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(error) => anyhow::bail!("read {}: {error}", file.display()),
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(map)) => Ok(map),
+        Ok(_) => anyhow::bail!(
+            "{} is not a JSON object. Fix or delete it, then run the command again",
+            file.display()
+        ),
+        Err(error) => anyhow::bail!(
+            "{} is not valid JSON ({error}). Fix or delete it, then run the command again",
+            file.display()
+        ),
+    }
 }
 
 /// The entries of one kind, lowercased like brew's.
@@ -223,7 +238,7 @@ pub fn update(kind: Kind, entry: &str, add: bool) -> Result<bool> {
     }
     let lock = std::fs::File::create(dir.join("trust.json.lock"))?;
     lock.lock()?;
-    let mut store = read_store();
+    let mut store = read_store_strict(&file)?;
     let entry = entry.to_lowercase();
     let mut list: Vec<String> = store
         .get(kind.key())
@@ -286,5 +301,18 @@ mod tests {
         ] {
             assert_eq!(normalize_remote(remote), want, "{remote}");
         }
+    }
+
+    /// A change reads the shared store strictly, so a malformed file stops
+    /// the change instead of being replaced by one entry.
+    #[test]
+    fn changes_refuse_a_malformed_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("trust.json");
+        assert!(read_store_strict(&file).unwrap().is_empty());
+        std::fs::write(&file, "{\"taps\": [\"a/b\"],}").unwrap();
+        assert!(read_store_strict(&file).is_err());
+        std::fs::write(&file, "[]").unwrap();
+        assert!(read_store_strict(&file).is_err());
     }
 }

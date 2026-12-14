@@ -22,7 +22,14 @@ impl TapName {
     /// Parse `user/repo` or `user/homebrew-repo` (case-insensitive, like brew).
     pub fn parse(text: &str) -> Option<TapName> {
         let (user, repo) = text.split_once('/')?;
-        if user.is_empty() || repo.is_empty() || repo.contains('/') {
+        // brew's `[\w-]+`: a part like `..` would leave the Taps folder.
+        let word = |part: &str| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        };
+        if !word(user) || !word(repo) {
             return None;
         }
         let repo = repo.to_ascii_lowercase();
@@ -1637,13 +1644,31 @@ pub fn install_formula(
                 config.paths.temp.display()
             )
         })?;
+    let _lock = crate::install::formula_lock(config, &formula.name)?;
     let keg = Keg::new(paths, &formula.name, &pkg_version);
-    if keg.path.exists() {
-        // A reinstall: unlink the keg first, as brew does, then replace it.
-        if cellar::linked_version(paths, &formula.name).as_deref() == Some(pkg_version.as_str()) {
+    // A reinstall: unlink the keg first, as brew does, and keep it aside
+    // until the new one is built, so a failed download or build restores it.
+    let was_linked =
+        cellar::linked_version(paths, &formula.name).as_deref() == Some(pkg_version.as_str());
+    // Next to the Cellar, so the rename never crosses file systems.
+    let aside = paths.prefix.join("var/homebrew/tmp/.cellar").join(format!(
+        "ferment-old-{}-{}-{pkg_version}",
+        std::process::id(),
+        formula.name
+    ));
+    let replaced = keg.path.exists();
+    if replaced {
+        let _ = std::fs::create_dir_all(aside.parent().unwrap_or(&aside));
+        if was_linked {
             link::unlink(paths, &keg, false)?;
         }
-        crate::install::make_writable_and_remove(&keg.path)?;
+        if let Err(error) = std::fs::rename(&keg.path, &aside) {
+            if was_linked {
+                let _ = link::link(paths, &keg, LinkOptions::default());
+            }
+            return Err(error)
+                .with_context(|| format!("move the old keg {} aside", keg.path.display()));
+        }
     }
     let context = ferment_rb::InstallContext {
         name: formula.name.clone(),
@@ -1678,10 +1703,16 @@ pub fn install_formula(
         Ok(changed) => changed,
         Err(error) => {
             let _ = crate::install::make_writable_and_remove(&keg.path);
+            if replaced && std::fs::rename(&aside, &keg.path).is_ok() && was_linked {
+                let _ = link::link(paths, &keg, LinkOptions::default());
+            }
             let _ = std::fs::remove_dir(paths.cellar.join(&formula.name));
             return Err(error);
         }
     };
+    if replaced {
+        let _ = crate::install::make_writable_and_remove(&aside);
+    }
     let poured = changed_files.is_some();
     std::fs::create_dir_all(keg.path.join(".brew"))?;
     std::fs::copy(
@@ -2048,6 +2079,9 @@ mod tests {
     fn tap_names_follow_brew() {
         let tap = TapName::parse("RaceToZero/homebrew-Tap").unwrap();
         assert_eq!(tap.full(), "racetozero/tap");
+        for bad in ["../x", "a/..", "a/b c", "a/", "/b"] {
+            assert!(TapName::parse(bad).is_none(), "{bad}");
+        }
         assert_eq!(tap.remote(), "https://github.com/racetozero/homebrew-tap");
         let (tap, name) = split_full_name("hashicorp/tap/vault").unwrap();
         assert_eq!(
