@@ -2170,13 +2170,13 @@ impl<'a> Interp<'a> {
                         }
                     } else if kind.is_dir() {
                         stack.push(path);
-                    } else if path.file_name().is_some_and(|n| n == "orig-prefix.txt") {
-                        if let Ok(text) = std::fs::read_to_string(&path) {
-                            let fixed = to_opt(&text);
-                            if fixed != text {
-                                std::fs::write(&path, fixed)
-                                    .map_err(|e| io(format!("write {}", path.display()), e))?;
-                            }
+                    } else if path.file_name().is_some_and(|n| n == "orig-prefix.txt")
+                        && let Ok(text) = std::fs::read_to_string(&path)
+                    {
+                        let fixed = to_opt(&text);
+                        if fixed != text {
+                            std::fs::write(&path, fixed)
+                                .map_err(|e| io(format!("write {}", path.display()), e))?;
                         }
                     }
                 }

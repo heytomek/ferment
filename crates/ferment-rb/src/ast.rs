@@ -169,10 +169,10 @@ impl Node {
     }
 }
 
-/// One `rescue Class, Other => var` clause.
+/// One `rescue Class, Other => var` clause. Every clause rescues any error:
+/// the interpreter's errors carry no Ruby class to match.
 #[derive(Debug)]
 pub(crate) struct Rescue {
-    pub classes: Vec<Node>,
     pub var: Option<String>,
     pub body: Vec<Node>,
 }

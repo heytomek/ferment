@@ -358,7 +358,6 @@ impl<'a> Interp<'a> {
             | "rmdir"
             | "rename"
             | "cp"
-            | "install_metafiles"
             | "touch" => {
                 self.require_install(line, &format!("`Pathname#{name}`"))?;
                 self.path_mutation(&p, &full, name, args, line)?;

@@ -236,45 +236,6 @@ pub(crate) fn expand(rep: &str, caps: &regex::Captures<'_>) -> String {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn translates_ruby_syntax() {
-        let re = compile(r"(\w+)AT(\d)(\d)").unwrap();
-        let caps = re.captures("XdebugAT56").unwrap();
-        assert_eq!(&caps[1], "Xdebug");
-        assert_eq!(&caps[3], "6");
-        assert!(compile(r"^v?\h+\Z").unwrap().is_match("v1af\n"));
-        assert!(compile(r"(?i)abc").unwrap().is_match("ABC"));
-        assert!(
-            compile(r"(?m)a.b").unwrap().is_match("a\nb"),
-            "Ruby m is dot-all"
-        );
-        assert!(
-            compile(r"^b$").unwrap().is_match("a\nb\nc"),
-            "Ruby anchors are line anchors"
-        );
-        assert!(compile(r"a\/b").unwrap().is_match("a/b"));
-        assert!(compile(r"[[:alpha:]]+").unwrap().is_match("abc"));
-        assert!(
-            compile(r"(?<major>\d+)\.(?<minor>\d+)")
-                .unwrap()
-                .is_match("1.2")
-        );
-        assert!(compile(r"foo(?=bar)").is_err());
-        assert!(compile(r"(a)\1").is_err());
-    }
-
-    #[test]
-    fn expands_replacements() {
-        let re = compile(r"(\d+)\.(?<minor>\d+)").unwrap();
-        let caps = re.captures("v1.2").unwrap();
-        assert_eq!(expand(r"\1-\k<minor>-\0-\\", &caps), r"1-2-1.2-\");
-    }
-}
-
 use crate::ErrorKind;
 use crate::interp::{Args, Flow, Interp, R, fail, invalid, unsupported};
 use crate::value::Value;
@@ -586,5 +547,44 @@ impl<'a> Interp<'a> {
                 ));
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translates_ruby_syntax() {
+        let re = compile(r"(\w+)AT(\d)(\d)").unwrap();
+        let caps = re.captures("XdebugAT56").unwrap();
+        assert_eq!(&caps[1], "Xdebug");
+        assert_eq!(&caps[3], "6");
+        assert!(compile(r"^v?\h+\Z").unwrap().is_match("v1af\n"));
+        assert!(compile(r"(?i)abc").unwrap().is_match("ABC"));
+        assert!(
+            compile(r"(?m)a.b").unwrap().is_match("a\nb"),
+            "Ruby m is dot-all"
+        );
+        assert!(
+            compile(r"^b$").unwrap().is_match("a\nb\nc"),
+            "Ruby anchors are line anchors"
+        );
+        assert!(compile(r"a\/b").unwrap().is_match("a/b"));
+        assert!(compile(r"[[:alpha:]]+").unwrap().is_match("abc"));
+        assert!(
+            compile(r"(?<major>\d+)\.(?<minor>\d+)")
+                .unwrap()
+                .is_match("1.2")
+        );
+        assert!(compile(r"foo(?=bar)").is_err());
+        assert!(compile(r"(a)\1").is_err());
+    }
+
+    #[test]
+    fn expands_replacements() {
+        let re = compile(r"(\d+)\.(?<minor>\d+)").unwrap();
+        let caps = re.captures("v1.2").unwrap();
+        assert_eq!(expand(r"\1-\k<minor>-\0-\\", &caps), r"1-2-1.2-\");
     }
 }

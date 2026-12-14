@@ -1957,6 +1957,15 @@ pub fn load_cask_json(config: &Config, full_name: &str, quiet: bool) -> Result<(
     Ok((token, serde_json::to_vec(&record)?))
 }
 
+/// The Ruby file of the tap cask `user/repo/token` (for its flight blocks).
+pub fn cask_ruby_source(config: &Config, full_name: &str) -> Result<String> {
+    let (tap_name, token) = split_full_name(full_name)
+        .ok_or_else(|| anyhow!("{full_name} is not a tap cask name. Use user/repo/token"))?;
+    let file = find_cask_file(&config.paths, &tap_name, &token)
+        .ok_or_else(|| anyhow!("The tap {} has no Casks/{token}.rb", tap_name.full()))?;
+    std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2053,13 +2062,4 @@ mod tests {
         );
         assert!(split_full_name("wget").is_none());
     }
-}
-
-/// The Ruby file of the tap cask `user/repo/token` (for its flight blocks).
-pub fn cask_ruby_source(config: &Config, full_name: &str) -> Result<String> {
-    let (tap_name, token) = split_full_name(full_name)
-        .ok_or_else(|| anyhow!("{full_name} is not a tap cask name. Use user/repo/token"))?;
-    let file = find_cask_file(&config.paths, &tap_name, &token)
-        .ok_or_else(|| anyhow!("The tap {} has no Casks/{token}.rb", tap_name.full()))?;
-    std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))
 }

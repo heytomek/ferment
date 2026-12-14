@@ -1165,8 +1165,10 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let config = config(&root);
         let archive = zip(&root, &[("tool", b"#!/bin/sh\necho hi\n")]);
-        let mut options = CaskOptions::default();
-        options.quarantine = false;
+        let options = CaskOptions {
+            quarantine: false,
+            ..Default::default()
+        };
         let marker = root.join("marker");
         let record = serde_json::to_vec(&json!({
             "version": "1.0", "sha256": ":no_check", "url_args": ["https://example.invalid/tool.zip"],

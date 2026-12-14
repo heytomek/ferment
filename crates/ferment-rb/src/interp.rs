@@ -1308,10 +1308,6 @@ impl<'a> Interp<'a> {
         Ok(Value::Nil)
     }
 
-    pub(crate) fn in_sclass(&self) -> bool {
-        self.in_sclass
-    }
-
     /// The formula's own file (the first file evaluated).
     fn main_file(&self) -> PathBuf {
         self.files

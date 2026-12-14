@@ -317,7 +317,6 @@ impl Parser {
                             Kind::Begin {
                                 body: vec![body],
                                 rescues: vec![crate::ast::Rescue {
-                                    classes: Vec::new(),
                                     var: None,
                                     body: vec![fallback],
                                 }],
@@ -1012,7 +1011,6 @@ impl Parser {
             match kw {
                 "rescue" => {
                     // `rescue A, B => e`, `rescue => e`, or a bare `rescue`.
-                    let mut classes = Vec::new();
                     let mut var = None;
                     while !matches!(
                         self.peek(),
@@ -1028,11 +1026,12 @@ impl Parser {
                         if self.eat_op(",") {
                             continue;
                         }
-                        classes.push(self.binary(0)?);
+                        // The class list is parsed but not matched.
+                        self.binary(0)?;
                     }
                     self.eat_kw("then");
                     let body = self.stmts(&["end", "rescue", "ensure", "else"])?;
-                    rescues.push(crate::ast::Rescue { classes, var, body });
+                    rescues.push(crate::ast::Rescue { var, body });
                 }
                 "else" => else_body = self.stmts(&["end", "rescue", "ensure", "else"])?,
                 _ => ensure = self.stmts(&["end", "rescue", "ensure", "else"])?,
