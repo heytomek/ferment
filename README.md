@@ -63,10 +63,10 @@ meaning for brew and ferment (bottle cached), zerobrew's for zerobrew (its unpac
 
 | Install | brew cold / warm | zerobrew cold / warm | ferment cold / warm |
 |---|---|---|---|
-| jq | 2.41 s 79 MB / 1.62 s 79 MB | 0.46 s 15 MB / 0.01 s 8.8 MB | **0.36 s 12 MB** / 0.01 s 8.6 MB (tie) |
-| wget | 15.9 s 91 MB / 13.7 s 90 MB | 3.71 s 48 MB / 0.52 s 14.3 MB | **3.44 s 22 MB / 0.32 s** 13.7 MB (tie) |
-| go | 10.4 s 85 MB / 3.53 s 101 MB | 7.14 s 96 MB / **0.16 s 8.9 MB** | **6.11 s 14 MB** / 0.56 s 9.2 MB |
-| python@3.13 | 17.4 s 95 MB / 18.3 s 94 MB | 4.30 s 51 MB / 0.39 s **12.8 MB** | 4.40 s (tie) **22 MB** / **0.32 s** 13.7 MB |
+| jq | 2.24 s 79 MB / 1.57 s 79 MB | 0.49 s 15 MB / 0.01 s 8.8 MB | **0.36 s 12 MB** / 0.01 s 8.5 MB (tie) |
+| wget | 15.9 s 91 MB / 13.8 s 89 MB | 3.94 s 50 MB / 0.54 s 14.3 MB | **3.40 s 22 MB** / 0.46 s 14.3 MB (tie) |
+| go | 9.88 s 101 MB / 3.77 s 101 MB | 7.43 s 92 MB / **0.21 s 8.9 MB** | **6.06 s 15 MB** / 0.50 s 9.3 MB |
+| python@3.13 | 16.9 s 100 MB / 19.4 s 95 MB | 4.32 s 51 MB / 0.36 s **12.9 MB** | **4.01 s 21 MB** / 0.32 s (tie) 13.9 MB |
 
 macOS 27 (Apple Silicon, both in scratch prefixes, which is degraded for zerobrew; brew is not run because it
 may only use `/opt/homebrew`), hyperfine medians of 5:
@@ -79,8 +79,8 @@ may only use `/opt/homebrew`), hyperfine medians of 5:
 | go | 9.21 s 91 MB / 261 ms 17 MB | 6.36 s 22 MB / 148 ms 9 MB / 943 ms 15 MB |
 
 Bold marks a win larger than the run-to-run spread; "tie" marks a difference inside it. Where zerobrew still
-wins: on Linux file systems without copy-on-write it reinstalls from a hard-linked store (go 0.16 s against
-ferment's 0.56 s unpack), and its warm peak RSS is 0.2-0.8 MB lower for go and python@3.13. ferment does not
+wins: on Linux file systems without copy-on-write it reinstalls from a hard-linked store (go 0.21 s against
+ferment's 0.50 s unpack), and its warm peak RSS is 0.4-1.0 MB lower for go and python@3.13. ferment does not
 hard-link kegs to a cache, because brew and post-install steps write into kegs in place. Cold installs of
 large bottles are bound by the network for all three.
 
