@@ -28,6 +28,14 @@ pub fn remove_keg(paths: &Paths, keg: &Keg, quiet: bool) -> Result<()> {
         );
     }
     link::unlink(paths, keg, false)?;
+    // Captured before the receipt goes with the keg.
+    let aliases: Vec<String> = keg
+        .receipt()
+        .and_then(|receipt| receipt.aliases)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|alias| !alias.contains('/') && alias != "." && alias != "..")
+        .collect();
     install::make_writable_and_remove(&keg.path).map_err(|error| {
         anyhow!(
             "Could not remove {} keg! Do so manually:\n  sudo rm -rf {}\n({error})",
@@ -46,6 +54,29 @@ pub fn remove_keg(paths: &Paths, keg: &Keg, quiet: bool) -> Result<()> {
     if !rack.exists() {
         let _ = link::unpin(paths, &keg.name);
     }
+    // brew's `remove_old_aliases`: alias links (`opt/openssl`) and versioned
+    // ones (`opt/libgit2@1.9`) that pointed at the removed keg go.
+    let versioned_prefix = format!("{}@", keg.name);
+    for dir in [paths.opt(), paths.linked()] {
+        let names = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| aliases.contains(name) || name.starts_with(&versioned_prefix));
+        for name in names.collect::<Vec<_>>() {
+            let link = dir.join(&name);
+            let Ok(target) = std::fs::read_link(&link) else {
+                continue;
+            };
+            // Links to a remaining keg stay; links to the removed one now dangle.
+            if !dir.join(&target).exists() {
+                let _ = std::fs::remove_file(&link);
+            }
+        }
+    }
+    // `rmdir_if_possible` of `opt`.
+    let _ = std::fs::remove_dir(paths.opt());
     Ok(())
 }
 

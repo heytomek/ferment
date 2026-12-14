@@ -135,10 +135,10 @@ impl CaskConfig {
             .find_map(|layer| layer.get(key).and_then(Value::as_str))
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                let default = DIRS
-                    .iter()
-                    .find(|(name, _)| *name == key)
-                    .map_or_else(|| "/var/empty".to_owned(), |(name, value)| default_dir(name, value));
+                let default = DIRS.iter().find(|(name, _)| *name == key).map_or_else(
+                    || "/var/empty".to_owned(),
+                    |(name, value)| default_dir(name, value),
+                );
                 record::expand_tilde(&default, &home())
             })
     }

@@ -463,6 +463,10 @@ pub fn check_macos(
         bail!("{token}: This cask requires Linux.");
     }
     let Some(current) = macos_major else {
+        // brew's Linux `check_stanza_os_requirements`.
+        if depends_on.get(":macos").is_some() || depends_on.get(":maximum_macos").is_some() {
+            bail!("{token}: This cask requires macOS.");
+        }
         return Ok(());
     };
     match depends_on.get(":macos") {
@@ -755,6 +759,13 @@ mod tests {
                 .contains("older than Sonoma")
         );
         assert!(check_macos("x", Some(&json!({":macos": ":sonoma"})), Some(27)).is_ok());
+        // Linux (no macOS version): brew refuses any macOS dependency.
+        assert!(
+            check_macos("x", Some(&json!({":macos": ":sonoma"})), None)
+                .unwrap_err()
+                .to_string()
+                .contains("This cask requires macOS.")
+        );
         assert!(
             check_macos("x", Some(&json!({":maximum_macos": ":ventura"})), Some(14))
                 .unwrap_err()

@@ -735,12 +735,28 @@ pub fn needs_brew(formula: &TapFormula) -> Option<NeedsBrew> {
             ),
         });
     }
-    // ferment downloads sources over HTTP only.
+    let Some(url) = formula
+        .record
+        .pointer("/stable_url_args/0")
+        .and_then(Value::as_str)
+    else {
+        return Some(NeedsBrew {
+            full_name,
+            reason: "it has no stable version (only HEAD)".into(),
+        });
+    };
+    // ferment downloads sources over HTTP only; brew's strategy detector also
+    // treats `.git` and `git://` URLs as git checkouts.
     let using = formula
         .record
         .pointer("/stable_url_args/1/:using")
         .and_then(Value::as_str)
-        .filter(|using| !matches!(*using, ":curl" | ":homebrew_curl"));
+        .map(str::to_owned)
+        .or_else(|| {
+            (url.ends_with(".git") || url.starts_with("git://") || url.starts_with("git+"))
+                .then(|| ":git".to_owned())
+        })
+        .filter(|using| !matches!(using.as_str(), ":curl" | ":homebrew_curl"));
     using.map(|using| NeedsBrew {
         full_name,
         reason: format!("its source downloads with `using: {using}`"),
@@ -1050,7 +1066,15 @@ pub fn install_formula(
     };
     let full_name = format!("{}/{}", formula.tap.full(), formula.name);
     let built = match bottle {
-        Some(sha256) => pour_bottle(config, formula, &pkg_version, sha256, &keg, quiet).map(Some),
+        // brew builds from source when a bottle cannot be poured.
+        Some(sha256) => pour_bottle(config, formula, &pkg_version, sha256, &keg, quiet)
+            .map(Some)
+            .map_err(|error| {
+                anyhow::Error::new(NeedsBrew {
+                    full_name: full_name.clone(),
+                    reason: format!("its bottle could not be poured ({error:#})"),
+                })
+            }),
         None => {
             if !quiet {
                 ui::ohai(&format!("Installing {full_name}"));
@@ -1345,6 +1369,59 @@ pub fn load_cask_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleaner_sets_modes_by_content_and_prunes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let keg = dir.path();
+        let write = |rel: &str, data: &[u8]| {
+            let path = keg.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, data).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        // Thin 64-bit Mach-O headers: filetype 2 is MH_EXECUTE, 6 is MH_DYLIB.
+        let macho = |filetype: u32| {
+            let mut data = 0xfeed_facf_u32.to_le_bytes().to_vec();
+            data.extend([0u8; 8]);
+            data.extend(filetype.to_le_bytes());
+            data
+        };
+        write("bin/tool", &macho(2));
+        write("bin/script", b"#!/bin/sh\necho hi\n");
+        write("lib/libx.dylib", &macho(6));
+        write("lib/libx.la", b"libtool");
+        write("lib/keep.la", b"libtool");
+        write("share/doc/readme", b"text");
+        std::fs::create_dir_all(keg.join("share/empty/deeper")).unwrap();
+        std::os::unix::fs::symlink("missing", keg.join("bin/broken")).unwrap();
+        clean_keg(keg, "demo", &["lib/keep.la".into()], false).unwrap();
+        let mode = |rel: &str| {
+            std::fs::metadata(keg.join(rel))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode("bin/tool"), 0o555);
+        assert_eq!(mode("bin/script"), 0o555);
+        assert_eq!(mode("lib/libx.dylib"), 0o444);
+        assert!(!keg.join("lib/libx.la").exists());
+        assert!(keg.join("lib/keep.la").exists());
+        assert_eq!(
+            mode("share/doc/readme"),
+            0o644,
+            "only bin, sbin and lib change modes"
+        );
+        assert!(!keg.join("share/empty").exists());
+        assert!(std::fs::symlink_metadata(keg.join("bin/broken")).is_err());
+
+        // On Linux every ELF file (libraries too) is executable.
+        write("lib/libelf.so", b"\x7fELF rest");
+        clean_keg(keg, "demo", &[], true).unwrap();
+        assert_eq!(mode("lib/libelf.so"), 0o555);
+    }
 
     #[test]
     fn tap_names_follow_brew() {

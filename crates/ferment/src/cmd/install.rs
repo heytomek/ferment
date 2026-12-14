@@ -117,8 +117,15 @@ fn run_tap_formulae(ctx: &mut Ctx, names: &[String], options: &InstallOptions) -
         let formula = match ferment_core::tap::load_formula(&config, name, options.quiet) {
             Ok(formula) => formula,
             Err(error) => {
-                let needs = error.downcast::<ferment_core::tap::NeedsBrew>()?;
-                code |= install_with_brew(&config, &needs, false, options)?;
+                match error.downcast::<ferment_core::tap::NeedsBrew>() {
+                    Ok(needs) => code |= install_with_brew(&config, &needs, false, options)?,
+                    // An untrusted or broken tap formula fails alone, like brew;
+                    // the other names still install.
+                    Err(error) => {
+                        ui::error(&format!("{error:#}"));
+                        code = 1;
+                    }
+                }
                 continue;
             }
         };
@@ -406,7 +413,9 @@ pub fn reinstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             Some(found) => found?,
             None => name.clone(),
         };
-        if cellar::kegs(&ctx.config.paths, &canonical).is_empty() {
+        // The rack of `user/repo/name` is `Cellar/name`.
+        let rack = canonical.rsplit('/').next().unwrap_or(&canonical);
+        if cellar::kegs(&ctx.config.paths, rack).is_empty() {
             bail!("{canonical} is not installed. Run `fm install {canonical}` instead");
         }
     }

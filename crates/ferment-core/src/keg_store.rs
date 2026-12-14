@@ -26,7 +26,8 @@ use std::time::{Duration, SystemTime};
 use crate::config::Config;
 
 /// Bump when relocation output changes, so old entries are not reused.
-const FORMAT: u32 = 2;
+/// 3: Linux relocates `:any_skip_relocation` bottles built before Homebrew 5.1.15.
+const FORMAT: u32 = 3;
 
 pub fn dir(config: &Config) -> PathBuf {
     config.paths.prefix.join("var/ferment/kegs")
