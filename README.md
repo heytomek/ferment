@@ -1,12 +1,17 @@
-# ferment
+# ferment 🍻
 
+[![CI](https://github.com/racetozero/ferment/actions/workflows/ci.yml/badge.svg)](https://github.com/racetozero/ferment/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/racetozero/ferment?sort=semver)](https://github.com/racetozero/ferment/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/racetozero/ferment/total)](https://github.com/racetozero/ferment/releases)
+[![Homebrew](<https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fracetozero%2Fhomebrew-tap%2Fmain%2FFormula%2Fferment.rb&search=version%20%22(%5B%5E%22%5D%2B)%22&replace=v%241&label=Homebrew&logo=homebrew>)](https://github.com/racetozero/homebrew-tap/blob/main/Formula/ferment.rb)
+[![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#install)
 [![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)](https://github.com/racetozero/ferment/blob/main/rust-toolchain.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
 A [ridiculously fast](#performance) drop-in replacement for
 [Homebrew](https://brew.sh) on macOS and Linux. It installs formulae, casks,
 and packages from third-party taps, and it uses the same files as `brew`, so
-you can switch between the two at any time.
+you can switch between the two at any time. 🍺
 
 ferment is written from scratch in Rust. It reads and writes the same prefix,
 Cellar, Caskroom, download cache, and `INSTALL_RECEIPT.json` files as `brew`.
