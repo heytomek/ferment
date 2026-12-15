@@ -483,7 +483,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "ferment"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -505,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "ferment-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "ferment-rb"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "regex",
  "serde_json",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "ferment-reloc"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "memchr",
  "rayon",
