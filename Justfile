@@ -52,7 +52,7 @@ pgo-bench target="":
 release-check version target="":
     @scripts/release.sh check "{{ version }}" "{{ target }}"
 
-# Check, confirm, tag, and publish a release from a clean main branch.
+# Tag and push a release from a clean main branch; GitHub Actions builds it.
 release version target="":
     @scripts/release.sh release "{{ version }}" "{{ target }}"
 

@@ -107,8 +107,9 @@ if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
   local_tag=true
 fi
 
-run_checks
-[[ -z "$(git status --porcelain=v1)" ]] || fail "release checks changed the worktree"
+# GitHub Actions builds, tests and publishes from the tag; only check here
+# that the tag matches the Cargo version, so the workflow does not fail.
+dist plan --tag="$tag" >/dev/null
 
 if [[ "${FERMENT_RELEASE_CONFIRM:-}" != "$tag" ]]; then
   [[ -t 0 ]] || fail "set FERMENT_RELEASE_CONFIRM=$tag for a non-interactive release"
