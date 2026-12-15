@@ -7,8 +7,13 @@ use ferment_rb::{Error, ErrorKind, load_formula};
 
 /// Evaluate `body` as the body of `def caveats` with install-time paths.
 fn eval(body: &str) -> Result<String, Error> {
+    eval_after("", body)
+}
+
+/// Like `eval`, with `top` (modules, helper classes) before the formula class.
+fn eval_after(top: &str, body: &str) -> Result<String, Error> {
     let src = format!(
-        "class Demo < Formula\n  version \"1.2.3\"\n  CONST = {{ a: 1, \"b\" => [2, 3] }}\n  def helper(x, y = 10, *rest, key: 5)\n    x + y + rest.sum + key\n  end\n  def caveats\n{body}\n  end\nend\n"
+        "{top}class Demo < Formula\n  version \"1.2.3\"\n  CONST = {{ a: 1, \"b\" => [2, 3] }}\n  def helper(x, y = 10, *rest, key: 5)\n    x + y + rest.sum + key\n  end\n  def caveats\n{body}\n  end\nend\n"
     );
     let def = load_formula(&src, "demo", &mac_arm())?;
     let tmp = TempDir::new("ruby");
@@ -193,6 +198,15 @@ fn limits_stop_huge_values() {
         on_main_stack(format!("{}1{}", "(".repeat(25), ")".repeat(25))).unwrap(),
         "1"
     );
+    // Endless recursion through a proc, and a cyclic array, are errors too.
+    assert!(on_main_stack("f = nil\nf = proc { f.call }\nf.call".to_owned()).is_err());
+    let cyclic = on_main_stack("a = []\na << a\n\"#{a}\" + a.flatten.size.to_s".to_owned());
+    assert!(cyclic.is_err(), "{cyclic:?}");
+    assert_eq!(
+        on_main_stack("a = []\na << a\nh = {}\nh[:x] = h\n(a == a && h == h).to_s".to_owned())
+            .unwrap(),
+        "true"
+    );
 }
 
 #[test]
@@ -309,6 +323,88 @@ fn ranges() {
         "high",
     );
     check(r#"(..3).cover?(-50) ? "yes" : "no""#, "yes");
+}
+
+/// Inside a module function, `self` is the module and an unqualified call
+/// reaches the module's other functions, also when an object's method calls it.
+#[test]
+fn module_functions_run_with_the_module_as_self() {
+    let top = r##"module M
+  def self.a
+    b + 1
+  end
+  def self.b
+    1
+  end
+  def self.me
+    self.to_s
+  end
+  def self.kind
+    "module"
+  end
+  def self.ask
+    kind
+  end
+  def self.boom
+    raise "boom"
+  end
+end
+class Base
+  def self.x
+    y
+  end
+  def self.y
+    "base"
+  end
+end
+class Child < Base
+end
+class Box
+  def kind
+    "box"
+  end
+  def run
+    M.me + " " + M.ask
+  end
+  def after_error
+    begin
+      M.boom
+    rescue
+    end
+    kind
+  end
+end
+"##;
+    for (body, expected) in [
+        ("M.a.to_s", "2"),
+        ("M.me + \" \" + M.ask", "M module"),
+        ("Box.new.run", "M module"),
+        ("Child.x", "base"),
+        ("Box.new.after_error", "box"),
+    ] {
+        match eval_after(top, body) {
+            Ok(v) => assert_eq!(v, expected, "for:\n{body}"),
+            Err(e) => panic!("for:\n{body}\nerror: {e}"),
+        }
+    }
+    // A module function that calls itself stops at the depth limit. fm
+    // evaluates on its main thread (8 MiB of stack); test threads have 2 MiB.
+    let err = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            eval_after(
+                "module R\n  def self.again\n    again\n  end\nend\n",
+                "R.again",
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        err.message.contains("recursed more than 200 levels"),
+        "{err}"
+    );
 }
 
 #[test]

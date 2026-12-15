@@ -8,7 +8,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::ast::Node;
 use crate::interp::{
-    Args, BlockArg, Collector, Dsl, Flow, Interp, Method, R, invalid, unsupported,
+    Args, BlockArg, Collector, Dsl, Flow, Interp, Method, R, Receiver, invalid, unsupported,
 };
 use crate::parser::parse;
 use crate::value::{
@@ -314,9 +314,7 @@ fn load(
     let service_json = match service {
         Some(c) => {
             it.collector = Collector::Service(ServiceState::default());
-            it.service_paths = true;
             let r = it.yield_block(&BlockArg::Closure(c.clone()), Vec::new(), c.line);
-            it.service_paths = false;
             let Collector::Service(s) = std::mem::replace(&mut it.collector, Collector::None)
             else {
                 unreachable!("service collector")
@@ -882,7 +880,8 @@ impl<'a> Interp<'a> {
     }
 
     fn keg_root(&self) -> PathBuf {
-        if self.service_paths {
+        // Inside `service do`, `bin` and friends point at `opt_prefix`.
+        if matches!(self.collector, Collector::Service(_)) {
             return self.prefix.join("opt").join(&self.name);
         }
         match self.install {
@@ -1454,8 +1453,12 @@ impl<'a> Interp<'a> {
                 | "link_overwrite?"
                 | "bottle_prefix"
                 | "autobump?" => {}
-                "name" if self.class_context => {
-                    let class = self.current_class.clone().unwrap_or_default();
+                // In a class method or module function, `name` is the class name.
+                "name" if matches!(self.receiver, Receiver::FormulaClass | Receiver::Module(_)) => {
+                    let class = match &self.receiver {
+                        Receiver::Module(module) => module.to_string(),
+                        _ => self.fstate().class_name.clone().unwrap_or_default(),
+                    };
                     return Ok(Some(Value::str(class)));
                 }
                 "name" | "full_name" => return Ok(Some(Value::str(&self.name))),

@@ -195,6 +195,19 @@ impl<'a> Value<'a> {
 
     /// Ruby `inspect`.
     pub(crate) fn inspect(&self) -> String {
+        self.inspect_at(0)
+    }
+
+    /// `inspect` at nesting `depth`; like Ruby, a recursive array or hash
+    /// prints as `[...]` or `{...}` instead of recursing forever.
+    fn inspect_at(&self, depth: usize) -> String {
+        if depth > 64 {
+            match self {
+                Value::Array(_) => return "[...]".into(),
+                Value::Hash(_) => return "{...}".into(),
+                _ => {}
+            }
+        }
         match self {
             Value::Nil => "nil".into(),
             Value::Str(s) => format!("{s:?}"),
@@ -203,7 +216,11 @@ impl<'a> Value<'a> {
             Value::Version(v) => format!("#<Version {v:?}>"),
             Value::Regex(r) => format!("/{r}/"),
             Value::Array(items) => {
-                let parts: Vec<String> = items.borrow().iter().map(Value::inspect).collect();
+                let parts: Vec<String> = items
+                    .borrow()
+                    .iter()
+                    .map(|item| item.inspect_at(depth + 1))
+                    .collect();
                 format!("[{}]", parts.join(", "))
             }
             Value::Hash(pairs) => {
@@ -211,8 +228,8 @@ impl<'a> Value<'a> {
                     .borrow()
                     .iter()
                     .map(|(k, v)| match k {
-                        Value::Sym(s) => format!("{s}: {}", v.inspect()),
-                        _ => format!("{} => {}", k.inspect(), v.inspect()),
+                        Value::Sym(s) => format!("{s}: {}", v.inspect_at(depth + 1)),
+                        _ => format!("{} => {}", k.inspect_at(depth + 1), v.inspect_at(depth + 1)),
                     })
                     .collect();
                 if parts.is_empty() {
@@ -259,6 +276,16 @@ impl<'a> Value<'a> {
     }
 
     pub(crate) fn eq_value(&self, other: &Value<'a>) -> bool {
+        self.eq_at(other, 0)
+    }
+
+    /// `==` at nesting `depth`. Like Ruby's recursion guard, the same array
+    /// or hash equals itself, and nesting past 64 (a recursive value) counts
+    /// as equal instead of recursing forever.
+    fn eq_at(&self, other: &Value<'a>, depth: usize) -> bool {
+        if depth > 64 {
+            return true;
+        }
         match (self, other) {
             (Value::Nil, Value::Nil) => true,
             (Value::Bool(a), Value::Bool(b)) => a == b,
@@ -280,15 +307,19 @@ impl<'a> Value<'a> {
             (Value::Regex(a), Value::Regex(b)) => a == b,
             (Value::Module(a), Value::Module(b)) => a == b,
             (Value::FormulaRef(a), Value::FormulaRef(b)) => a == b,
+            (Value::Array(a), Value::Array(b)) if Rc::ptr_eq(a, b) => true,
+            (Value::Hash(a), Value::Hash(b)) if Rc::ptr_eq(a, b) => true,
             (Value::Array(a), Value::Array(b)) => {
                 let (a, b) = (a.borrow(), b.borrow());
-                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.eq_value(y))
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.eq_at(y, depth + 1))
             }
             (Value::Hash(a), Value::Hash(b)) => {
                 let (a, b) = (a.borrow(), b.borrow());
                 a.len() == b.len()
-                    && a.iter()
-                        .all(|(k, v)| b.iter().any(|(k2, v2)| k.eq_value(k2) && v.eq_value(v2)))
+                    && a.iter().all(|(k, v)| {
+                        b.iter()
+                            .any(|(k2, v2)| k.eq_at(k2, depth + 1) && v.eq_at(v2, depth + 1))
+                    })
             }
             (Value::SelfObj, Value::SelfObj) => true,
             _ => false,
@@ -337,13 +368,27 @@ impl<'a> Value<'a> {
     /// JSON in the encoding of Homebrew's internal API: symbols become
     /// `":name"`, strings that start with `:` or `\` get a leading `\`.
     pub(crate) fn to_json(&self) -> Json {
+        self.to_json_at(0)
+    }
+
+    /// `to_json` at nesting `depth`; a recursive value stops at 64 as `[...]`.
+    fn to_json_at(&self, depth: usize) -> Json {
+        if depth > 64 && matches!(self, Value::Array(_) | Value::Hash(_)) {
+            return Json::String("[...]".into());
+        }
         match self {
             Value::Nil => Json::Null,
             Value::Bool(b) => Json::Bool(*b),
             Value::Int(n) => Json::from(*n),
             Value::Float(f) => serde_json::Number::from_f64(*f).map_or(Json::Null, Json::Number),
             Value::Sym(s) => Json::String(format!(":{s}")),
-            Value::Array(items) => Json::Array(items.borrow().iter().map(Value::to_json).collect()),
+            Value::Array(items) => Json::Array(
+                items
+                    .borrow()
+                    .iter()
+                    .map(|item| item.to_json_at(depth + 1))
+                    .collect(),
+            ),
             Value::Hash(pairs) => {
                 let mut map = Map::new();
                 for (k, v) in pairs.borrow().iter() {
@@ -351,7 +396,7 @@ impl<'a> Value<'a> {
                         Value::Sym(s) => format!(":{s}"),
                         other => escape_api_string(&other.to_s()),
                     };
-                    map.insert(key, v.to_json());
+                    map.insert(key, v.to_json_at(depth + 1));
                 }
                 Json::Object(map)
             }

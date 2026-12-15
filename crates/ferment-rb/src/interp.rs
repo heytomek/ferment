@@ -118,6 +118,36 @@ pub(crate) struct Object<'a> {
     pub ivars: std::cell::RefCell<HashMap<String, Value<'a>>>,
 }
 
+/// What `self` is while code runs: it decides what `self` returns and where
+/// an unqualified call looks first.
+#[derive(Clone)]
+pub(crate) enum Receiver<'a> {
+    /// The formula: its methods first, then its class methods.
+    Formula,
+    /// A class method of the formula (`def self.x`, `class << self`): `name`
+    /// is the class name; class methods first, then methods.
+    FormulaClass,
+    /// A module function (`M.x`) or a class method of a helper class: `self`
+    /// is that module or class; its functions first, then the formula's.
+    Module(Rc<str>),
+    /// A method of an object of a helper class: its methods first, then the
+    /// formula's.
+    Object(Rc<Object<'a>>),
+}
+
+/// Where a `def` or `attr_*` that runs now puts the method.
+pub(crate) enum DefTarget {
+    /// The formula's methods; `def self.x` makes a class method.
+    Formula,
+    /// Inside the formula's `class << self`: class methods.
+    FormulaClass,
+    /// A module or helper class body: instance methods, for `include` and
+    /// for objects; `def self.x` makes a module function.
+    Module(String),
+    /// Inside `class << self` of a module or helper class: module functions.
+    ModuleFunctions(String),
+}
+
 /// A class of the formula file or of a file it requires.
 #[derive(Clone)]
 pub(crate) struct ClassDef<'a> {
@@ -164,8 +194,6 @@ pub(crate) struct Interp<'a> {
     pub regex_cache: HashMap<String, Rc<regex::Regex>>,
     pub dsl: Dsl<'a>,
     pub collector: Collector,
-    /// Inside `service do`, `bin` and friends point at `opt_prefix`.
-    pub service_paths: bool,
     depth: usize,
     /// The Ruby file being evaluated (`__FILE__`); empty when unknown.
     pub file: PathBuf,
@@ -177,19 +205,17 @@ pub(crate) struct Interp<'a> {
     /// The formula's class name (`Formulary.class_s`) when the main file
     /// defines it; else the main file's class that descends from Formula.
     pub formula_class: Option<String>,
-    /// The class whose body or class method runs (`name` there is its name).
-    pub current_class: Option<String>,
     /// Class methods (`def self.x`, `class << self`).
     pub smethods: HashMap<String, Method<'a>>,
-    /// The module whose body runs: its `def`s are kept for `include`.
-    current_module: Option<String>,
+    /// Where `def` puts methods.
+    def_target: DefTarget,
     /// Module functions (`def self.x` in a module), by module.
     module_functions: HashMap<String, HashMap<String, Method<'a>>>,
     /// Instance methods of modules, for `include` and `extend`, and of
     /// classes that do not descend from Formula, for their instances.
     module_methods: HashMap<String, Vec<(String, Method<'a>)>>,
-    /// The object whose method runs (`self`), if not the formula.
-    self_obj: Option<Rc<Object<'a>>>,
+    /// What `self` is; set only by `call_as`.
+    pub(crate) receiver: Receiver<'a>,
     /// Helper classes whose body failed, with the reason.
     class_errors: HashMap<String, String>,
     /// A cask flight block to keep while the cask is evaluated, and the
@@ -201,9 +227,6 @@ pub(crate) struct Interp<'a> {
     /// A base class body of the formula runs: its formula stanzas set the
     /// base class's own state in brew, which the formula does not inherit.
     ancestor_body: bool,
-    pub(crate) in_sclass: bool,
-    /// A class method runs: `name` is the class name, class methods first.
-    pub class_context: bool,
     /// Definitions a later `def` of the same name replaced, for `super`.
     supers: HashMap<String, Vec<Method<'a>>>,
     /// The running methods: name, `super` depth and positional arguments.
@@ -250,26 +273,22 @@ impl<'a> Interp<'a> {
             regex_cache: HashMap::new(),
             dsl,
             collector: Collector::None,
-            service_paths: false,
             depth: 0,
             file: PathBuf::new(),
             files: Vec::new(),
             loaded: Vec::new(),
             classes: HashMap::new(),
             formula_class: None,
-            current_class: None,
             smethods: HashMap::new(),
-            current_module: None,
+            def_target: DefTarget::Formula,
             module_functions: HashMap::new(),
             module_methods: HashMap::new(),
-            self_obj: None,
+            receiver: Receiver::Formula,
             class_errors: HashMap::new(),
             wanted_block: None,
             captured_blocks: Vec::new(),
             flight: None,
             ancestor_body: false,
-            in_sclass: false,
-            class_context: false,
             supers: HashMap::new(),
             super_stack: Vec::new(),
             pending_super_level: None,
@@ -400,9 +419,10 @@ impl<'a> Interp<'a> {
             Kind::Nil => Ok(Value::Nil),
             Kind::True => Ok(Value::Bool(true)),
             Kind::False => Ok(Value::Bool(false)),
-            Kind::SelfRef => Ok(match &self.self_obj {
-                Some(obj) => Value::Object(obj.clone()),
-                None => Value::SelfObj,
+            Kind::SelfRef => Ok(match &self.receiver {
+                Receiver::Formula | Receiver::FormulaClass => Value::SelfObj,
+                Receiver::Module(module) => Value::Class(module.clone()),
+                Receiver::Object(obj) => Value::Object(obj.clone()),
             }),
             Kind::Int(i) => Ok(Value::Int(*i)),
             Kind::Float(f) => Ok(Value::Float(*f)),
@@ -627,56 +647,66 @@ impl<'a> Interp<'a> {
                 }
                 Ok(Value::Nil)
             }
-            Kind::Def { name, params, body } if self.current_module.is_some() => {
-                let module = self.current_module.clone().unwrap_or_default();
-                match name
-                    .strip_prefix("self.")
-                    .or(self.in_sclass.then_some(name.as_str()))
-                {
-                    Some(plain) => {
-                        self.module_functions
-                            .entry(module)
-                            .or_default()
-                            .insert(plain.to_owned(), Method::Def(params, body));
-                    }
-                    None => self
-                        .module_methods
-                        .entry(module)
-                        .or_default()
-                        .push((name.clone(), Method::Def(params, body))),
-                }
-                Ok(Value::sym(name.trim_start_matches("self.")))
-            }
             Kind::Module { name, body } => {
                 self.classes.entry(name.clone()).or_insert(ClassDef {
                     superclass: None,
                     body,
                     file: self.file.clone(),
                 });
-                let saved = self.current_module.replace(name.clone());
+                // A module inside `class << self` keeps making functions.
+                let target = match self.def_target {
+                    DefTarget::FormulaClass | DefTarget::ModuleFunctions(_) => {
+                        DefTarget::ModuleFunctions(name.clone())
+                    }
+                    DefTarget::Formula | DefTarget::Module(_) => DefTarget::Module(name.clone()),
+                };
+                let saved = std::mem::replace(&mut self.def_target, target);
                 let r = self.eval_body(body, &Scope::root());
-                self.current_module = saved;
+                self.def_target = saved;
                 r.map(|_| Value::Nil)
             }
             Kind::Def { name, params, body } => {
-                let (class_method, plain) = match name.strip_prefix("self.") {
-                    Some(plain) => (true, plain),
-                    None => (self.in_sclass, name.as_str()),
+                let (plain, singleton) = match name.strip_prefix("self.") {
+                    Some(plain) => (plain, true),
+                    None => (name.as_str(), false),
                 };
-                let table = if class_method {
-                    &mut self.smethods
-                } else {
-                    &mut self.methods
-                };
-                if let Some(old) = table.insert(plain.to_owned(), Method::Def(params, body)) {
-                    self.supers.entry(plain.to_owned()).or_default().push(old);
+                let def = Method::Def(params, body);
+                match &self.def_target {
+                    DefTarget::Module(module) if !singleton => self
+                        .module_methods
+                        .entry(module.clone())
+                        .or_default()
+                        .push((plain.to_owned(), def)),
+                    DefTarget::Module(module) | DefTarget::ModuleFunctions(module) => {
+                        self.module_functions
+                            .entry(module.clone())
+                            .or_default()
+                            .insert(plain.to_owned(), def);
+                    }
+                    DefTarget::Formula | DefTarget::FormulaClass => {
+                        let table =
+                            if singleton || matches!(self.def_target, DefTarget::FormulaClass) {
+                                &mut self.smethods
+                            } else {
+                                &mut self.methods
+                            };
+                        if let Some(old) = table.insert(plain.to_owned(), def) {
+                            self.supers.entry(plain.to_owned()).or_default().push(old);
+                        }
+                    }
                 }
                 Ok(Value::sym(plain))
             }
             Kind::SClass(body) => {
-                let saved = std::mem::replace(&mut self.in_sclass, true);
+                let target = match &self.def_target {
+                    DefTarget::Formula | DefTarget::FormulaClass => DefTarget::FormulaClass,
+                    DefTarget::Module(module) | DefTarget::ModuleFunctions(module) => {
+                        DefTarget::ModuleFunctions(module.clone())
+                    }
+                };
+                let saved = std::mem::replace(&mut self.def_target, target);
                 let r = self.eval_body(body, &Scope::root());
-                self.in_sclass = saved;
+                self.def_target = saved;
                 r.map(|_| Value::Nil)
             }
             Kind::Range { lo, hi, exclusive } => {
@@ -1178,9 +1208,7 @@ impl<'a> Interp<'a> {
             table.insert(key.clone(), value.clone());
         }
         let saved_ivars = std::mem::replace(&mut self.ivars, table);
-        let saved_self = self.self_obj.replace(obj.clone());
-        let saved_context = std::mem::replace(&mut self.class_context, false);
-        let r = self.call_user(name, m, args, line);
+        let r = self.call_as(Receiver::Object(obj.clone()), name, m, args, line);
         let table = std::mem::replace(&mut self.ivars, saved_ivars);
         for (key, value) in table {
             if key.starts_with('$') {
@@ -1189,28 +1217,38 @@ impl<'a> Interp<'a> {
                 obj.ivars.borrow_mut().insert(key, value);
             }
         }
-        self.self_obj = saved_self;
-        self.class_context = saved_context;
         r
+    }
+
+    /// Run a user method with `receiver` as `self`; the previous receiver
+    /// comes back on every path, errors included.
+    fn call_as(
+        &mut self,
+        receiver: Receiver<'a>,
+        name: &str,
+        m: Method<'a>,
+        args: Args<'a>,
+        line: usize,
+    ) -> R<'a> {
+        let saved = std::mem::replace(&mut self.receiver, receiver);
+        let r = self.call_user(name, m, args, line);
+        self.receiver = saved;
+        r
+    }
+
+    /// The module function `name` of `class` or its superclasses.
+    fn find_module_function(&self, class: &str, name: &str) -> Option<Method<'a>> {
+        self.class_chain(class).iter().find_map(|c| {
+            self.module_functions
+                .get(c)
+                .and_then(|f| f.get(name))
+                .cloned()
+        })
     }
 
     /// Whether `class` is Formula or descends from it through known classes.
     fn descends_from_formula(&self, class: &str) -> bool {
-        let mut current = class.to_owned();
-        for _ in 0..32 {
-            if current == "Formula" {
-                return true;
-            }
-            match self
-                .classes
-                .get(&current)
-                .and_then(|c| c.superclass.clone())
-            {
-                Some(parent) => current = parent,
-                None => return false,
-            }
-        }
-        false
+        self.class_chain(class).iter().any(|c| c == "Formula")
     }
 
     fn eval_class(
@@ -1248,11 +1286,9 @@ impl<'a> Interp<'a> {
             // A helper class (config readers, requirements, strategies): its
             // methods are kept for its instances. A body ferment cannot run
             // only matters if the class is used.
-            let saved_module = self.current_module.replace(short.clone());
-            let saved_sclass = std::mem::replace(&mut self.in_sclass, false);
+            let saved = std::mem::replace(&mut self.def_target, DefTarget::Module(short.clone()));
             let r = self.eval_body(body, &Scope::root());
-            self.current_module = saved_module;
-            self.in_sclass = saved_sclass;
+            self.def_target = saved;
             if let Err(flow) = r {
                 self.class_errors
                     .insert(short, flow.into_error(_line).message);
@@ -1279,23 +1315,17 @@ impl<'a> Interp<'a> {
             current = self.classes.get(&parent).and_then(|c| c.superclass.clone());
             chain.push(parent);
         }
-        let short_name = short.clone();
-        let saved_class = self.current_class.replace(short);
         for class in chain.iter().rev() {
             let Some(def) = self.classes.get(class).cloned() else {
                 continue;
             };
             let saved_file = std::mem::replace(&mut self.file, def.file);
-            self.ancestor_body = *class != short_name;
+            self.ancestor_body = *class != short;
             let r = self.eval_body(def.body, &Scope::root());
             self.ancestor_body = false;
             self.file = saved_file;
-            if let Err(error) = r {
-                self.current_class = saved_class;
-                return Err(error);
-            }
+            r?;
         }
-        self.current_class = saved_class.or_else(|| chain.first().cloned());
         // brew instantiates the class: a tap's `initialize(name, path, spec, ...)` runs.
         if let Some(init) = self.methods.get("initialize").cloned() {
             let args = Args {
@@ -1391,9 +1421,19 @@ impl<'a> Interp<'a> {
                 )
             }
             BlockArg::Closure(c) => {
+                // A proc can call itself, so blocks count toward the same
+                // depth limit as methods.
+                self.depth += 1;
+                if self.depth > 200 {
+                    self.depth -= 1;
+                    return Err(invalid(line, "a block recursed more than 200 levels deep"));
+                }
                 let scope = Scope::child(&c.scope);
-                self.bind_block_params(c.params, args, &scope)?;
-                match self.eval_body(c.body, &scope) {
+                let r = self
+                    .bind_block_params(c.params, args, &scope)
+                    .and_then(|()| self.eval_body(c.body, &scope));
+                self.depth -= 1;
+                match r {
                     Err(Flow::Next(v)) => Ok(v),
                     other => other,
                 }
@@ -1462,6 +1502,8 @@ impl<'a> Interp<'a> {
         args: Args<'a>,
         line: usize,
     ) -> R<'a> {
+        // Taken first, so a failed depth check cannot leave it for the next call.
+        let level = self.pending_super_level.take().unwrap_or(0);
         self.depth += 1;
         if self.depth > 200 {
             self.depth -= 1;
@@ -1470,7 +1512,6 @@ impl<'a> Interp<'a> {
                 format!("`{name}` recursed more than 200 levels deep"),
             ));
         }
-        let level = self.pending_super_level.take().unwrap_or(0);
         let r = match m {
             Method::Proc(c) => self.yield_block(&BlockArg::Closure(c), args.all(), line),
             Method::Def(params, body) => {
@@ -1608,23 +1649,23 @@ impl<'a> Interp<'a> {
                     defs.push((format!("{attr}="), Method::Writer(ivar)));
                 }
                 for (method, def) in defs {
-                    match (&self.current_module, self.in_sclass) {
-                        (Some(module), false) => {
+                    match &self.def_target {
+                        DefTarget::Module(module) => {
                             self.module_methods
                                 .entry(module.clone())
                                 .or_default()
                                 .push((method, def));
                         }
-                        (Some(module), true) => {
+                        DefTarget::ModuleFunctions(module) => {
                             self.module_functions
                                 .entry(module.clone())
                                 .or_default()
                                 .insert(method, def);
                         }
-                        (None, true) => {
+                        DefTarget::FormulaClass => {
                             self.smethods.insert(method, def);
                         }
-                        (None, false) => {
+                        DefTarget::Formula => {
                             self.methods.insert(method, def);
                         }
                     }
@@ -1632,11 +1673,19 @@ impl<'a> Interp<'a> {
             }
             return Ok(Value::Nil);
         }
-        // A method of the object whose method runs (implicit `self`).
-        if let Some(obj) = self.self_obj.clone()
-            && let Some(m) = self.find_instance_method(&obj.class, name)
-        {
-            return self.call_on_object(&obj, name, m, args, line);
+        // A method of the object or module that is `self`.
+        match self.receiver.clone() {
+            Receiver::Object(obj) => {
+                if let Some(m) = self.find_instance_method(&obj.class, name) {
+                    return self.call_on_object(&obj, name, m, args, line);
+                }
+            }
+            Receiver::Module(module) => {
+                if let Some(m) = self.find_module_function(&module, name) {
+                    return self.call_as(Receiver::Module(module), name, m, args, line);
+                }
+            }
+            Receiver::Formula | Receiver::FormulaClass => {}
         }
         // `include`/`extend` of a module of the tap; `prepend` only patches
         // brew's own classes, which ferment does not run.
@@ -1650,16 +1699,21 @@ impl<'a> Interp<'a> {
                     .get(&module)
                     .cloned()
                     .unwrap_or_default();
-                if let Some(current) = self.current_module.clone()
+                if let DefTarget::Module(current) | DefTarget::ModuleFunctions(current) =
+                    &self.def_target
                     && name == "include"
                 {
                     self.module_methods
-                        .entry(current)
+                        .entry(current.clone())
                         .or_default()
                         .extend(methods);
                     return Ok(Value::Nil);
                 }
-                let to_class = name == "extend" || self.in_sclass;
+                let to_class = name == "extend"
+                    || matches!(
+                        self.def_target,
+                        DefTarget::FormulaClass | DefTarget::ModuleFunctions(_)
+                    );
                 for (method, body) in methods {
                     let table = if to_class {
                         &mut self.smethods
@@ -1675,20 +1729,25 @@ impl<'a> Interp<'a> {
         if name == "class" && args.pos.is_empty() {
             return Ok(Value::SelfObj);
         }
-        let (first, second) = if self.class_context {
+        let class_first = matches!(self.receiver, Receiver::FormulaClass | Receiver::Module(_));
+        let (first, second) = if class_first {
             (&self.smethods, &self.methods)
         } else {
             (&self.methods, &self.smethods)
         };
         let found = match first.get(name) {
-            Some(m) => Some((m.clone(), self.class_context)),
-            None => second.get(name).map(|m| (m.clone(), !self.class_context)),
+            Some(m) => Some((m.clone(), class_first)),
+            None => second.get(name).map(|m| (m.clone(), !class_first)),
         };
         if let Some((m, class_method)) = found {
-            let saved = std::mem::replace(&mut self.class_context, class_method);
-            let r = self.call_user(name, m, args, line);
-            self.class_context = saved;
-            return r;
+            let receiver = match &self.receiver {
+                // A helper an object's method calls without a receiver: the
+                // object's instance variables are in place, so it stays `self`.
+                Receiver::Object(obj) => Receiver::Object(obj.clone()),
+                _ if class_method => Receiver::FormulaClass,
+                _ => Receiver::Formula,
+            };
+            return self.call_as(receiver, name, m, args, line);
         }
         if let Some(yes) = self.on_condition(name, &args, line)? {
             if yes && let Some(blk) = args.block.take() {
@@ -1951,25 +2010,12 @@ impl<'a> Interp<'a> {
             Value::Class(class)
                 if !matches!(name, "to_s" | "name" | "inspect" | "==" | "class") =>
             {
-                let class = class.to_string();
+                let class = class.clone();
                 if name == "new" {
-                    return self.instantiate(class, args, line);
+                    return self.instantiate(class.to_string(), args, line);
                 }
-                let function = self.class_chain(&class).iter().find_map(|c| {
-                    self.module_functions
-                        .get(c)
-                        .and_then(|f| f.get(name))
-                        .cloned()
-                });
-                match function {
-                    Some(m) => {
-                        let saved_class = self.current_class.replace(class);
-                        let saved = std::mem::replace(&mut self.class_context, true);
-                        let r = self.call_user(name, m, args, line);
-                        self.class_context = saved;
-                        self.current_class = saved_class;
-                        r
-                    }
+                match self.find_module_function(&class, name) {
+                    Some(m) => self.call_as(Receiver::Module(class), name, m, args, line),
                     None => Err(unsupported(
                         line,
                         &format!("`{class}.{name}` (a class or module of the tap)"),
@@ -2716,12 +2762,12 @@ impl<'a> Interp<'a> {
                     v => v.to_s(),
                 };
                 let mut flat = Vec::new();
-                flatten_into(&items, &mut flat);
+                flatten_into(&items, &mut flat, 0).map_err(|e| invalid(line, e))?;
                 Value::str(flat.iter().map(Value::to_s).collect::<Vec<_>>().join(&sep))
             }
             "flatten" => {
                 let mut flat = Vec::new();
-                flatten_into(&items, &mut flat);
+                flatten_into(&items, &mut flat, 0).map_err(|e| invalid(line, e))?;
                 Value::array(flat)
             }
             "compact" => Value::array(
@@ -3658,13 +3704,22 @@ fn is_blank(v: &Value<'_>) -> bool {
     }
 }
 
-fn flatten_into<'a>(items: &[Value<'a>], out: &mut Vec<Value<'a>>) {
+/// Ruby raises on a recursive array; nesting deeper than 64 counts as one.
+fn flatten_into<'a>(
+    items: &[Value<'a>],
+    out: &mut Vec<Value<'a>>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 64 {
+        return Err("tried to flatten a recursive array".into());
+    }
     for i in items {
         match i {
-            Value::Array(a) => flatten_into(&a.borrow(), out),
+            Value::Array(a) => flatten_into(&a.borrow(), out, depth + 1)?,
             other => out.push(other.clone()),
         }
     }
+    Ok(())
 }
 
 pub(crate) fn compare_values(a: &Value<'_>, b: &Value<'_>) -> Option<std::cmp::Ordering> {
