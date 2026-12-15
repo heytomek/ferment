@@ -3,7 +3,50 @@
 use std::io::{IsTerminal as _, Write as _};
 use std::sync::OnceLock;
 
+/// Who reads fm's output, decided once at start-up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// `--agent` or `FERMENT_AGENT`: one JSON line on stdout, no colors,
+    /// no progress, no prompts.
+    Agent,
+    /// A person at a terminal: colors and progress bars (on stderr).
+    Tty,
+    /// Piped or redirected: plain output, byte for byte what brew prints.
+    Plain,
+}
+
+static MODE: OnceLock<Mode> = OnceLock::new();
+static QUIET: OnceLock<bool> = OnceLock::new();
+
+/// Set the mode once, from the parsed arguments; later calls do nothing.
+pub fn init(agent: bool, quiet: bool) {
+    if agent {
+        let _ = MODE.set(Mode::Agent);
+    }
+    let _ = QUIET.set(quiet);
+}
+
+pub fn mode() -> Mode {
+    *MODE.get_or_init(|| {
+        if std::io::stderr().is_terminal() {
+            Mode::Tty
+        } else {
+            Mode::Plain
+        }
+    })
+}
+
+/// Progress bars: only for a person at a terminal who did not ask for quiet.
+pub fn progress_enabled() -> bool {
+    mode() == Mode::Tty
+        && !QUIET.get().copied().unwrap_or(false)
+        && std::env::var_os("HOMEBREW_NO_PROGRESS").is_none()
+}
+
 fn color_enabled(stream_is_tty: bool) -> bool {
+    if mode() == Mode::Agent {
+        return false;
+    }
     static FORCED: OnceLock<Option<bool>> = OnceLock::new();
     let forced = *FORCED.get_or_init(|| {
         if std::env::var_os("HOMEBREW_NO_COLOR").is_some() || std::env::var_os("NO_COLOR").is_some()
@@ -27,7 +70,7 @@ pub fn stderr_color() -> bool {
 }
 
 pub fn emoji() -> bool {
-    std::env::var_os("HOMEBREW_NO_EMOJI").is_none()
+    mode() != Mode::Agent && std::env::var_os("HOMEBREW_NO_EMOJI").is_none()
 }
 
 /// A line on standard output that never panics: with `panic = "abort"`, a
@@ -75,7 +118,29 @@ pub fn oh1(title: &str) {
     };
 }
 
+static WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static ERRORS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn record(list: &std::sync::Mutex<Vec<String>>, message: &str) {
+    if mode() == Mode::Agent
+        && let Ok(mut list) = list.lock()
+    {
+        list.push(message.to_owned());
+    }
+}
+
+/// The warnings and errors printed so far, for the agent envelope.
+pub fn take_reported() -> (Vec<String>, Vec<String>) {
+    let take = |list: &std::sync::Mutex<Vec<String>>| {
+        list.lock()
+            .map(|mut list| std::mem::take(&mut *list))
+            .unwrap_or_default()
+    };
+    (take(&WARNINGS), take(&ERRORS))
+}
+
 pub fn warn(message: &str) {
+    record(&WARNINGS, message);
     let mut err = std::io::stderr().lock();
     let _ = if stderr_color() {
         writeln!(err, "\x1b[4;33mWarning\x1b[0m: {message}")
@@ -85,6 +150,7 @@ pub fn warn(message: &str) {
 }
 
 pub fn error(message: &str) {
+    record(&ERRORS, message);
     let mut err = std::io::stderr().lock();
     let _ = if stderr_color() {
         writeln!(err, "\x1b[4;31mError\x1b[0m: {message}")

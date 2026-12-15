@@ -199,7 +199,7 @@ pub fn plan(
             (Some(current), Mode::Reinstall) if *current == latest => Action::Reinstall,
             (Some(current), _) if *current == latest => {
                 // brew marks an explicitly requested dependency as on request.
-                if mode == Mode::Install && !options.as_dependency {
+                if mode == Mode::Install && !options.as_dependency && !options.dry_run {
                     let keg = Keg::new(&config.paths, &name, current);
                     if keg.receipt().is_some_and(|receipt| !receipt.on_request()) {
                         let _ = cellar::Receipt::set_on_request(&keg.receipt_path(), true);
@@ -241,7 +241,9 @@ pub fn plan(
                         if compare_pkg_versions(&current, &dep_latest) != Ordering::Less =>
                     {
                         // Installed and current; make sure it is usable.
-                        if cellar::opt_version(&config.paths, &dep_name).is_none() {
+                        if !options.dry_run
+                            && cellar::opt_version(&config.paths, &dep_name).is_none()
+                        {
                             let keg = Keg::new(&config.paths, &dep_name, &current);
                             link::optlink(&config.paths, &keg, &[])?;
                         }
@@ -419,7 +421,17 @@ pub(crate) fn foreign_build_prefix(
 
 /// Replacement pairs for relocation, and the bottle's build prefix with ours
 /// when the bottle was built for another prefix.
-type RelocationInput = (Vec<(String, String)>, Option<(String, String)>);
+/// What one formula of the plan needs from planning to pouring, worked
+/// out once.
+struct Work {
+    record: FormulaRecord,
+    /// The runtime dependency closure, with whether each is declared
+    /// directly: for relocation, the failed-dependency check and the receipt.
+    deps: Vec<(FormulaId, bool)>,
+    /// Relocation replacements, and the prefix a foreign bottle was built for.
+    pairs: Vec<(String, String)>,
+    build_prefix: Option<(String, String)>,
+}
 
 /// Paths the unpacker reports are relative to the staging root
 /// (`<name>/<version>/bin/x`); relocation wants them keg-relative.
@@ -502,46 +514,39 @@ pub fn execute(
     if plan.steps.is_empty() {
         return Ok(outcome);
     }
-    let records: Vec<FormulaRecord> = plan
-        .steps
-        .iter()
-        .map(|step| index.formula_record(step.id))
-        .collect::<Result<_>>()?;
-    let mut jobs: Vec<BottleJob> = plan
-        .steps
-        .iter()
-        .zip(&records)
-        .map(|(step, record)| bottle_job(config, index, step.id, record))
-        .collect::<Result<_>>()?;
-    // What relocation will replace in each keg. Known before downloading, so
-    // a keg store entry relocated the same way can be found.
-    let relocation_inputs: Vec<RelocationInput> = plan
-        .steps
-        .iter()
-        .zip(&records)
-        .map(|(step, record)| {
-            let deps: Vec<String> = runtime_closure(index, step.id)
-                .map(|deps| {
-                    deps.into_iter()
-                        .map(|(id, _)| index.formula_name(id).to_owned())
-                        .collect()
-                })
-                .unwrap_or_default();
-            // `bottle_job` above already refused a prefix that is too long.
-            let build_prefix =
-                foreign_build_prefix(config, &step.name, record.bottle_cellar.as_deref())
-                    .ok()
-                    .flatten()
-                    .map(|built| (built, config.paths.prefix.to_string_lossy().into_owned()));
-            (relocate::replacements(config, &deps), build_prefix)
-        })
-        .collect();
-    for (job, (pairs, build_prefix)) in jobs.iter_mut().zip(&relocation_inputs) {
+    let mut work: Vec<Work> = Vec::with_capacity(plan.steps.len());
+    let mut jobs: Vec<BottleJob> = Vec::with_capacity(plan.steps.len());
+    for step in &plan.steps {
+        let record = index.formula_record(step.id)?;
+        let mut job = bottle_job(config, index, step.id, &record)?;
+        let deps = runtime_closure(index, step.id)?;
+        let names: Vec<String> = deps
+            .iter()
+            .map(|(id, _)| index.formula_name(*id).to_owned())
+            .collect();
+        // What relocation will replace. Known before downloading, so a keg
+        // store entry relocated the same way can be found.
+        let pairs = relocate::replacements(config, &names);
+        // `bottle_job` found the foreign build prefix (and refused one that
+        // is too long for this prefix).
+        let build_prefix = job.extra_needles.first().map(|built| {
+            (
+                built.clone(),
+                config.paths.prefix.to_string_lossy().into_owned(),
+            )
+        });
         job.store_key = Some(crate::keg_store::key(
             &job.sha256,
-            pairs,
+            &pairs,
             build_prefix.as_ref(),
         ));
+        jobs.push(job);
+        work.push(Work {
+            record,
+            deps,
+            pairs,
+            build_prefix,
+        });
     }
 
     if !options.quiet {
@@ -609,26 +614,32 @@ pub fn execute(
         use rayon::prelude::*;
         results
             .into_par_iter()
-            .zip(records.par_iter())
-            .zip(relocation_inputs.par_iter())
+            .zip(work.par_iter())
             .zip(jobs.par_iter())
-            .map(|(((staged, record), (pairs, build_prefix)), job)| {
-                let mut staged = staged?;
-                if let Some(changed) = staged.from_store.take() {
-                    return Ok((staged, changed));
-                }
-                let candidates = keg_relative(&staged.unpacked.candidates);
-                let skip_linkage =
-                    skips_linkage(config, record.bottle_cellar.as_deref(), staged.tab.as_ref());
+            .map(|((staged, work), job)| {
+                let staged = staged?;
+                let unpacked = match &staged.source {
+                    download::Source::Store { changed } => {
+                        let changed = changed.clone();
+                        return Ok((staged, changed));
+                    }
+                    download::Source::Unpacked(unpacked) => unpacked,
+                };
+                let candidates = keg_relative(&unpacked.candidates);
+                let skip_linkage = skips_linkage(
+                    config,
+                    work.record.bottle_cellar.as_deref(),
+                    staged.tab.as_ref(),
+                );
                 let changed = relocate::relocate(
                     config,
                     &KegRelocation {
                         keg: &staged.keg_dir,
                         name: &job.name,
                         candidates: &candidates,
-                        pairs,
+                        pairs: &work.pairs,
                         skip_linkage,
-                        build_prefix: build_prefix.clone(),
+                        build_prefix: work.build_prefix.clone(),
                     },
                 )?;
                 // Unpacked paths start with `<name>/<version>/`.
@@ -641,8 +652,7 @@ pub fn execute(
                 };
                 let sidecar = crate::keg_store::Sidecar {
                     changed: changed.clone(),
-                    hard_links: staged
-                        .unpacked
+                    hard_links: unpacked
                         .hard_links
                         .iter()
                         .map(|(first, other)| (in_keg(first), in_keg(other)))
@@ -663,7 +673,8 @@ pub fn execute(
     timing("relocated");
     let mut failed: HashSet<String> = HashSet::new();
     let mut announced_deps: HashSet<String> = HashSet::new();
-    for ((step, record), result) in plan.steps.iter().zip(&records).zip(relocated) {
+    for (((step, work), job), result) in plan.steps.iter().zip(&work).zip(&jobs).zip(relocated) {
+        let record = &work.record;
         let (staged, changed) = match result {
             Ok(done) => done,
             Err(error) => {
@@ -672,9 +683,10 @@ pub fn execute(
                 continue;
             }
         };
-        if let Some(missing) = runtime_closure(index, step.id)?
-            .into_iter()
-            .map(|(id, _)| index.formula_name(id))
+        if let Some(missing) = work
+            .deps
+            .iter()
+            .map(|(id, _)| index.formula_name(*id))
             .find(|dep| failed.contains(*dep))
         {
             failed.insert(step.name.clone());
@@ -724,15 +736,9 @@ pub fn execute(
                     step.name, step.pkg_version
                 ));
             }
-            if let Some(file_name) = jobs
-                .iter()
-                .find(|job| job.name == step.name)
-                .map(|job| job.file_name.clone())
-            {
-                ui::ohai(&format!("Pouring {file_name}"));
-            }
+            ui::ohai(&format!("Pouring {}", job.file_name));
         }
-        let _lock = match formula_lock(config, &step.name) {
+        let _lock = match package_lock(config, &step.name, "formula") {
             Ok(lock) => lock,
             Err(error) => {
                 failed.insert(step.name.clone());
@@ -741,7 +747,7 @@ pub fn execute(
             }
         };
         let pour_started = std::time::Instant::now();
-        let poured = pour_step(config, index, step, record, staged, changed, options);
+        let poured = pour_step(config, index, step, work, staged, changed, options);
         if options.timings {
             eprintln!("    pour {}: {:.1?}", step.name, pour_started.elapsed());
         }
@@ -814,28 +820,42 @@ pub fn stale_staging(paths: &crate::config::Paths) -> Vec<PathBuf> {
                 .strip_prefix("old-")
                 .or_else(|| rest.strip_prefix("fetch-"))
                 .unwrap_or(rest);
-            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            let alive = digits
-                .parse::<i32>()
-                .ok()
-                .and_then(rustix::process::Pid::from_raw)
-                .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok());
-            !alive
+            !process_alive(rest)
         })
         .map(|entry| entry.path())
         .collect()
 }
 
-/// brew's `<locks>/<name>.formula.lock`, held while the keg changes. An
-/// error means another brew or fm process is installing the formula; a lock
-/// file that cannot be created is not an error.
-pub fn formula_lock(config: &Config, name: &str) -> Result<Option<std::fs::File>> {
+/// Whether the process whose id starts `text` (as in `<pid>-...`) still
+/// runs. Temporary files carry their writer's id, so cleanup never removes
+/// those of an install that runs in another terminal.
+pub fn process_alive(text: &str) -> bool {
+    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+    digits
+        .parse::<i32>()
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+}
+
+/// `<locks>/<name>.<kind>.lock` (`formula` as in brew, or `cask`), held
+/// while the package changes. An error means another brew or fm process is
+/// installing it; a lock file that cannot be created is not an error.
+pub fn package_lock(config: &Config, name: &str, kind: &str) -> Result<Option<std::fs::File>> {
     let lock_dir = config.paths.locks();
     let _ = std::fs::create_dir_all(&lock_dir);
-    let Ok(file) = std::fs::File::create(lock_dir.join(format!("{name}.formula.lock"))) else {
+    let Ok(file) = std::fs::File::create(lock_dir.join(format!("{name}.{kind}.lock"))) else {
         return Ok(None);
     };
-    if file.try_lock().is_err() {
+    // A child process that another thread is starting holds a copy of the
+    // lock until its exec, so a held lock gets a moment before it counts.
+    let mut tries = 0;
+    while file.try_lock().is_err() {
+        tries += 1;
+        if tries < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
+        }
         bail!(
             "another brew or fm process is installing {name} right now. Wait for it to finish, then try again"
         );
@@ -857,14 +877,18 @@ fn pour_step(
     config: &Config,
     index: &Index,
     step: &Step,
-    record: &FormulaRecord,
+    work: &Work,
     staged: download::Staged,
     changed: Vec<String>,
     options: &InstallOptions,
 ) -> Result<Keg> {
+    let record = &work.record;
     let paths = &config.paths;
     let keg = Keg::new(paths, &step.name, &step.pkg_version);
     let previous = cellar::current_keg(paths, &step.name);
+    // From the unlink to the end, Ctrl-C waits: stopping halfway would leave
+    // the formula unlinked, or only in the staging folder.
+    let _deferred = crate::interrupt::defer();
 
     // Unlink whichever version is linked now; relink it if pouring fails.
     let previously_linked = cellar::linked_version(paths, &step.name)
@@ -891,16 +915,11 @@ fn pour_step(
     let result = (|| -> Result<()> {
         std::fs::create_dir_all(paths.cellar.join(&step.name))
             .with_context(|| format!("create {}", paths.cellar.join(&step.name).display()))?;
-        std::fs::rename(&staged.keg_dir, &keg.path).with_context(|| {
-            format!(
-                "move {} into {}",
-                staged.keg_dir.display(),
-                keg.path.display()
-            )
-        })?;
-        let deps: Vec<DepEntry> = runtime_closure(index, step.id)?
-            .into_iter()
-            .map(|(id, declared_directly)| DepEntry {
+        // The receipt goes in first, so a keg in the Cellar always has one.
+        let deps: Vec<DepEntry> = work
+            .deps
+            .iter()
+            .map(|&(id, declared_directly)| DepEntry {
                 id,
                 declared_directly,
             })
@@ -916,7 +935,14 @@ fn pour_step(
                 runtime_dependencies: &deps,
             },
         );
-        receipt::write(&keg.path, &receipt)?;
+        receipt::write(&staged.keg_dir, &receipt)?;
+        std::fs::rename(&staged.keg_dir, &keg.path).with_context(|| {
+            format!(
+                "move {} into {}",
+                staged.keg_dir.display(),
+                keg.path.display()
+            )
+        })?;
         install_etc_var(config, &keg)?;
         if record.service_run_args.is_some()
             || record.service_run_kwargs.is_some()

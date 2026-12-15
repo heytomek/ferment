@@ -12,6 +12,7 @@ mod deps;
 mod dev;
 mod doctor;
 mod exec;
+mod help;
 mod info;
 mod install;
 mod link;
@@ -24,6 +25,7 @@ mod search;
 mod self_update;
 mod services;
 mod setup;
+mod skill;
 mod tap;
 mod uninstall;
 mod vulns;
@@ -142,6 +144,8 @@ const COMMANDS: &[(&str, Command)] = &[
     ("untrust", tap::untrust),
     ("tap-info", tap::tap_info),
     ("self-update", self_update::self_update),
+    ("skill", skill::skill),
+    ("tui", crate::tui::tui),
     ("selfupdate", self_update::self_update),
     ("post_install", install::postinstall),
     ("services", services::services),
@@ -260,7 +264,8 @@ pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         return Ok(u8::from(!args.help));
     }
     if args.command == "help" {
-        print!("{}", paths::USAGE);
+        let topic = args.named()?.into_iter().next().unwrap_or_default();
+        ferment_core::ui::put(format_args!("{}\n", help::text(&topic).trim_end()));
         return Ok(0);
     }
     let started = std::time::Instant::now();
@@ -319,7 +324,7 @@ pub fn dispatch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     };
     // `fm upgrade --help` must print help, never upgrade.
     if args.help {
-        print!("{}", paths::USAGE);
+        ferment_core::ui::put(format_args!("{}\n", help::text(&args.command).trim_end()));
         return Ok(0);
     }
     let result = run(ctx, args);

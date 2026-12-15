@@ -145,6 +145,56 @@ ferment also has zerobrew's set-up commands:
 - `fm gc`: empty the reinstall store.
 - `fm reset`: delete ferment's caches. Installed packages stay.
 
+### Browse and manage in a terminal interface
+
+```bash
+fm tui
+```
+
+Type to search every formula and cask, press Enter to install, and press Tab
+to see installed packages. There, `u` upgrades, `U` upgrades everything
+outdated, `d` uninstalls, and `p` pins or unpins. Press `?` for all keys.
+Each change runs the real `fm` command, so its rules and output are the same
+as on the command line.
+
+When you install at a terminal, each download shows a progress bar on
+standard error. Piped output and `HOMEBREW_NO_PROGRESS=1` show none.
+
+## Use ferment from coding agents
+
+Add `--agent` to any command, or set `FERMENT_AGENT=1`. ferment then prints
+exactly one JSON line on stdout, never prompts, and shows no colors or
+progress bars. Logs stay on stderr.
+
+```json
+{"ok":true,"command":"info","data":{"formulae":[...],"casks":[...]},"meta":{"exit_code":0}}
+{"ok":false,"command":"install","error":{"code":"not_found","message":"No available formula or cask with the name \"wgt\".","fix":"Search for it with `fm search wgt`"},"meta":{"exit_code":4}}
+```
+
+`data` is the command's JSON when it has a JSON form (`info`, `outdated`,
+`doctor`, `vulns`, `services`, `tap-info`), else `{"lines": [...]}`.
+Warnings go in `meta.warnings`. A step that needs `sudo` fails at once
+instead of asking for a password.
+
+| Code | `error.code`                         | Meaning                                   |
+| ---: | ------------------------------------ | ----------------------------------------- |
+|    0 |                                      | Success                                   |
+|    1 | `internal`                           | Internal error                            |
+|    2 | `permission`                         | Missing permission                        |
+|    3 | `invalid`, `confirmation_required`   | Invalid input, or a command that must ask |
+|    4 | `not_found`                          | No such package                           |
+|    5 | `network`                            | Network error                             |
+|    6 | `unsupported`                        | Not supported by ferment yet              |
+|    7 | `busy`                               | Another process installs the same package |
+|    8 | `untrusted`                          | A third-party tap needs trust             |
+
+Install the skill that teaches agents to use ferment:
+
+```bash
+npx skills add racetozero/ferment
+fm skill --install ~/.claude/skills
+```
+
 ## Performance
 
 Lower is better. **Bold** marks each ferment result that is the best of the

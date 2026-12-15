@@ -297,6 +297,7 @@ async fn download(
     client: &reqwest::Client,
     config: &Config,
     job: &FetchJob,
+    bars: &crate::progress::Bars,
 ) -> Result<(PathBuf, String), Failure> {
     let response = build_request(client, job).send().await.map_err(|error| {
         Failure::Retry(anyhow!(
@@ -337,33 +338,36 @@ async fn download(
     let fatal = |error: std::io::Error, what: &str| {
         Failure::Fatal(anyhow!("{what} {}: {error}", incomplete.display()))
     };
-    let mut file = tokio::fs::File::create(&incomplete)
-        .await
-        .map_err(|error| fatal(error, "create"))?;
     let mut hasher = sha2::Sha256::new();
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = match chunk {
-            Ok(chunk) => chunk,
-            Err(error) => {
-                let _ = tokio::fs::remove_file(&incomplete).await;
-                return Err(Failure::Retry(anyhow!(
-                    "download {} from {}: {error}",
-                    job.token,
-                    job.url
-                )));
-            }
-        };
-        hasher.update(&chunk);
-        file.write_all(&chunk)
+    // Every error from here on removes the partial file.
+    let written = async {
+        let mut file = tokio::fs::File::create(&incomplete)
             .await
-            .map_err(|error| fatal(error, "write"))?;
+            .map_err(|error| fatal(error, "create"))?;
+        let bar = bars.add(&job.token, response.content_length());
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|error| {
+                Failure::Retry(anyhow!("download {} from {}: {error}", job.token, job.url))
+            })?;
+            hasher.update(&chunk);
+            bar.inc(chunk.len());
+            file.write_all(&chunk)
+                .await
+                .map_err(|error| fatal(error, "write"))?;
+        }
+        drop(bar);
+        file.flush().await.map_err(|error| fatal(error, "write"))?;
+        drop(file);
+        tokio::fs::rename(&incomplete, &target)
+            .await
+            .map_err(|error| fatal(error, "rename"))
     }
-    file.flush().await.map_err(|error| fatal(error, "write"))?;
-    drop(file);
-    tokio::fs::rename(&incomplete, &target)
-        .await
-        .map_err(|error| fatal(error, "rename"))?;
+    .await;
+    if let Err(error) = written {
+        let _ = tokio::fs::remove_file(&incomplete).await;
+        return Err(error);
+    }
     Ok((target, crate::hex(&hasher.finalize())))
 }
 
@@ -375,7 +379,12 @@ fn mismatch(job: &FetchJob, expected: &str, actual: &str) -> anyhow::Error {
     )
 }
 
-async fn fetch_one(client: reqwest::Client, config: Arc<Config>, job: FetchJob) -> Result<Fetched> {
+async fn fetch_one(
+    client: reqwest::Client,
+    config: Arc<Config>,
+    job: FetchJob,
+    bars: Arc<crate::progress::Bars>,
+) -> Result<Fetched> {
     if is_git(&job.url, &job.url_kwargs) {
         bail!(
             "{} downloads a git checkout ({}), which ferment does not support yet. Update ferment with `fm self-update` and try again later",
@@ -414,7 +423,7 @@ async fn fetch_one(client: reqwest::Client, config: Arc<Config>, job: FetchJob) 
         if attempt > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(500 << attempt)).await;
         }
-        match download(&client, &config, &job).await {
+        match download(&client, &config, &job, &bars).await {
             Ok((path, actual)) => {
                 if job.quarantine {
                     quarantine(&path)?;
@@ -449,18 +458,24 @@ pub async fn fetch_all(
     let client = crate::http::client()?;
     let config = Arc::new(config.clone());
     let semaphore = Arc::new(tokio::sync::Semaphore::new(CONCURRENCY));
+    let bars = Arc::new(crate::progress::Bars::start());
     let mut tasks = futures_util::stream::FuturesUnordered::new();
     for (position, job) in jobs.iter().cloned().enumerate() {
-        let (client, config, semaphore) = (client.clone(), config.clone(), semaphore.clone());
+        let (client, config, semaphore, bars) = (
+            client.clone(),
+            config.clone(),
+            semaphore.clone(),
+            bars.clone(),
+        );
         tasks.push(tokio::spawn(async move {
             let _permit = semaphore.acquire_owned().await;
-            (position, fetch_one(client, config, job).await)
+            (position, fetch_one(client, config, job, bars).await)
         }));
     }
     let mut results: Vec<Option<Result<Fetched>>> = (0..jobs.len()).map(|_| None).collect();
     while let Some(joined) = tasks.next().await {
         let (position, result) = joined.context("a download task stopped unexpectedly")?;
-        on_done(&jobs[position], &result);
+        bars.suspend(|| on_done(&jobs[position], &result));
         results[position] = Some(result);
     }
     Ok(results

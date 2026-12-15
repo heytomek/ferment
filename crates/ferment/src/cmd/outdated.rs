@@ -133,16 +133,7 @@ pub fn outdated(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     // Casks from third-party taps are not in the index; the tap named in
     // their receipt has the current version.
     if named.is_empty() && only.casks() && config.platform.is_macos() {
-        let tap_casks = ferment_core::cask::installer::outdated(
-            &config,
-            index,
-            None,
-            ferment_core::cask::installer::Greedy {
-                all: greedy.all,
-                latest: greedy.latest,
-                auto_updates: greedy.auto_updates,
-            },
-        );
+        let tap_casks = ferment_core::cask::installer::outdated(&config, index, None, greedy);
         for cask in tap_casks
             .into_iter()
             .filter(|cask| cask.install_name.contains('/'))

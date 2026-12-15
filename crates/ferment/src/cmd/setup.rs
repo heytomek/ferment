@@ -154,6 +154,13 @@ pub fn reset(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         ui::say(format_args!("Nothing to reset - fm has no cached data."));
         return Ok(0);
     }
+    if !yes && ui::mode() == ui::Mode::Agent {
+        return Err(crate::agent::Failure {
+            code: crate::agent::Code::ConfirmationRequired,
+            message: "`fm reset` deletes fm's caches and asks first, but agent mode never asks.\nRun `fm reset --yes --agent`".into(),
+        }
+        .into());
+    }
     if !yes {
         ui::say(format_args!(
             "This deletes fm's cached data (installed packages stay):"

@@ -249,6 +249,13 @@ fn editable_path(ctx: &mut Ctx, name: &str, only: Only) -> Result<PathBuf> {
 pub fn edit(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let only = only(args)?;
     let print_path = args.flag(&["--print-path"]);
+    if !print_path && ferment_core::ui::mode() == ferment_core::ui::Mode::Agent {
+        return Err(crate::agent::Failure {
+            code: crate::agent::Code::Invalid,
+            message: "`fm edit` opens an editor, and agent mode never waits for a person.\nRun `fm edit --print-path --agent NAME` and edit the file yourself".into(),
+        }
+        .into());
+    }
     let named = args.named()?;
     let paths: Vec<PathBuf> = if named.is_empty() {
         vec![ctx.config.paths.repository.clone()]

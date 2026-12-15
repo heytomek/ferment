@@ -18,6 +18,11 @@ pub const USAGE: &str = "Example usage:
   fm uninstall FORMULA|CASK...
   fm list [FORMULA|CASK...]
 
+Interactive and agents:
+  fm tui                   search, install and manage packages
+  fm COMMAND --agent       one JSON line on stdout, never prompts
+  fm skill                 the skill that teaches coding agents fm
+
 Troubleshooting:
   fm config
   fm doctor

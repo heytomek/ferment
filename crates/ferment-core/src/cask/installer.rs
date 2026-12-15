@@ -291,6 +291,28 @@ struct Previous {
     on_request: Option<bool>,
 }
 
+/// Put back `<version>.upgrading` backups that an upgrade stopped by a
+/// crash or Ctrl-C left behind, when nothing replaced them. Holding the
+/// cask lock means no upgrade of this cask is running.
+fn recover_backups(paths: &crate::config::Paths, token: &str) {
+    for dir in [
+        paths.caskroom.join(token),
+        state::metadata_dir(paths, token),
+    ] {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(version) = name.strip_suffix(".upgrading")
+                && dir.join(version).symlink_metadata().is_err()
+            {
+                let _ = std::fs::rename(entry.path(), dir.join(version));
+            }
+        }
+    }
+}
+
 fn backup_path(path: &Path) -> PathBuf {
     let mut text = path.as_os_str().to_owned();
     text.push(".upgrading");
@@ -368,17 +390,47 @@ fn set_aside(
         skip_missing: true,
         upgrading: true,
     };
-    let quit = uninstall_phases(&env, &artifacts, zap)?;
+    let quit = match uninstall_phases(&env, &artifacts, zap) {
+        Ok(quit) => quit,
+        Err(error) => {
+            // Some artifacts may be gone already: put back what can be,
+            // quietly, since the ones still in place refuse to install again.
+            let reinstall = Env {
+                skip_missing: false,
+                upgrading: false,
+                ..env
+            };
+            for artifact in &artifacts {
+                let _ = artifacts::install(&reinstall, artifact);
+            }
+            return Err(error.context(format!(
+                "remove {token} {version} before replacing it. Check its files, then run `fm reinstall --cask {token}`"
+            )));
+        }
+    };
     let staged_backup = backup_path(&staged);
     let metadata = state::metadata_dir(paths, token).join(version);
     let metadata_backup = backup_path(&metadata);
+    let mut moved: Vec<(&PathBuf, &PathBuf)> = Vec::new();
     for (from, to) in [(&staged, &staged_backup), (&metadata, &metadata_backup)] {
-        if to.symlink_metadata().is_ok() {
-            crate::install::make_writable_and_remove(to)?;
+        let result = (|| -> Result<()> {
+            if to.symlink_metadata().is_ok() {
+                crate::install::make_writable_and_remove(to)?;
+            }
+            if from.symlink_metadata().is_ok() {
+                std::fs::rename(from, to)
+                    .with_context(|| format!("move {} aside", from.display()))?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            // Both move aside or neither, so the Caskroom never holds half.
+            for (from, to) in moved {
+                let _ = std::fs::rename(to, from);
+            }
+            return Err(error);
         }
-        if from.symlink_metadata().is_ok() {
-            std::fs::rename(from, to).with_context(|| format!("move {} aside", from.display()))?;
-        }
+        moved.push((from, to));
     }
     let on_request = receipt
         .as_ref()
@@ -477,6 +529,10 @@ pub fn install(
     let paths = &config.paths;
     let token = prepared.token.as_str();
     crate::cellar::check_package_name(token)?;
+    let _lock = crate::install::package_lock(config, token, "cask")?;
+    recover_backups(paths, token);
+    // Ctrl-C waits until the new version is in place or the old one is back.
+    let _deferred = crate::interrupt::defer();
     let version = prepared.version();
     let work = work_dir(config)?;
     let temp = tempfile::Builder::new()
@@ -623,68 +679,72 @@ fn stage_and_install(
         skip_missing: false,
         upgrading: false,
     };
+    // Any error from the first artifact to the receipt undoes the artifacts
+    // installed so far, so a failed install leaves no app behind.
     let mut done: Vec<(&Artifact, bool)> = Vec::new();
-    for artifact in &prepared.artifacts {
-        match artifacts::install(&env, artifact) {
-            Ok(adopted) => done.push((artifact, adopted)),
-            Err(error) => {
-                let revert = Env {
-                    skip_missing: true,
-                    ..env
-                };
-                for (artifact, adopted) in done.iter().rev() {
-                    if !adopted && let Err(undo) = artifacts::uninstall(&revert, artifact) {
-                        ui::warn(&format!(
-                            "could not undo the {} artifact of {token}: {undo:#}",
-                            artifact.key
-                        ));
-                    }
-                }
-                return Err(error);
+    let result = (|| -> Result<()> {
+        for artifact in &prepared.artifacts {
+            let adopted = artifacts::install(&env, artifact)?;
+            done.push((artifact, adopted));
+        }
+        state::write_config(paths, token, &prepared.config)?;
+        let metadata = state::metadata_dir(paths, token);
+        if version == "latest" {
+            std::fs::write(metadata.join("LATEST_DOWNLOAD_SHA256"), &fetched.sha256)?;
+        }
+        let cask_dependencies: Vec<(String, String)> = prepared
+            .dependencies("cask")
+            .into_iter()
+            .map(|dep| {
+                let version = state::installed_version(paths, &dep).unwrap_or_default();
+                (dep, version)
+            })
+            .collect();
+        let formula_dependencies: Vec<(String, String)> = prepared
+            .dependencies("formula")
+            .into_iter()
+            .map(|dep| {
+                let version = crate::cellar::current_keg(paths, &dep)
+                    .map(|keg| keg.version)
+                    .unwrap_or_default();
+                (dep, version)
+            })
+            .collect();
+        let receipt = state::build_receipt(&state::ReceiptInput {
+            homebrew_version: &meta.homebrew_version,
+            tap: prepared
+                .record
+                .tap_string
+                .as_deref()
+                .unwrap_or("homebrew/cask"),
+            tap_git_head: meta.tap_git_head.as_deref(),
+            version,
+            source_path: &meta.source_path,
+            arch: config.platform.arch_name(),
+            macos_version: config.platform.macos_version,
+            installed_on_request: on_request,
+            artifacts: &prepared.artifacts,
+            cask_dependencies: &cask_dependencies,
+            formula_dependencies: &formula_dependencies,
+        });
+        state::write_json(&metadata.join("INSTALL_RECEIPT.json"), &receipt, true)
+    })();
+    if let Err(error) = result {
+        let revert = Env {
+            skip_missing: true,
+            ..env
+        };
+        for (artifact, adopted) in done.iter().rev() {
+            if !adopted && let Err(undo) = artifacts::uninstall(&revert, artifact) {
+                ui::warn(&format!(
+                    "could not undo the {} artifact of {token}: {undo:#}",
+                    artifact.key
+                ));
             }
         }
+        return Err(error);
     }
-    state::write_config(paths, token, &prepared.config)?;
-    let metadata = state::metadata_dir(paths, token);
-    if version == "latest" {
-        std::fs::write(metadata.join("LATEST_DOWNLOAD_SHA256"), &fetched.sha256)?;
-    }
-    let cask_dependencies: Vec<(String, String)> = prepared
-        .dependencies("cask")
-        .into_iter()
-        .map(|dep| {
-            let version = state::installed_version(paths, &dep).unwrap_or_default();
-            (dep, version)
-        })
-        .collect();
-    let formula_dependencies: Vec<(String, String)> = prepared
-        .dependencies("formula")
-        .into_iter()
-        .map(|dep| {
-            let version = crate::cellar::current_keg(paths, &dep)
-                .map(|keg| keg.version)
-                .unwrap_or_default();
-            (dep, version)
-        })
-        .collect();
-    let receipt = state::build_receipt(&state::ReceiptInput {
-        homebrew_version: &meta.homebrew_version,
-        tap: prepared
-            .record
-            .tap_string
-            .as_deref()
-            .unwrap_or("homebrew/cask"),
-        tap_git_head: meta.tap_git_head.as_deref(),
-        version,
-        source_path: &meta.source_path,
-        arch: config.platform.arch_name(),
-        macos_version: config.platform.macos_version,
-        installed_on_request: on_request,
-        artifacts: &prepared.artifacts,
-        cask_dependencies: &cask_dependencies,
-        formula_dependencies: &formula_dependencies,
-    });
-    state::write_json(&metadata.join("INSTALL_RECEIPT.json"), &receipt, true)
+    Ok(())
 }
 
 /// Reopen apps that were quit during an upgrade.
@@ -723,6 +783,8 @@ pub fn uninstall(
 ) -> Result<()> {
     crate::cellar::check_package_name(token)?;
     let paths = &config.paths;
+    let _lock = crate::install::package_lock(config, token, "cask")?;
+    recover_backups(paths, token);
     let installed = state::installed_version(paths, token);
     if installed.is_none() && !options.force {
         bail!("Cask '{token}' is not installed.");
@@ -806,13 +868,7 @@ pub fn uninstall(
     }
 }
 
-/// Greedy switches for `outdated` and `upgrade`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Greedy {
-    pub all: bool,
-    pub latest: bool,
-    pub auto_updates: bool,
-}
+pub use crate::outdated::Greedy;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutdatedCask {
@@ -1139,6 +1195,20 @@ mod tests {
             paths.caskroom.join("tool/2.0/tool")
         );
         assert!(!paths.caskroom.join("tool/3.0").exists());
+
+        // An upgrade stopped after moving 2.0 aside (a crash): the next run
+        // puts the backups back instead of calling the cask not installed.
+        let metadata = state::metadata_dir(paths, "tool");
+        for dir in [&paths.caskroom.join("tool"), &metadata] {
+            std::fs::rename(dir.join("2.0"), dir.join("2.0.upgrading")).unwrap();
+        }
+        assert_eq!(state::installed_version(paths, "tool"), None);
+        recover_backups(paths, "tool");
+        assert_eq!(
+            state::installed_version(paths, "tool").as_deref(),
+            Some("2.0")
+        );
+        assert!(!paths.caskroom.join("tool/2.0.upgrading").exists());
 
         // Uninstall finds the app through the saved config, not the flags.
         let plain = CaskOptions {

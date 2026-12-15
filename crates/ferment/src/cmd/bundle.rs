@@ -258,7 +258,13 @@ fn install(ctx: &mut Ctx, path: &Path, no_upgrade: bool) -> Result<u8> {
     // Installed ones are upgraded only when outdated: the plan skips current kegs.
     failures |= super::install::run_formulae(ctx, &formulae, Mode::Upgrade, &options)?;
     if !casks.is_empty() {
-        failures |= super::cask::install(ctx, &casks, &options, Mode::Install)?;
+        failures |= super::cask::install(
+            ctx,
+            &casks,
+            &options,
+            super::cask::env_options()?,
+            Mode::Install,
+        )?;
     }
     if failures != 0 {
         bail!("`fm bundle` failed! Fix the errors above and run it again");

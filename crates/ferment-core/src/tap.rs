@@ -1029,19 +1029,21 @@ fn pour_bottle(
         .map(|dep| dep.rsplit('/').next().unwrap_or(&dep).to_owned())
         .collect();
     let pairs = crate::relocate::replacements(config, &deps);
-    let candidates = crate::install::keg_relative(&staged.unpacked.candidates);
-    let changed = crate::relocate::relocate(
-        config,
-        &crate::relocate::KegRelocation {
-            keg: &staged.keg_dir,
-            name: &formula.name,
-            candidates: &candidates,
-            pairs: &pairs,
-            skip_linkage: crate::install::skips_linkage(config, cellar, staged.tab.as_ref()),
-            build_prefix: build_prefix
-                .map(|built| (built, config.paths.prefix.to_string_lossy().into_owned())),
-        },
-    )?;
+    let changed = match &staged.source {
+        crate::download::Source::Store { changed } => changed.clone(),
+        crate::download::Source::Unpacked(unpacked) => crate::relocate::relocate(
+            config,
+            &crate::relocate::KegRelocation {
+                keg: &staged.keg_dir,
+                name: &formula.name,
+                candidates: &crate::install::keg_relative(&unpacked.candidates),
+                pairs: &pairs,
+                skip_linkage: crate::install::skips_linkage(config, cellar, staged.tab.as_ref()),
+                build_prefix: build_prefix
+                    .map(|built| (built, config.paths.prefix.to_string_lossy().into_owned())),
+            },
+        )?,
+    };
     if let Some(parent) = keg.path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
@@ -1644,8 +1646,12 @@ pub fn install_formula(
                 config.paths.temp.display()
             )
         })?;
-    let _lock = crate::install::formula_lock(config, &formula.name)?;
+    let _lock = crate::install::package_lock(config, &formula.name, "formula")?;
     let keg = Keg::new(paths, &formula.name, &pkg_version);
+    // A reinstall sets the old keg aside below, so from here Ctrl-C waits
+    // until it is replaced or put back. A first install waits only from the
+    // receipt on (below), so a download or build can still be stopped.
+    let _deferred_reinstall = keg.path.exists().then(crate::interrupt::defer);
     // A reinstall: unlink the keg first, as brew does, and keep it aside
     // until the new one is built, so a failed download or build restores it.
     let was_linked =
@@ -1699,8 +1705,68 @@ pub fn install_formula(
             build_with_ruby_subset(config, formula, &version, &context).map(|()| None)
         }
     };
-    let changed_files = match built {
-        Ok(changed) => changed,
+    let _deferred = crate::interrupt::defer();
+    // The keg counts as installed once its receipt is written; until then
+    // any error restores the old keg, which is removed only after that.
+    let finished = built.and_then(|changed_files| -> Result<bool> {
+        let poured = changed_files.is_some();
+        std::fs::create_dir_all(keg.path.join(".brew"))?;
+        std::fs::copy(
+            &formula.file,
+            keg.path.join(".brew").join(format!("{}.rb", formula.name)),
+        )?;
+        // Same entry shape as core receipts, so brew's dependents checks read them.
+        let index = crate::store::open_index(config).ok();
+        let runtime_dependencies: Vec<Value> =
+            runtime_dependency_names(&formula.record, &config.platform)
+                .into_iter()
+                .map(|dep| {
+                    let found = index
+                        .as_ref()
+                        .and_then(|index| index.formula_id(&dep).map(|id| (index, id)));
+                    let Some((index, id)) = found else {
+                        return json!({"full_name": dep, "declared_directly": true});
+                    };
+                    json!({
+                        "full_name": dep,
+                        "version": index.formula_version(id),
+                        "revision": index.formula_revision(id),
+                        "bottle_rebuild": index.formula_rebuild(id),
+                        "pkg_version": index.formula_pkg_version(id),
+                        "declared_directly": true,
+                    })
+                })
+                .collect();
+        let receipt = json!({
+            "homebrew_version": format!("ferment {}", env!("CARGO_PKG_VERSION")),
+            "used_options": [],
+            "unused_options": [],
+            "built_as_bottle": poured,
+            "poured_from_bottle": poured,
+            "loaded_from_api": false,
+            "loaded_from_internal_api": false,
+            "installed_on_request": on_request,
+            "changed_files": changed_files.unwrap_or_default(),
+            "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            "source_modified_time": 0,
+            "compiler": "clang",
+            "aliases": [],
+            "runtime_dependencies": runtime_dependencies,
+            "source": {
+                "spec": "stable",
+                "versions": {"stable": version, "head": null, "version_scheme": 0, "compatibility_version": null},
+                "path": formula.file.to_string_lossy(),
+                "tap_git_head": null,
+                "tap": formula.tap.full(),
+            },
+            "arch": config.platform.arch_name(),
+            "built_on": {"os": if config.platform.is_macos() { "Macintosh" } else { "Linux" }},
+        });
+        crate::receipt::write(&keg.path, &receipt)?;
+        Ok(poured)
+    });
+    let poured = match finished {
+        Ok(poured) => poured,
         Err(error) => {
             let _ = crate::install::make_writable_and_remove(&keg.path);
             if replaced && std::fs::rename(&aside, &keg.path).is_ok() && was_linked {
@@ -1713,60 +1779,6 @@ pub fn install_formula(
     if replaced {
         let _ = crate::install::make_writable_and_remove(&aside);
     }
-    let poured = changed_files.is_some();
-    std::fs::create_dir_all(keg.path.join(".brew"))?;
-    std::fs::copy(
-        &formula.file,
-        keg.path.join(".brew").join(format!("{}.rb", formula.name)),
-    )?;
-    // Same entry shape as core receipts, so brew's dependents checks read them.
-    let index = crate::store::open_index(config).ok();
-    let runtime_dependencies: Vec<Value> =
-        runtime_dependency_names(&formula.record, &config.platform)
-            .into_iter()
-            .map(|dep| {
-                let found = index
-                    .as_ref()
-                    .and_then(|index| index.formula_id(&dep).map(|id| (index, id)));
-                let Some((index, id)) = found else {
-                    return json!({"full_name": dep, "declared_directly": true});
-                };
-                json!({
-                    "full_name": dep,
-                    "version": index.formula_version(id),
-                    "revision": index.formula_revision(id),
-                    "bottle_rebuild": index.formula_rebuild(id),
-                    "pkg_version": index.formula_pkg_version(id),
-                    "declared_directly": true,
-                })
-            })
-            .collect();
-    let receipt = json!({
-        "homebrew_version": format!("ferment {}", env!("CARGO_PKG_VERSION")),
-        "used_options": [],
-        "unused_options": [],
-        "built_as_bottle": poured,
-        "poured_from_bottle": poured,
-        "loaded_from_api": false,
-        "loaded_from_internal_api": false,
-        "installed_on_request": on_request,
-        "changed_files": changed_files.unwrap_or_default(),
-        "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
-        "source_modified_time": 0,
-        "compiler": "clang",
-        "aliases": [],
-        "runtime_dependencies": runtime_dependencies,
-        "source": {
-            "spec": "stable",
-            "versions": {"stable": version, "head": null, "version_scheme": 0, "compatibility_version": null},
-            "path": formula.file.to_string_lossy(),
-            "tap_git_head": null,
-            "tap": formula.tap.full(),
-        },
-        "arch": config.platform.arch_name(),
-        "built_on": {"os": if config.platform.is_macos() { "Macintosh" } else { "Linux" }},
-    });
-    crate::receipt::write(&keg.path, &receipt)?;
     if poured {
         crate::install::install_etc_var(config, &keg)?;
     }

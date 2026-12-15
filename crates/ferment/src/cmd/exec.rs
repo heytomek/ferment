@@ -122,10 +122,17 @@ fn run_with(
         .unwrap_or_default();
     let path = std::env::join_paths(entries.iter().cloned().chain(std::env::split_paths(&base)))
         .context("build PATH")?;
-    let error = std::process::Command::new(&program)
-        .args(rest)
-        .env("PATH", path)
-        .exec();
+    let mut command = std::process::Command::new(&program);
+    command.args(rest).env("PATH", path);
+    // Agent mode wraps the program's output in the envelope, so fm must
+    // outlive it instead of becoming it.
+    if ferment_core::ui::mode() == ferment_core::ui::Mode::Agent {
+        let status = command
+            .status()
+            .with_context(|| format!("run {}. Check that it is installed", program.display()))?;
+        return Ok(status.code().map_or(1, |code| code.clamp(0, 255) as u8));
+    }
+    let error = command.exec();
     Err(anyhow!("could not run {} ({error})", program.display()))
 }
 

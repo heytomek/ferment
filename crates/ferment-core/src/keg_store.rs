@@ -215,11 +215,16 @@ pub fn publish(config: &Config, key: &str, keg: &Path, sidecar: &Sidecar) -> Res
         return Ok(());
     }
     let staging = store.join(format!("{key}.tmp-{}", std::process::id()));
-    clone_tree(keg, &staging)?;
-    crate::store::write_atomic(
-        &store.join(format!("{key}.changed")),
-        &serde_json::to_vec(sidecar)?,
-    )?;
+    let staged = clone_tree(keg, &staging).and_then(|()| {
+        crate::store::write_atomic(
+            &store.join(format!("{key}.changed")),
+            &serde_json::to_vec(sidecar)?,
+        )
+    });
+    if let Err(error) = staged {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
     match fs::rename(&staging, &entry) {
         Ok(()) => Ok(()),
         // Another install published the same entry first.
@@ -247,8 +252,15 @@ pub fn stale(config: &Config, max_age: Duration) -> Vec<PathBuf> {
     for item in items.flatten() {
         let path = item.path();
         let name = item.file_name().to_string_lossy().into_owned();
-        if name.contains(".tmp-") || name.starts_with(".probe-") {
-            stale.push(path);
+        // `<key>.tmp-<pid>` and `.probe-<pid>...`, unless that process runs.
+        let writer = name
+            .split_once(".tmp-")
+            .map(|(_, pid)| pid)
+            .or_else(|| name.strip_prefix(".probe-"));
+        if let Some(pid) = writer {
+            if !crate::install::process_alive(pid) {
+                stale.push(path);
+            }
         } else if let Some(key) = name.strip_suffix(".changed") {
             // The sidecar's mtime is the entry's last use.
             let unused = fs::metadata(&path)

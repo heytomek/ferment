@@ -328,7 +328,12 @@ fn help_after_a_command_changes_nothing() {
     ] {
         let output = fixture.run(args);
         assert_eq!(output.status.code(), Some(0), "{args:?}");
-        assert!(stdout(&output).starts_with("Example usage:"), "{args:?}");
+        let help = format!("Usage: fm {}", args[0]);
+        let text = stdout(&output);
+        assert!(
+            text.starts_with(&help) || text.starts_with("Example usage:"),
+            "{args:?}: {text}"
+        );
     }
     assert!(fixture.prefix().join("Cellar/lonely/0.1").is_dir());
 }
@@ -358,4 +363,82 @@ fn uninstall_refuses_names_that_are_not_one_directory() {
     }
     assert!(fixture.prefix().join("Cellar/lonely/0.1").is_dir());
     assert!(fixture.prefix().join("Cellar").is_dir());
+}
+
+#[test]
+fn agent_mode_prints_one_json_line_for_success_and_failure() {
+    let fixture = Fixture::new();
+    fixture.keg("foo", "1.1", true, true, &["libbar"]);
+    fixture.keg("libbar", "2.0", true, false, &[]);
+    let envelope = |args: &[&str]| {
+        let output = fixture.run(args);
+        let text = stdout(&output);
+        assert_eq!(text.lines().count(), 1, "{args:?}: {text}");
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            value["meta"]["exit_code"].as_u64(),
+            output.status.code().map(|code| code as u64),
+            "{text}"
+        );
+        value
+    };
+
+    // A command with a JSON form gives that JSON as `data`.
+    let info = envelope(&["info", "--agent", "foo"]);
+    assert_eq!(info["ok"], true);
+    assert_eq!(info["data"]["formulae"][0]["name"], "foo");
+    let outdated = envelope(&["outdated", "--agent"]);
+    assert_eq!(outdated["data"]["formulae"][0]["name"], "foo");
+
+    // Other commands give their lines; FERMENT_AGENT works like --agent.
+    let output = Command::new(env!("CARGO_BIN_EXE_fm"))
+        .args(["list"])
+        .env_clear()
+        .env("HOME", fixture.root.join("home"))
+        .env("PATH", "/usr/bin:/bin")
+        .env("FERMENT_PREFIX", fixture.prefix())
+        .env("HOMEBREW_CACHE", fixture.root.join("cache"))
+        .env("FERMENT_BOTTLE_TAG", TAG)
+        .env("FERMENT_AGENT", "1")
+        .output()
+        .unwrap();
+    let list: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(list["data"]["lines"], serde_json::json!(["foo", "libbar"]));
+
+    let missing = envelope(&["install", "--agent", "nosuch"]);
+    assert_eq!(missing["ok"], false);
+    assert_eq!(missing["error"]["code"], "not_found");
+    assert_eq!(missing["meta"]["exit_code"], 4);
+    let invalid = envelope(&["--agent", "nosuchcommand"]);
+    assert_eq!(invalid["error"]["code"], "invalid");
+    assert_eq!(envelope(&["tui", "--agent"])["error"]["code"], "invalid");
+    assert_eq!(
+        envelope(&["reset", "--agent"])["error"]["code"],
+        "confirmation_required"
+    );
+}
+
+#[test]
+fn install_dry_run_writes_nothing_and_conflicting_flags_fail() {
+    let fixture = Fixture::new();
+    fixture.keg("foo", "1.2_1", true, false, &["libbar"]);
+    fixture.keg("libbar", "2.0", false, false, &[]);
+    let receipt = fixture
+        .prefix()
+        .join("Cellar/foo/1.2_1/INSTALL_RECEIPT.json");
+    let before = std::fs::read(&receipt).unwrap();
+    let output = fixture.run(&["install", "--dry-run", "foo"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    // Not marked as installed on request, and no opt link for libbar.
+    assert_eq!(std::fs::read(&receipt).unwrap(), before);
+    assert!(!fixture.prefix().join("opt/libbar").exists());
+
+    for flags in [
+        ["--ignore-dependencies", "--only-dependencies"],
+        ["--cask", "--formula"],
+    ] {
+        let output = fixture.run(&["install", flags[0], flags[1], "foo"]);
+        assert_eq!(output.status.code(), Some(1), "{flags:?}");
+        assert!(stderr(&output).contains("mutually exclusive"), "{flags:?}");
+    }
 }

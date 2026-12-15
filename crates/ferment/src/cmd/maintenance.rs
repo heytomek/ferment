@@ -94,15 +94,6 @@ pub fn update_if_needed(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     Ok(0)
 }
 
-/// Total bytes under a path (files and directories).
-fn size_of(path: &Path) -> u64 {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => cellar::disk_usage(path).1,
-        Ok(meta) => meta.len(),
-        Err(_) => 0,
-    }
-}
-
 struct Cleaner {
     dry_run: bool,
     freed: u64,
@@ -114,7 +105,10 @@ impl Cleaner {
         let (files, bytes) = if is_dir {
             cellar::disk_usage(path)
         } else {
-            (1, size_of(path))
+            (
+                1,
+                std::fs::symlink_metadata(path).map_or(0, |meta| meta.len()),
+            )
         };
         let detail = if is_dir {
             format!(" ({files} files, {})", cellar::disk_size(bytes))
@@ -182,8 +176,12 @@ fn stale_downloads(ctx: &Ctx, only: Option<&[String]>, max_age: Option<Duration>
     for entry in entries.flatten() {
         let path = entry.path();
         let file_name = entry.file_name().to_string_lossy().into_owned();
-        if file_name.ends_with(".incomplete") {
-            stale.push(path);
+        // `<file>.<pid>.incomplete`, unless that process still downloads it.
+        if let Some(rest) = file_name.strip_suffix(".incomplete") {
+            let pid = rest.rsplit('.').next().unwrap_or_default();
+            if !ferment_core::install::process_alive(pid) {
+                stale.push(path);
+            }
             continue;
         }
         let old = max_age.is_some_and(|max_age| {

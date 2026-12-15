@@ -36,6 +36,9 @@ ferment-rb = { path = "crates/ferment-rb", version = "0.1.0" }
 ferment-reloc = { path = "crates/ferment-reloc", version = "0.1.0" }
 filetime = "0.2"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+indicatif = { version = "0.18", default-features = false }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+crossterm = { version = "0.29", default-features = false, features = ["events"] }
 bytes = "1"
 futures-util = "0.3"
 jiff = { version = "1", default-features = false, features = ["std"] }
@@ -46,6 +49,7 @@ regex = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "system-proxy", "stream"] }
 self-replace = "1"
 semver = "1"
+signal-hook = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
 sha2 = "0.11"

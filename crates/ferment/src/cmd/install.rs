@@ -7,7 +7,7 @@ use ferment_core::cellar;
 use ferment_core::install::{self, InstallOptions, Mode};
 use ferment_core::ui;
 
-fn options(ctx: &Ctx, args: &mut Args) -> InstallOptions {
+fn options(ctx: &Ctx, args: &mut Args) -> Result<InstallOptions> {
     let mut options = InstallOptions {
         force: args.flag(&["--force", "-f"]),
         dry_run: args.flag(&["--dry-run", "-n"]),
@@ -22,24 +22,21 @@ fn options(ctx: &Ctx, args: &mut Args) -> InstallOptions {
         timings: ctx.debug,
         for_dependent: false,
     };
-    // Flags brew accepts that change nothing for a bottle install.
+    if options.ignore_dependencies && options.only_dependencies {
+        bail!(
+            "Invalid usage: Options --ignore-dependencies and --only-dependencies are mutually exclusive.\nUse --ignore-dependencies to install only the named packages, or --only-dependencies to install only their dependencies"
+        );
+    }
+    // Flags brew accepts that change nothing for a bottle install. The
+    // cask flags were taken by `cask::parse_flags` already.
     args.flag(&[
-        "--formula",
-        "--formulae",
         "-y",
         "--no-ask",
         "--ask",
         "--force-bottle",
         "--display-times",
-        "--no-quarantine",
-        "--quarantine",
-        "--adopt",
-        "--require-sha",
         "--keep-tmp",
         "--debug-symbols",
-        "--skip-cask-deps",
-        "--no-binaries",
-        "--binaries",
     ]);
     if args.flag(&[
         "--build-from-source",
@@ -57,7 +54,19 @@ fn options(ctx: &Ctx, args: &mut Args) -> InstallOptions {
         );
     }
     options.verbose |= args.verbose;
-    options
+    Ok(options)
+}
+
+/// `--cask` and `--formula`, which brew does not allow together.
+fn kind_flags(args: &mut Args) -> Result<(bool, bool)> {
+    let cask_only = args.flag(&["--cask", "--casks"]);
+    let formula_only = args.flag(&["--formula", "--formulae"]);
+    if cask_only && formula_only {
+        bail!(
+            "Invalid usage: Options --cask and --formula are mutually exclusive.\nUse one of them, or neither to let fm decide for each name"
+        );
+    }
+    Ok((cask_only, formula_only))
 }
 
 /// Split named arguments into formulae and casks. `--cask` forces casks;
@@ -260,8 +269,19 @@ pub(super) fn run_formulae(
         if options.for_dependent {
             continue;
         }
+        // An install stopped before its link step leaves the keg unlinked.
+        let unlinked = || {
+            ferment_core::cellar::linked_version(&config.paths, name).is_none()
+                && index.formula_id(name).is_some_and(|id| {
+                    index.formula_flags(id) & ferment_core::index::formula_flags::KEG_ONLY == 0
+                })
+        };
         if mode == Mode::Upgrade {
             ui::warn(&format!("{name} {version} already installed"));
+        } else if unlinked() {
+            ui::warn(&format!(
+                "{name} {version} is already installed, it's just not linked.\nTo link this version, run:\n  fm link {name}"
+            ));
         } else {
             ui::warn(&format!(
                 "{name} {version} is already installed and up-to-date.\nTo reinstall {version}, run:\n  fm reinstall {name}"
@@ -333,10 +353,9 @@ fn trust_named(ctx: &Ctx, names: &[String], cask_only: bool, formula_only: bool)
 }
 
 pub fn install(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
-    super::cask::parse_flags(args)?;
-    let cask_only = args.flag(&["--cask", "--casks"]);
-    let formula_only = args.flag(&["--formula", "--formulae"]);
-    let options = options(ctx, args);
+    let cask_flags = super::cask::parse_flags(args)?;
+    let (cask_only, formula_only) = kind_flags(args)?;
+    let options = options(ctx, args)?;
     let names = args.named()?;
     if names.is_empty() {
         bail!(
@@ -349,7 +368,7 @@ pub fn install(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let (formulae, casks) = split_kinds(ctx, &names, cask_only, formula_only)?;
     let mut code = run_formulae(ctx, &formulae, Mode::Install, &options)?;
     if !casks.is_empty() {
-        code |= super::cask::install(ctx, &casks, &options, Mode::Install)?;
+        code |= super::cask::install(ctx, &casks, &options, cask_flags, Mode::Install)?;
     }
     // brew's `global_post_install` (Linux `lib/ld.so` and GCC links) runs
     // after any install, not only bottle pours.
@@ -360,10 +379,9 @@ pub fn install(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 }
 
 pub fn reinstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
-    super::cask::parse_flags(args)?;
-    let cask_only = args.flag(&["--cask", "--casks"]);
-    let formula_only = args.flag(&["--formula", "--formulae"]);
-    let options = options(ctx, args);
+    let cask_flags = super::cask::parse_flags(args)?;
+    let (cask_only, formula_only) = kind_flags(args)?;
+    let options = options(ctx, args)?;
     let names = args.named()?;
     if names.is_empty() {
         bail!(
@@ -391,20 +409,19 @@ pub fn reinstall(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
     let mut code = run_formulae(ctx, &formulae, Mode::Reinstall, &options)?;
     if !casks.is_empty() {
-        code |= super::cask::install(ctx, &casks, &options, Mode::Reinstall)?;
+        code |= super::cask::install(ctx, &casks, &options, cask_flags, Mode::Reinstall)?;
     }
     Ok(code)
 }
 
 pub fn upgrade(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
-    super::cask::parse_flags(args)?;
-    let cask_only = args.flag(&["--cask", "--casks"]);
-    let formula_only = args.flag(&["--formula", "--formulae"]);
+    let cask_flags = super::cask::parse_flags(args)?;
+    let (cask_only, formula_only) = kind_flags(args)?;
     let greedy = args.flag(&["--greedy", "-g"]);
     let greedy_latest = args.flag(&["--greedy-latest"]);
     let greedy_auto = args.flag(&["--greedy-auto-updates"]);
-    args.flag(&["--no-quit", "--fetch-HEAD"]);
-    let options = options(ctx, args);
+    args.flag(&["--fetch-HEAD"]);
+    let options = options(ctx, args)?;
     let names = args.named()?;
     ferment_core::store::auto_update(&ctx.config);
     ctx.reload_index();
@@ -448,7 +465,7 @@ pub fn upgrade(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         code |= run_formulae(ctx, &formulae, Mode::Upgrade, &options)?;
     }
     if !casks.is_empty() {
-        code |= super::cask::install(ctx, &casks, &options, Mode::Upgrade)?;
+        code |= super::cask::install(ctx, &casks, &options, cask_flags, Mode::Upgrade)?;
     }
     // brew upgrades itself in `brew update`; ferment's `fm update` only
     // refreshes package data, so a full `fm upgrade` also upgrades ferment.

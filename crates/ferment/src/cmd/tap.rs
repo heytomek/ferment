@@ -147,11 +147,11 @@ fn trust_target(
     paths: &ferment_core::config::Paths,
     name: &str,
     kind: Option<trust::Kind>,
-) -> Result<(trust::Kind, Option<TapName>, String)> {
+) -> Result<(trust::Kind, TapName, String)> {
     if kind.is_none_or(|kind| kind == trust::Kind::Tap) && name.matches('/').count() == 1 {
         let tap = parse(name)?;
         let reference = trust::tap_reference(paths, &tap);
-        return Ok((trust::Kind::Tap, Some(tap), reference));
+        return Ok((trust::Kind::Tap, tap, reference));
     }
     let (tap, item) = tap::split_full_name(name).ok_or_else(|| {
         anyhow!("Invalid usage: Trust targets must be fully-qualified tap, formula, cask or command names. Use user/repo or user/repo/name")
@@ -175,7 +175,7 @@ fn trust_target(
         }
     };
     let entry = trust::item_entry(paths, &tap, &item);
-    Ok((kind, Some(tap), entry))
+    Ok((kind, tap, entry))
 }
 
 /// `trust [--json=v1] [--tap|--formula|--cask|--command] [name ...]`.
@@ -231,7 +231,7 @@ pub fn trust(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let paths = &ctx.config.paths;
     for name in named {
         let (kind, tap, entry) = trust_target(paths, &name, kind)?;
-        if kind == trust::Kind::Tap && tap.as_ref().is_some_and(TapName::is_official) {
+        if kind == trust::Kind::Tap && tap.is_official() {
             ferment_core::ui::say(format_args!("Official tap {entry} is always trusted."));
             continue;
         }
@@ -296,7 +296,7 @@ pub fn untrust(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     }
     for name in named {
         let (kind, tap, entry) = trust_target(paths, &name, kind)?;
-        if kind == trust::Kind::Tap && tap.as_ref().is_some_and(TapName::is_official) {
+        if kind == trust::Kind::Tap && tap.is_official() {
             ferment_core::ui::say(format_args!("Official tap {entry} is always trusted."));
             continue;
         }

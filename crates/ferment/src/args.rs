@@ -14,6 +14,8 @@ pub struct Args {
     pub debug: bool,
     pub quiet: bool,
     pub help: bool,
+    /// `--agent` or `FERMENT_AGENT`: one JSON envelope on stdout.
+    pub agent: bool,
 }
 
 impl Args {
@@ -29,6 +31,12 @@ impl Args {
             debug: std::env::var_os("HOMEBREW_DEBUG").is_some(),
             quiet: false,
             help: false,
+            agent: std::env::var("FERMENT_AGENT").is_ok_and(|value| {
+                !matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "" | "0" | "n" | "no" | "f" | "false" | "off"
+                )
+            }),
         };
         let mut rest_is_named = false;
         for arg in argv {
@@ -48,6 +56,7 @@ impl Args {
                 "--verbose" => args.verbose = true,
                 "--debug" => args.debug = true,
                 "--quiet" => args.quiet = true,
+                "--agent" => args.agent = true,
                 "--help" | "-h" => args.help = true,
                 "-v" if !args.command.is_empty() => args.verbose = true,
                 "-d" if !args.command.is_empty() => args.debug = true,
@@ -61,6 +70,30 @@ impl Args {
             }
         }
         args
+    }
+
+    /// Add an argument as if it had been typed, such as `--json=v2` for
+    /// agent mode.
+    pub fn push(&mut self, arg: &str) {
+        self.items.push(Some(arg.to_owned()));
+    }
+
+    /// Whether a flag (or `--flag=value`) was given, without consuming it.
+    pub fn has(&self, name: &str) -> bool {
+        let prefix = format!("{name}=");
+        self.items
+            .iter()
+            .flatten()
+            .any(|item| item == name || item.starts_with(&prefix))
+    }
+
+    /// The first argument that is not a flag, without consuming it.
+    pub fn first_named(&self) -> Option<&str> {
+        self.items
+            .iter()
+            .flatten()
+            .find(|item| !item.starts_with('-'))
+            .map(String::as_str)
     }
 
     /// Consume a boolean flag given by any of `names` (`--force`, `-f`).

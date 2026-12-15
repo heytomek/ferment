@@ -999,11 +999,6 @@ fn cleanup(ctx: &mut Ctx, sys: &System) -> Result<u8> {
         {
             continue;
         }
-        if label.is_some_and(|label| {
-            sys.manager == Manager::Launchd && jobs.labels.contains_key(&label)
-        }) {
-            continue;
-        }
         ui::say(format_args!(
             "Removing unused service file: {}",
             file.display()

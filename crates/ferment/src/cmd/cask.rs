@@ -9,19 +9,14 @@ use ferment_core::cask::{self, CaskOptions, fetch, state};
 use ferment_core::install::{InstallOptions, Mode};
 use ferment_core::ui;
 use serde_json::Map;
-use std::sync::OnceLock;
-
-/// Cask flags parsed by [`parse_flags`] for this process.
-static FLAGS: OnceLock<CaskOptions> = OnceLock::new();
 
 /// Consume the cask-only flags (`--appdir=`, `--fontdir=`, `--language=`,
 /// `--require-sha`, `--[no-]binaries`, `--[no-]quarantine`, `--adopt`,
 /// `--skip-cask-deps`, `--zap`, `--no-quit`) and read `HOMEBREW_CASK_OPTS`.
 /// Call it before the generic install options are parsed.
-pub fn parse_flags(args: &mut Args) -> Result<()> {
+pub fn parse_flags(args: &mut Args) -> Result<CaskOptions> {
     let home = cask::home();
-    let mut options = CaskOptions::default();
-    cask::apply_env_opts(&mut options, &home)?;
+    let mut options = env_options()?;
     let mut explicit = Map::new();
     for (key, _) in cask::DIRS {
         let flag = cask::dir_flag(key);
@@ -55,29 +50,16 @@ pub fn parse_flags(args: &mut Args) -> Result<()> {
     options.zap = args.flag(&["--zap"]);
     options.no_quit =
         args.flag(&["--no-quit"]) || std::env::var_os("HOMEBREW_NO_UPGRADE_QUIT_CASKS").is_some();
-    let _ = FLAGS.set(options);
-    Ok(())
+    Ok(options)
 }
 
-/// The cask options for this run: parsed flags (or just the environment)
-/// plus the generic install flags.
-fn cask_options(options: Option<&InstallOptions>) -> Result<CaskOptions> {
-    let mut cask_options = match FLAGS.get() {
-        Some(parsed) => parsed.clone(),
-        None => {
-            let mut fresh = CaskOptions::default();
-            cask::apply_env_opts(&mut fresh, &cask::home())?;
-            fresh
-        }
-    };
-    cask_options.run_scripts = std::env::var_os("FERMENT_CASK_NO_SCRIPTS").is_none();
-    if let Some(options) = options {
-        cask_options.force = options.force;
-        cask_options.dry_run = options.dry_run;
-        cask_options.verbose = options.verbose;
-        cask_options.quiet = options.quiet;
-    }
-    Ok(cask_options)
+/// The cask options from `HOMEBREW_CASK_OPTS` alone, for commands without
+/// cask flags (`bundle`, `uninstall`).
+pub fn env_options() -> Result<CaskOptions> {
+    let mut options = CaskOptions::default();
+    cask::apply_env_opts(&mut options, &cask::home())?;
+    options.run_scripts = std::env::var_os("FERMENT_CASK_NO_SCRIPTS").is_none();
+    Ok(options)
 }
 
 /// One cask to install, with its action and whether it was named.
@@ -92,9 +74,13 @@ pub fn install(
     ctx: &mut Ctx,
     tokens: &[String],
     options: &InstallOptions,
+    mut cask_options: CaskOptions,
     mode: Mode,
 ) -> Result<u8> {
-    let cask_options = cask_options(Some(options))?;
+    cask_options.force = options.force;
+    cask_options.dry_run = options.dry_run;
+    cask_options.verbose = options.verbose;
+    cask_options.quiet = options.quiet;
     if cask_options.adopt && cask_options.force {
         bail!(
             "Options --adopt and --force are mutually exclusive. Use --adopt to keep an existing app, or --force to replace it"
@@ -191,6 +177,8 @@ pub fn install(
             let current = prepared.version().to_owned();
             let action = match (mode, &installed) {
                 (_, Some(_)) if !named => None,
+                // A missing dependency is installed, also by an upgrade.
+                (_, None) if !named => Some(Action::Install),
                 (Mode::Install, None) | (Mode::Reinstall, None) => Some(Action::Install),
                 (Mode::Reinstall, Some(_)) => Some(Action::Reinstall),
                 (Mode::Upgrade, None) => {
@@ -262,11 +250,24 @@ pub fn install(
                     cask_deps.join(", ")
                 ));
             } else if !cask_deps.is_empty() {
+                // Back after its dependencies, and some are still missing:
+                // they failed (errors above) or need this cask themselves.
+                // Only this cask stops; the others go on.
                 if waiting.contains(&canonical) {
-                    bail!(
-                        "Cask '{canonical}' depends on itself through {}. Report it to the cask's maintainers",
-                        cask_deps.join(", ")
-                    );
+                    let deps = cask_deps.join(", ");
+                    if cask_deps.iter().any(|dep| waiting.contains(dep)) {
+                        ui::error(&format!(
+                            "Cask '{canonical}' depends on itself through {deps}. Report it to the cask's maintainers"
+                        ));
+                    } else {
+                        ui::error(&format!(
+                            "Cask '{canonical}' was not installed because its cask dependencies failed: {deps}. Fix the errors above and try again"
+                        ));
+                    }
+                    // Reported: casks that need it see a failed dependency.
+                    waiting.retain(|item| *item != canonical);
+                    code = 1;
+                    continue;
                 }
                 // Revisit this cask after its dependencies.
                 waiting.push(canonical.clone());
@@ -480,7 +481,7 @@ pub fn uninstall(
     zap: bool,
     dry_run: bool,
 ) -> Result<u8> {
-    let mut options = cask_options(None)?;
+    let mut options = env_options()?;
     options.force = force;
     options.dry_run = dry_run;
     let config = ctx.config.clone();

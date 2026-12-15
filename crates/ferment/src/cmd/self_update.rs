@@ -6,7 +6,6 @@ use super::Ctx;
 use crate::args::Args;
 use anyhow::{Context as _, Result, bail};
 use ferment_core::ui;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 const REPOSITORY: &str = "racetozero/ferment";
@@ -107,16 +106,6 @@ pub fn self_update(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
             "`fm self-update` is disabled in debug builds. Install a release build, or pass --force to replace this binary anyway"
         );
     }
-    if let Some(command) = std::env::var("FERMENT_SELF_UPDATE_COMMAND")
-        .ok()
-        .filter(|command| !command.trim().is_empty())
-    {
-        let parts: Vec<&str> = command.split_whitespace().collect();
-        let status = std::process::Command::new(parts[0]).args(&parts[1..]).status().with_context(|| {
-            format!("run FERMENT_SELF_UPDATE_COMMAND (`{command}`). Check that `{}` is installed and on PATH", parts[0])
-        })?;
-        return Ok(u8::from(!status.success()));
-    }
     if let Some(keg) = installed_by_package_manager() {
         bail!(
             "ferment at {} was installed by a package manager, so `fm self-update` will not replace it.\nRun `fm upgrade {TAP_FORMULA}` instead",
@@ -145,7 +134,12 @@ pub fn self_update(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         println!("ferment {current} is up to date.");
         return Ok(0);
     }
-    install_release(ctx, &runtime, &client, &releases, &current, &target)
+    // The packages are upgraded already; a failed ferment update is reported
+    // but does not turn their upgrade into an error.
+    install_release(ctx, &runtime, &client, &releases, &current, &target).or_else(|error| {
+        ui::error(&format!("ferment was not updated: {error:#}"));
+        Ok(1)
+    })
 }
 
 fn releases_url() -> String {
@@ -187,7 +181,12 @@ pub fn upgrade_self(ctx: &mut Ctx, dry_run: bool) -> Result<u8> {
         println!("Would upgrade ferment {current} -> {target}");
         return Ok(0);
     }
-    install_release(ctx, &runtime, &client, &releases, &current, &target)
+    // The packages are upgraded already; a failed ferment update is reported
+    // but does not turn their upgrade into an error.
+    install_release(ctx, &runtime, &client, &releases, &current, &target).or_else(|error| {
+        ui::error(&format!("ferment was not updated: {error:#}"));
+        Ok(1)
+    })
 }
 
 /// Download the release archive for this platform, verify its checksum, and
@@ -254,6 +253,19 @@ fn install_release(
         .find(|path| path.is_file())
     };
     let exe = std::env::current_exe().context("find the running ferment binary")?;
+    // `self_replace` follows a link without resolving a relative target, so
+    // through `brew` (an `fm install-alias` link) it could replace another file.
+    if exe
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        let real = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
+        bail!(
+            "{} is a link, and self-update replaces only the binary it runs as.\nRun `{} self-update` instead",
+            exe.display(),
+            real.display()
+        );
+    }
     let running_name = exe
         .file_name()
         .and_then(|name| name.to_str())
@@ -262,31 +274,55 @@ fn install_release(
     let new_running = find(&running_name)
         .with_context(|| format!("{archive} does not contain {running_name}"))?;
     // Check that the new binary runs on this system before replacing anything.
-    let mut probe = String::new();
     std::process::Command::new(&new_running)
         .arg("--version")
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .and_then(|output| output.stdout.as_slice().read_to_string(&mut probe).ok())
         .with_context(|| {
             format!(
                 "the downloaded {running_name} does not run on this system; nothing was replaced"
             )
         })?;
-    self_replace::self_replace(&new_running).context("replace the running ferment binary")?;
-    // Replace the sibling binary (`ferment` next to `fm`, or the reverse).
+    // Stage the sibling binary (`ferment` next to `fm`, or the reverse)
+    // before anything is replaced, so a failure leaves both at the old
+    // version instead of one old and one new.
+    let mut staged = Vec::new();
     for sibling in ["fm", "ferment"] {
-        if sibling == running_name {
+        let installed = exe.with_file_name(sibling);
+        if sibling == running_name || !installed.exists() {
             continue;
         }
-        let installed = exe.with_file_name(sibling);
-        if let (true, Some(new)) = (installed.exists(), find(sibling)) {
-            let temp = installed.with_file_name(format!(".{sibling}.update"));
-            std::fs::copy(&new, &temp).with_context(|| format!("stage {}", installed.display()))?;
-            std::fs::rename(&temp, &installed)
-                .with_context(|| format!("replace {}", installed.display()))?;
+        let Some(new) = find(sibling) else { continue };
+        let temp = installed.with_file_name(format!(".{sibling}.update"));
+        if let Err(error) = std::fs::copy(&new, &temp) {
+            let _ = std::fs::remove_file(&temp);
+            for (temp, _) in &staged {
+                let _ = std::fs::remove_file(temp);
+            }
+            return Err(error).with_context(|| {
+                format!(
+                    "stage {}; nothing was replaced. Check that you can write to {}",
+                    installed.display(),
+                    exe.parent().unwrap_or(&exe).display()
+                )
+            });
         }
+        staged.push((temp, installed));
+    }
+    if let Err(error) = self_replace::self_replace(&new_running) {
+        for (temp, _) in &staged {
+            let _ = std::fs::remove_file(temp);
+        }
+        return Err(error).context("replace the running ferment binary; nothing was replaced");
+    }
+    for (temp, installed) in staged {
+        std::fs::rename(&temp, &installed).with_context(|| {
+            format!(
+                "replace {}. Run `fm self-update --force` to finish the update",
+                installed.display()
+            )
+        })?;
     }
     let _ = std::fs::remove_file(version_cache(ctx));
     println!("Updated ferment {current} -> {target}.");

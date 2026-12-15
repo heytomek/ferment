@@ -50,6 +50,9 @@ impl SysCommand {
             argv.extend(["/usr/bin/sudo", "-u", "root"].map(str::to_owned));
             if std::env::var_os("SUDO_ASKPASS").is_some() {
                 argv.push("-A".into());
+            } else if crate::ui::mode() == crate::ui::Mode::Agent {
+                // Agent mode never prompts: fail at once when sudo needs a password.
+                argv.push("-n".into());
             }
             argv.push("-E".into());
             argv.extend(self.env.iter().map(|(key, value)| format!("{key}={value}")));

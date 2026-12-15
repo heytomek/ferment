@@ -47,13 +47,21 @@ pub struct BottleJob {
 pub struct Staged {
     /// `staging/<name>/<pkg_version>`
     pub keg_dir: PathBuf,
-    pub unpacked: Unpacked,
+    pub source: Source,
     /// The `sh.brew.tab` JSON from the manifest, when it was fetched.
     pub tab: Option<serde_json::Value>,
     pub cache_path: PathBuf,
-    /// Set when the keg was cloned from the keg store: it is already
-    /// relocated, and these are the files relocation changed.
-    pub from_store: Option<Vec<String>>,
+}
+
+/// Where a staged keg came from, which decides whether it still needs
+/// relocation.
+#[derive(Debug)]
+pub enum Source {
+    /// Unpacked from the bottle: relocate the candidate files.
+    Unpacked(Unpacked),
+    /// Cloned from the keg store: already relocated; these are the files
+    /// relocation changed.
+    Store { changed: Vec<String> },
 }
 
 /// The image name for a formula: `openssl@3` → `openssl/3`, `gtk+3` → `gtkx3`.
@@ -221,10 +229,11 @@ fn fetch_cached(config: &Config, job: &BottleJob, staging: &Path) -> Option<Stag
             Ok(()) => {
                 return Some(Staged {
                     keg_dir,
-                    unpacked: Unpacked::default(),
+                    source: Source::Store {
+                        changed: sidecar.changed,
+                    },
                     tab,
                     cache_path: cache_file,
-                    from_store: Some(sidecar.changed),
                 });
             }
             Err(_) => {
@@ -248,10 +257,9 @@ fn fetch_cached(config: &Config, job: &BottleJob, staging: &Path) -> Option<Stag
             cache_symlink(config, job, &cache_file);
             Some(Staged {
                 keg_dir,
-                unpacked,
+                source: Source::Unpacked(unpacked),
                 tab,
                 cache_path: cache_file,
-                from_store: None,
             })
         }
         Err(_) => {
@@ -313,6 +321,7 @@ async fn fetch_one(
     config: Arc<Config>,
     job: BottleJob,
     staging: PathBuf,
+    bars: Arc<crate::progress::Bars>,
 ) -> Result<Staged> {
     let tab_task = job.manifest.clone().map(|(url, sha, file_name)| {
         let (client, config) = (client.clone(), config.clone());
@@ -355,10 +364,9 @@ async fn fetch_one(
                 };
                 return Ok(Staged {
                     keg_dir,
-                    unpacked,
+                    source: Source::Unpacked(unpacked),
                     tab,
                     cache_path: cache_file,
-                    from_store: None,
                 });
             }
             Err(_) => {
@@ -380,7 +388,9 @@ async fn fetch_one(
             if attempt > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(250 << attempt)).await;
             }
-            match download_and_unpack(&client, url, &job, &cache_file, &staging, &needles).await {
+            match download_and_unpack(&client, url, &job, &cache_file, &staging, &needles, &bars)
+                .await
+            {
                 Ok((unpacked, _bytes)) => {
                     cache_symlink(&config, &job, &cache_file);
                     let tab = match tab_task {
@@ -389,10 +399,9 @@ async fn fetch_one(
                     };
                     return Ok(Staged {
                         keg_dir,
-                        unpacked,
+                        source: Source::Unpacked(unpacked),
                         tab,
                         cache_path: cache_file,
-                        from_store: None,
                     });
                 }
                 Err(DownloadError::Fatal(error)) => {
@@ -418,6 +427,7 @@ async fn download_and_unpack(
     cache_file: &Path,
     staging: &Path,
     needles: &[Vec<u8>],
+    bars: &crate::progress::Bars,
 ) -> Result<(Unpacked, u64), DownloadError> {
     let mut request = client.get(url);
     if url.contains("ghcr.io")
@@ -455,7 +465,10 @@ async fn download_and_unpack(
         needles.to_vec(),
         job.name.clone(),
     );
-    let worker = tokio::task::spawn_blocking(move || -> Result<(Unpacked, u64)> {
+    // The worker decides what a failure means: a changed file is retried,
+    // anything else (a broken archive, a full disk) is not. A failed stream
+    // is retried below.
+    let worker = tokio::task::spawn_blocking(move || -> Result<(Unpacked, u64), DownloadError> {
         let refs: Vec<&[u8]> = needles_owned.iter().map(Vec::as_slice).collect();
         let mut reader = HashingReader::new(
             ChannelReader {
@@ -471,57 +484,55 @@ async fn download_and_unpack(
             true,
         );
         let bytes = reader.bytes;
-        let (actual, _) = reader.finish().context("finish reading the download")?;
-        let unpacked = unpacked?;
+        let (actual, _) = reader
+            .finish()
+            .context("finish reading the download")
+            .map_err(DownloadError::Fatal)?;
         if actual != sha {
             let _ = std::fs::remove_dir_all(root.join(&name));
-            bail!(
+            return Err(DownloadError::Retry(anyhow!(
                 "the download of {name} has sha256 {actual}, expected {sha}. The file was changed in transit; try again, or check your proxy"
-            );
+            )));
         }
-        Ok((unpacked, bytes))
+        Ok((unpacked.map_err(DownloadError::Fatal)?, bytes))
     });
 
+    let bar = bars.add(&job.name, response.content_length());
     let mut stream = response.bytes_stream();
-    let mut send_failed = false;
+    let mut stream_failed = false;
     while let Some(chunk) = stream.next().await {
-        let item = chunk.map_err(|error| error.to_string());
-        let is_err = item.is_err();
-        // A closed channel means the worker stopped on an error; keep its error.
-        if sender.send(item).await.is_err() {
-            send_failed = true;
-            break;
+        if let Ok(bytes) = &chunk {
+            bar.inc(bytes.len());
         }
-        if is_err {
+        let item = chunk.map_err(|error| error.to_string());
+        stream_failed = item.is_err();
+        // A closed channel means the worker stopped on an error; keep its error.
+        if sender.send(item).await.is_err() || stream_failed {
             break;
         }
     }
     drop(sender);
+    drop(bar);
     let result = worker
         .await
         .map_err(|error| DownloadError::Fatal(anyhow!("unpack worker stopped: {error}")))?;
+    let result = result.and_then(|done| {
+        std::fs::rename(&incomplete, cache_file).map_err(|error| {
+            DownloadError::Fatal(anyhow!(
+                "move the download into {}: {error}",
+                cache_file.display()
+            ))
+        })?;
+        Ok(done)
+    });
     match result {
-        Ok(done) => {
-            std::fs::rename(&incomplete, cache_file).map_err(|error| {
-                DownloadError::Fatal(anyhow!(
-                    "move the download into {}: {error}",
-                    cache_file.display()
-                ))
-            })?;
-            Ok(done)
-        }
+        Ok(done) => Ok(done),
         Err(error) => {
             let _ = std::fs::remove_file(&incomplete);
             let _ = std::fs::remove_dir_all(staging.join(&job.name));
-            let retry = send_failed
-                || error.to_string().contains("sha256")
-                || error
-                    .chain()
-                    .any(|cause| cause.downcast_ref::<io::Error>().is_some());
-            Err(if retry {
-                DownloadError::Retry(error)
-            } else {
-                DownloadError::Fatal(error)
+            Err(match error {
+                DownloadError::Fatal(error) if stream_failed => DownloadError::Retry(error),
+                other => other,
             })
         }
     }
@@ -538,23 +549,28 @@ pub async fn fetch_all(
     let client = crate::http::client()?;
     let config = Arc::new(config.clone());
     let semaphore = Arc::new(tokio::sync::Semaphore::new(CONCURRENCY));
+    let bars = Arc::new(crate::progress::Bars::start());
     let mut tasks = futures_util::stream::FuturesUnordered::new();
     for (position, job) in jobs.iter().cloned().enumerate() {
-        let (client, config, staging, semaphore) = (
+        let (client, config, staging, semaphore, bars) = (
             client.clone(),
             config.clone(),
             staging.to_path_buf(),
             semaphore.clone(),
+            bars.clone(),
         );
         tasks.push(tokio::spawn(async move {
             let _permit = semaphore.acquire_owned().await;
-            (position, fetch_one(client, config, job, staging).await)
+            (
+                position,
+                fetch_one(client, config, job, staging, bars).await,
+            )
         }));
     }
     let mut results: Vec<Option<Result<Staged>>> = (0..jobs.len()).map(|_| None).collect();
     while let Some(joined) = tasks.next().await {
         let (position, result) = joined.context("a download task stopped unexpectedly")?;
-        on_done(&jobs[position], &result);
+        bars.suspend(|| on_done(&jobs[position], &result));
         results[position] = Some(result);
     }
     Ok(results

@@ -521,18 +521,23 @@ pub fn link(paths: &Paths, keg: &Keg, options: LinkOptions) -> Result<LinkReport
         }
         Ok(())
     })();
+    // The record is part of the link: without it the next upgrade would not
+    // unlink this keg first, so a failure to write it also rolls back.
+    let result = result.and_then(|()| {
+        if options.dry_run {
+            return Ok(());
+        }
+        let linked = paths.linked();
+        std::fs::create_dir_all(&linked).with_context(|| format!("create {}", linked.display()))?;
+        let _ = std::fs::remove_file(&record);
+        std::os::unix::fs::symlink(relative_path(&linked, &keg.path), &record)
+            .with_context(|| format!("create {}", record.display()))
+    });
     if let Err(error) = result {
         if !options.dry_run {
             let _ = unlink(paths, keg, false);
         }
         return Err(error);
-    }
-    if !options.dry_run {
-        let linked = paths.linked();
-        std::fs::create_dir_all(&linked).with_context(|| format!("create {}", linked.display()))?;
-        let _ = std::fs::remove_file(&record);
-        std::os::unix::fs::symlink(relative_path(&linked, &keg.path), &record)
-            .with_context(|| format!("create {}", record.display()))?;
     }
     Ok(linker.report)
 }
