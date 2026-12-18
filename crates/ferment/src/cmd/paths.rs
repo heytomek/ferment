@@ -362,19 +362,21 @@ pub fn shellenv(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
     let shell = match named.first() {
         Some(shell) => shell.clone(),
         None => {
-            let parent = std::process::Command::new("/bin/ps")
-                .args([
-                    "-p",
-                    &std::os::unix::process::parent_id().to_string(),
-                    "-c",
-                    "-o",
-                    "comm=",
-                ])
-                .stderr(std::process::Stdio::null())
-                .output()
-                .ok()
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-                .unwrap_or_default();
+            let ppid = std::os::unix::process::parent_id();
+            // Minimal Linux systems have no `ps` (procps), but always /proc.
+            let parent = if cfg!(target_os = "macos") {
+                std::process::Command::new("/bin/ps")
+                    .args(["-p", &ppid.to_string(), "-c", "-o", "comm="])
+                    .stderr(std::process::Stdio::null())
+                    .output()
+                    .ok()
+                    .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+                    .unwrap_or_default()
+            } else {
+                std::fs::read_to_string(format!("/proc/{ppid}/comm"))
+                    .map(|comm| comm.trim().to_owned())
+                    .unwrap_or_default()
+            };
             if parent.is_empty() {
                 std::env::var("SHELL")
                     .unwrap_or_default()

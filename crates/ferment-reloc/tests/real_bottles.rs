@@ -177,8 +177,8 @@ fn pcre2_bottle_runs_after_relocation() {
 }
 
 #[test]
-#[ignore = "needs the Xcode command line tools (cc, install_name_tool)"]
-fn header_padding_limit_falls_back_to_install_name_tool() {
+#[ignore = "needs the Xcode command line tools (cc)"]
+fn header_padding_limit_grows_natively_then_refuses() {
     let (_tmp, work) = work_dir("headerpad");
     let lib = work.join("libt.dylib");
     fs::write(work.join("t.c"), "int f(void) { return 42; }\n").unwrap();
@@ -242,13 +242,10 @@ fn header_padding_limit_falls_back_to_install_name_tool() {
         "{id}"
     );
 
-    // Far too long: native growth refuses, install_name_tool hits the same limit.
+    // Far too long: native growth refuses (install_name_tool hits the same limit).
     let long = format!("/{}", "x".repeat(150));
     let err = relocate_macho_file(&tight, &repl(&long)).unwrap_err();
     println!("{err}");
     let msg = err.to_string();
-    assert!(
-        msg.contains("install_name_tool") && msg.contains("headerpad"),
-        "{msg}"
-    );
+    assert!(msg.contains("headerpad"), "{msg}");
 }

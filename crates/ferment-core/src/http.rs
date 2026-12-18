@@ -35,16 +35,9 @@ fn extra_ca_bundles() -> Vec<(&'static str, std::ffi::OsString, Vec<u8>)> {
         .collect()
 }
 
-/// Build the client every network operation shares, so connections and TLS
-/// sessions are reused across bottles from the same host.
-pub fn client() -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .connect_timeout(Duration::from_secs(30))
-        .read_timeout(Duration::from_secs(60))
-        .pool_max_idle_per_host(16)
-        .tcp_nodelay(true);
-
+/// The certificates of the bundles in [`EXTRA_CA_ENV`], which HTTPS
+/// clients trust in addition to the OS trust store.
+pub(crate) fn extra_certificates() -> Vec<reqwest::Certificate> {
     let mut extra = Vec::new();
     for (var, path, pem) in extra_ca_bundles() {
         match reqwest::Certificate::from_pem_bundle(&pem) {
@@ -57,6 +50,20 @@ pub fn client() -> Result<reqwest::Client> {
             }
         }
     }
+    extra
+}
+
+/// Build the client every network operation shares, so connections and TLS
+/// sessions are reused across bottles from the same host.
+pub fn client() -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .pool_max_idle_per_host(16)
+        .tcp_nodelay(true);
+
+    let extra = extra_certificates();
     if !extra.is_empty() {
         builder = builder.tls_certs_merge(extra);
     }

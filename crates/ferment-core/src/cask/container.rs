@@ -2,7 +2,8 @@
 //!
 //! The container kind comes from an explicit `container type:`, else from
 //! magic bytes, else from the extension, like brew's `UnpackStrategy.detect`.
-//! Zip uses `unzip` (or `ditto` for archives with AppleDouble entries), tar
+//! On macOS zip uses `unzip` (or `ditto` for archives with AppleDouble
+//! entries); elsewhere it is extracted natively. Tar
 //! uses the system `tar`, disk images are attached read-only with `hdiutil`
 //! and copied with `ditto`. When an archive holds exactly one file that is
 //! itself an archive, that file is extracted too (`extract_nestedly`).
@@ -263,6 +264,19 @@ pub fn extract(path: &Path, dest: &Path, kind: Kind, work: &Path) -> Result<()> 
             std::fs::copy(path, &target)
                 .with_context(|| format!("copy {} to {}", path.display(), target.display()))?;
         }
+        // Linux has no `ditto` and need not have `unzip` (brew installs one
+        // as a dependency there), so extract natively, as tap sources do.
+        Kind::Zip if !cfg!(target_os = "macos") => {
+            let file =
+                std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+            zip::ZipArchive::new(file)
+                .and_then(|mut zip| zip.extract(dest))
+                .with_context(|| {
+                    format!(
+                        "extract the zip archive {name}. The download may be damaged; delete it with `fm cleanup` and try again"
+                    )
+                })?;
+        }
         Kind::Zip => {
             // AppleDouble entries (`__MACOSX/`, `._x`) carry resource forks and
             // extended attributes that only ditto restores; ditto also reads
@@ -294,6 +308,8 @@ pub fn extract(path: &Path, dest: &Path, kind: Kind, work: &Path) -> Result<()> 
                 )?;
             }
         }
+        // Linux need not have the xz, bzip2 or zstd programs tar runs.
+        Kind::Tar if !cfg!(target_os = "macos") => crate::unpack::extract_tar(path, dest)?,
         Kind::Tar => {
             run(
                 Command::new("/usr/bin/tar")
@@ -716,6 +732,38 @@ mod tests {
         let dest = dir.path().join("staged2");
         stage(&archive, &dest, None, &work).unwrap();
         assert_eq!(std::fs::read(dest.join("pkg/bin/tool")).unwrap(), b"abc");
+    }
+
+    /// A zip stages on every platform (unzip on macOS, natively elsewhere)
+    /// and keeps the executable bit and symlinks a cask binary needs.
+    #[test]
+    fn zip_keeps_modes_and_symlinks() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join(format!("{}--tool.zip", "c".repeat(64)));
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(0o755);
+        writer.start_file("bin/tool", options).unwrap();
+        writer.write_all(b"#!/bin/sh\n").unwrap();
+        writer.add_symlink("tool", "bin/tool", options).unwrap();
+        writer.finish().unwrap();
+        assert_eq!(detect(&archive, None).unwrap(), Kind::Zip);
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let dest = dir.path().join("staged");
+        stage(&archive, &dest, None, &work).unwrap();
+        let mode = std::fs::metadata(dest.join("bin/tool"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "the executable bit was lost");
+        assert_eq!(
+            std::fs::read_link(dest.join("tool")).unwrap(),
+            Path::new("bin/tool")
+        );
     }
 
     #[test]

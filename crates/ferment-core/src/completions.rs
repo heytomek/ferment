@@ -6,7 +6,6 @@ use crate::config::Paths;
 use crate::tap::TapName;
 use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// `(tap subdirectory, prefix directory)` for each shell.
 const COMPLETIONS: [(&str, &str); 3] = [
@@ -20,14 +19,8 @@ const COMPLETIONS: [(&str, &str); 3] = [
 /// `<prefix>/var/homebrew/settings`, one `key=value` per line.
 pub fn setting(paths: &Paths, key: &str) -> Option<String> {
     if paths.repository.join(".git/config").exists() {
-        let output = Command::new("git")
-            .args(["-C"])
-            .arg(&paths.repository)
-            .args(["config", "--get", &format!("homebrew.{key}")])
-            .output()
-            .ok()?;
-        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        return (!value.is_empty()).then_some(value);
+        return crate::git::config_get(&paths.repository, &format!("homebrew.{key}"))
+            .filter(|value| !value.is_empty());
     }
     let text = std::fs::read_to_string(settings_file(paths)).ok()?;
     text.lines()
@@ -45,17 +38,7 @@ pub fn set_setting(paths: &Paths, key: &str, value: &str) -> Result<()> {
         return Ok(());
     }
     if paths.repository.join(".git/config").exists() {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(&paths.repository)
-            .args(["config", "--replace-all", &format!("homebrew.{key}"), value])
-            .status()
-            .context("run git config. Install git and try again")?;
-        anyhow::ensure!(
-            status.success(),
-            "git config homebrew.{key} failed ({status})"
-        );
-        return Ok(());
+        return crate::git::config_set(&paths.repository, &format!("homebrew.{key}"), value);
     }
     let file = settings_file(paths);
     let mut lines: Vec<String> = std::fs::read_to_string(&file)

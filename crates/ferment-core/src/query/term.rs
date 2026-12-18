@@ -11,7 +11,8 @@ pub fn stdout_is_tty() -> bool {
 }
 
 /// Terminal width as brew finds it: `COLUMNS`, then `stty size` on the
-/// inherited standard input, then `tput cols`, then 80.
+/// inherited standard input, then the window size of standard output or
+/// error (brew's `tput cols`; ncurses' `tput` is not on every Linux), then 80.
 pub fn width() -> usize {
     static WIDTH: OnceLock<usize> = OnceLock::new();
     *WIDTH.get_or_init(|| {
@@ -36,7 +37,12 @@ pub fn width() -> usize {
                     .nth(1)
                     .and_then(|cols| cols.parse().ok())
             })
-            .or_else(|| run("/usr/bin/tput", &["cols"]).and_then(|text| text.trim().parse().ok()))
+            .or_else(|| {
+                [rustix::stdio::stdout(), rustix::stdio::stderr()]
+                    .into_iter()
+                    .find_map(|fd| rustix::termios::tcgetwinsize(fd).ok())
+                    .map(|size| usize::from(size.ws_col))
+            })
             .filter(|cols: &usize| *cols > 0)
             .unwrap_or(80)
     })

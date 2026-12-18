@@ -133,16 +133,10 @@ pub fn tap_with(
     }
     let parent = dir.parent().context("a tap path has no parent")?;
     std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    let status = crate::http::git_command(paths)
-        .args(["clone", "--origin=origin", "--template=", "--config", "core.fsmonitor=false", "--quiet", "--end-of-options"])
-        .arg(&remote)
-        .arg(&dir)
-        .status()
-        .with_context(|| "run git to clone the tap. Install git (Xcode Command Line Tools on macOS) and try again".to_owned())?;
-    if !status.success() {
+    if let Err(error) = crate::git::clone(&remote, &dir) {
         let _ = std::fs::remove_dir_all(&dir);
         bail!(
-            "git could not clone {remote} ({status}).\nCheck that the repository exists and is public, or pass its URL: fm tap {} <url>",
+            "could not clone {remote}: {error:#}.\nCheck that the repository exists and is public, or pass its URL: fm tap {} <url>",
             tap.full()
         );
     }
@@ -855,12 +849,18 @@ fn unpack_source(archive: &Path, dir: &Path, url: &str) -> Result<PathBuf> {
         .iter()
         .any(|ext| name.ends_with(ext))
     {
-        Command::new("tar")
-            .arg("-xf")
-            .arg(archive)
-            .arg("-C")
-            .arg(dir)
-            .status()
+        if cfg!(target_os = "macos") {
+            Command::new("tar")
+                .arg("-xf")
+                .arg(archive)
+                .arg("-C")
+                .arg(dir)
+                .status()
+        } else {
+            // Linux need not have the xz or bzip2 programs tar runs.
+            crate::unpack::extract_tar(archive, dir)?;
+            Ok(std::process::ExitStatus::default())
+        }
     } else {
         // A bare file (for example a single binary download).
         let basename = url
@@ -1092,6 +1092,166 @@ pub fn not_yet_supported(formula: &TapFormula) -> Option<NotYetSupported> {
     })
 }
 
+/// Repair the two hunk defects GNU patch tolerates: a line that is empty or
+/// starts with a tab is a context line whose leading space was eaten
+/// (editors strip it from blank lines), and a hunk that ends before its
+/// `@@` header's line counts is cut short. Lines are counted from each `@@`
+/// header so text outside hunks is left alone.
+fn restore_eaten_context(text: &[u8]) -> Vec<u8> {
+    /// One `@@ -a,b +c,d @@ ...` hunk being read: where its header starts
+    /// in the output, the counts the header claims, and the lines seen.
+    struct Hunk {
+        at: usize,
+        from: usize,
+        to: usize,
+        rest: Vec<u8>,
+        old: usize,
+        new: usize,
+        seen_old: usize,
+        seen_new: usize,
+    }
+    fn parse_range(range: &[u8]) -> Option<(usize, usize)> {
+        let range = std::str::from_utf8(range).ok()?;
+        Some(match range.split_once(',') {
+            Some((start, lines)) => (start.parse().ok()?, lines.parse().ok()?),
+            None => (range.parse().ok()?, 1),
+        })
+    }
+    // A hunk that ended early gets the counts of the lines it has.
+    fn close(out: &mut Vec<u8>, hunk: Hunk) {
+        if hunk.seen_old == hunk.old && hunk.seen_new == hunk.new {
+            return;
+        }
+        let body = out.split_off(hunk.at);
+        let header_end = body
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(body.len(), |end| end + 1);
+        out.extend_from_slice(
+            format!(
+                "@@ -{},{} +{},{} @@",
+                hunk.from, hunk.seen_old, hunk.to, hunk.seen_new
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(&hunk.rest);
+        out.push(b'\n');
+        out.extend_from_slice(&body[header_end..]);
+    }
+    let mut out = Vec::with_capacity(text.len() + 64);
+    let mut hunk: Option<Hunk> = None;
+    for line in text.split_inclusive(|byte| *byte == b'\n') {
+        let body = line.strip_suffix(b"\n").unwrap_or(line);
+        let body = body.strip_suffix(b"\r").unwrap_or(body);
+        if let Some(current) = &mut hunk {
+            let (old, new) = match body.first() {
+                Some(b'-') => (1, 0),
+                Some(b'+') => (0, 1),
+                Some(b' ') => (1, 1),
+                Some(b'\\') => (0, 0),
+                None | Some(b'\t') => {
+                    out.push(b' ');
+                    (1, 1)
+                }
+                Some(_) => (usize::MAX, usize::MAX),
+            };
+            if old != usize::MAX {
+                current.seen_old += old;
+                current.seen_new += new;
+                out.extend_from_slice(line);
+                if current.seen_old >= current.old && current.seen_new >= current.new {
+                    close(&mut out, hunk.take().expect("a hunk is open"));
+                }
+                continue;
+            }
+            close(&mut out, hunk.take().expect("a hunk is open"));
+        }
+        let mut fields = body.splitn(4, |byte| *byte == b' ');
+        if fields.next() == Some(b"@@")
+            && let (Some(from), Some(to)) = (fields.next(), fields.next())
+            && let (Some(from), Some(to)) = (from.strip_prefix(b"-"), to.strip_prefix(b"+"))
+            && let (Some((from, old)), Some((to, new))) = (parse_range(from), parse_range(to))
+        {
+            let rest = fields
+                .next()
+                .and_then(|tail| tail.strip_prefix(b"@@"))
+                .unwrap_or_default();
+            hunk = Some(Hunk {
+                at: out.len(),
+                from,
+                to,
+                rest: rest.to_vec(),
+                old,
+                new,
+                seen_old: 0,
+                seen_new: 0,
+            });
+        }
+        out.extend_from_slice(line);
+    }
+    if let Some(current) = hunk {
+        close(&mut out, current);
+    }
+    out
+}
+
+/// `patch -g 0 -f -p<strip>` in `dir`, done natively: Linux need not have
+/// `patch`. Like GNU patch, a hunk may move to another line and up to two
+/// context lines at each end may differ (fuzz 2); a hunk that still does not
+/// fit fails the whole patch, as `-f` makes patch exit non-zero.
+fn apply_patch(dir: &Path, text: &[u8], strip: usize) -> Result<()> {
+    use flickzeug::fs::{DirApplyOptions, FileOutcome, apply_patch_dir};
+    // git's `rename from`/`rename to` names have no `a/` `b/` prefix, so for
+    // a git diff let the parser drop the prefixes and strip one level less.
+    let headers = text
+        .split(|byte| *byte == b'\n')
+        .filter(|line| line.starts_with(b"diff --git "));
+    let (mut git, mut prefixed) = (0, 0);
+    for line in headers {
+        git += 1;
+        prefixed += usize::from(line.starts_with(b"diff --git a/"));
+    }
+    let git_prefixed = strip >= 1 && git > 0 && git == prefixed;
+    let parser = flickzeug::ParserConfig {
+        strip_ab_prefix: git_prefixed,
+        ..Default::default()
+    };
+    let text = restore_eaten_context(text);
+    let patch = flickzeug::Patch::from_bytes_with_config(&text, parser)
+        .context("the patch is not a unified diff. Report this to the tap")?;
+    let mut options = DirApplyOptions {
+        strip: if git_prefixed { strip - 1 } else { strip },
+        write_rejects: false,
+        ..Default::default()
+    };
+    options.apply_config.fuzzy_config.similarity_threshold = 1.0;
+    let report = apply_patch_dir(dir, &patch, &options)
+        .with_context(|| format!("patch the files in {}", dir.display()))?;
+    for file in report {
+        match file.outcome {
+            FileOutcome::HunksRejected { rejected, .. } => bail!(
+                "{rejected} hunk(s) do not apply to {}. The patch does not match this version of the source; report it to the tap",
+                file.path.display()
+            ),
+            FileOutcome::AlreadyApplied => bail!(
+                "{} already has the change. The patch does not match this version of the source; report it to the tap",
+                file.path.display()
+            ),
+            // GNU patch also removes the directories that a deletion or a
+            // rename empties.
+            FileOutcome::Deleted | FileOutcome::Renamed { .. } => {
+                for parent in file.path.ancestors().skip(1) {
+                    if parent == dir || std::fs::remove_dir(parent).is_err() {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Apply the formula's `stable_patches` to the unpacked source like brew's
 /// `Patch.apply`: `patch -g 0 -f -p<strip>` in the source (or its
 /// `directory`), with `@@HOMEBREW_PREFIX@@` replaced. External patches are
@@ -1215,31 +1375,21 @@ fn apply_patches(
             if !quiet {
                 ui::ohai(&format!("Applying {name}"));
             }
-            let mut child = Command::new("patch")
-                .args(["-g", "0", "-f", &format!("-{strip}")])
-                .current_dir(&dir)
-                .stdin(std::process::Stdio::piped())
-                .stdout(if quiet {
-                    std::process::Stdio::null()
-                } else {
-                    std::process::Stdio::inherit()
-                })
-                .spawn()
-                .context(
-                    "run patch. Install patch (Xcode Command Line Tools on macOS) and try again",
-                )?;
-            {
-                use std::io::Write as _;
-                let mut stdin = child.stdin.take().context("open patch's input")?;
-                stdin.write_all(contents.replace("@@HOMEBREW_PREFIX@@", &prefix).as_bytes())?;
-            }
-            let status = child.wait()?;
-            if !status.success() {
-                bail!(
-                    "{}: applying the patch {name} failed ({status})",
-                    formula.name
-                );
-            }
+            let strip_count: usize = strip
+                .strip_prefix('p')
+                .and_then(|count| count.parse().ok())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "{}: the patch {name} has the strip level `{strip}`; it must be `p` and a number, such as `p1`. Report this to the tap",
+                        formula.name
+                    )
+                })?;
+            apply_patch(
+                &dir,
+                contents.replace("@@HOMEBREW_PREFIX@@", &prefix).as_bytes(),
+                strip_count,
+            )
+            .with_context(|| format!("{}: apply the patch {name}", formula.name))?;
         }
     }
     Ok(())
@@ -1899,38 +2049,12 @@ pub fn installed_full_name(paths: &Paths, name: &str) -> Option<String> {
 /// that changed and the errors of those that failed.
 pub fn update_all(paths: &Paths) -> (Vec<String>, Vec<String>) {
     let taps = installed_taps(paths);
-    let results: Vec<(
-        String,
-        std::io::Result<std::process::Output>,
-        Option<String>,
-    )> = std::thread::scope(|scope| {
+    let results: Vec<(String, Result<bool>)> = std::thread::scope(|scope| {
         let handles: Vec<_> = taps
             .iter()
             .map(|tap| {
                 let dir = tap.path(paths);
-                scope.spawn(move || {
-                    let head = |dir: &Path| {
-                        Command::new("git")
-                            .arg("-C")
-                            .arg(dir)
-                            .args(["rev-parse", "HEAD"])
-                            .output()
-                            .ok()
-                            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-                    };
-                    let before = head(&dir);
-                    let output = crate::http::git_command(paths)
-                        .arg("-C")
-                        .arg(&dir)
-                        .args(["pull", "--quiet", "--ff-only"])
-                        .output();
-                    let after = head(&dir);
-                    (
-                        tap.full(),
-                        output,
-                        (before != after).then_some(String::new()),
-                    )
-                })
+                scope.spawn(move || (tap.full(), crate::git::pull_ff_only(&dir)))
             })
             .collect();
         handles
@@ -1940,18 +2064,11 @@ pub fn update_all(paths: &Paths) -> (Vec<String>, Vec<String>) {
     });
     let mut changed = Vec::new();
     let mut errors = Vec::new();
-    for (name, output, moved) in results {
-        match output {
-            Ok(output) if output.status.success() => {
-                if moved.is_some() {
-                    changed.push(name);
-                }
-            }
-            Ok(output) => errors.push(format!(
-                "{name}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-            Err(error) => errors.push(format!("{name}: could not run git ({error})")),
+    for (name, outcome) in results {
+        match outcome {
+            Ok(true) => changed.push(name),
+            Ok(false) => {}
+            Err(error) => errors.push(format!("{name}: {error:#}")),
         }
     }
     (changed, errors)
@@ -2105,5 +2222,127 @@ mod tests {
             ("hashicorp/tap", "vault")
         );
         assert!(split_full_name("wget").is_none());
+    }
+
+    /// The leniency GNU `patch -f -p1` has and brew's patches rely on:
+    /// `git format-patch` mail around the diff, hunks that moved, fuzz in
+    /// the outer context lines, new and deleted files, and `-p` levels.
+    #[test]
+    fn native_patch_applies_like_gnu_patch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let lines: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+        // The file has 5 extra lines at the top (offset) and line 18
+        // differs from the patch's leading context (fuzz 1).
+        let shifted = format!(
+            "{}{}",
+            (1..=5).map(|n| format!("extra {n}\n")).collect::<String>(),
+            lines.replace("line 18\n", "line 18 changed\n")
+        );
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/main.c"), &shifted).unwrap();
+        std::fs::write(dir.join("old.txt"), "gone\n").unwrap();
+        let patch = r#"From 1234567890abcdef Mon Sep 17 00:00:00 2001
+From: Someone <someone@example.com>
+Subject: [PATCH] Fix the build
+
+---
+ src/main.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/main.c b/src/main.c
+index 1111111..2222222 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -18,7 +18,7 @@
+ line 18
+ line 19
+ line 20
+-line 21
++line 21 fixed
+ line 22
+ line 23
+ line 24
+diff --git a/new/added.txt b/new/added.txt
+new file mode 100644
+--- /dev/null
++++ b/new/added.txt
+@@ -0,0 +1,2 @@
++hello
++world
+diff --git a/old.txt b/old.txt
+deleted file mode 100644
+--- a/old.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-gone
+-- 
+2.43.0
+"#;
+        apply_patch(dir, patch.as_bytes(), 1).unwrap();
+        let patched = std::fs::read_to_string(dir.join("src/main.c")).unwrap();
+        assert_eq!(patched, shifted.replace("line 21\n", "line 21 fixed\n"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("new/added.txt")).unwrap(),
+            "hello\nworld\n"
+        );
+        assert!(!dir.join("old.txt").exists());
+
+        // A git rename: its `rename from` names have no `a/` prefix, and the
+        // directory it empties is removed.
+        std::fs::create_dir_all(dir.join("gems/x-1.0")).unwrap();
+        std::fs::write(dir.join("gems/x-1.0/x.rb"), "x\n").unwrap();
+        let rename = "diff --git a/gems/x-1.0/x.rb b/gems/x-1.1/x.rb\nsimilarity index 100%\nrename from gems/x-1.0/x.rb\nrename to gems/x-1.1/x.rb\n";
+        apply_patch(dir, rename.as_bytes(), 1).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("gems/x-1.1/x.rb")).unwrap(),
+            "x\n"
+        );
+        assert!(!dir.join("gems/x-1.0").exists());
+
+        // `-p0` with plain `diff -u` names, and `-p2` for a nested tree.
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        let plain = "--- a.txt.orig\t2024-01-01 00:00:00\n+++ a.txt\t2024-01-01 00:00:00\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n";
+        apply_patch(dir, plain.as_bytes(), 0).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "one\nTWO\n"
+        );
+        let nested = "--- x/y/a.txt\n+++ x/y/a.txt\n@@ -1,2 +1,2 @@\n-one\n+ONE\n TWO\n";
+        apply_patch(dir, nested.as_bytes(), 2).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "ONE\nTWO\n"
+        );
+
+        // A blank context line whose space an editor stripped still applies.
+        std::fs::write(dir.join("b.txt"), "x\n\ny\n").unwrap();
+        let eaten = "--- a/b.txt\n+++ b/b.txt\n@@ -1,3 +1,3 @@\n x\n\n-y\n+Y\n";
+        apply_patch(dir, eaten.as_bytes(), 1).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "x\n\nY\n"
+        );
+
+        // A hunk cut short of its header's counts applies the lines it has.
+        let short = "--- a/b.txt\n+++ b/b.txt\n@@ -1,5 +1,5 @@\n x\n \n-Y\n+y\n";
+        apply_patch(dir, short.as_bytes(), 1).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "x\n\ny\n"
+        );
+
+        // A hunk whose changed lines are not in the file fails the patch.
+        let wrong = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-three\n+3\n TWO\n";
+        let error = apply_patch(dir, wrong.as_bytes(), 1).unwrap_err();
+        assert!(format!("{error:#}").contains("do not apply"), "{error:#}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "ONE\nTWO\n"
+        );
+        // Paths that leave the source tree are refused.
+        let escape = "--- a/../evil\n+++ b/../evil\n@@ -0,0 +1 @@\n+x\n";
+        assert!(apply_patch(dir, escape.as_bytes(), 1).is_err());
+        assert!(!tmp.path().parent().unwrap().join("evil").exists());
     }
 }

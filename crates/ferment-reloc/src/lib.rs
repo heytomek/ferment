@@ -251,7 +251,6 @@ pub fn relocate_keg(
                     match kind {
                         FileKind::MachO if !opts.skip_linkage => relocate_macho_file(path, repl)
                             .map(|o| {
-                                done.new_inode = o.used_install_name_tool;
                                 done.sign = o.needs_signing;
                                 o.changed
                             }),

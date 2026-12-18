@@ -197,14 +197,23 @@ fn configure_gcc_runtime(ctx: &ActionContext) -> Result<()> {
     let crtdir = if glibc_installed {
         glibc_lib.clone()
     } else {
-        let crti = system(
-            Command::new("/usr/bin/cc").arg("-print-file-name=crti.o"),
-            true,
-        )?;
-        Path::new(crti.trim())
-            .parent()
-            .unwrap_or(Path::new("."))
-            .to_path_buf()
+        // brew asks `/usr/bin/cc -print-file-name=crti.o`, but a system
+        // without a compiler has no `cc`; look where the C library's
+        // development files install crti.o instead. Without it, nothing is
+        // linked, like brew's `Dir[]` of a directory with no start files.
+        let arch = std::env::consts::ARCH;
+        [
+            format!("/usr/lib/{arch}-linux-gnu"),
+            "/usr/lib64".to_owned(),
+            "/usr/lib".to_owned(),
+            format!("/lib/{arch}-linux-gnu"),
+            "/lib64".to_owned(),
+            "/lib".to_owned(),
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|dir| dir.join("crti.o").is_file())
+        .unwrap_or_default()
     };
     // `FileUtils.ln_sf Dir[crtdir/"*crt?.o"], libgcc`.
     for entry in std::fs::read_dir(&crtdir).into_iter().flatten().flatten() {
@@ -853,15 +862,20 @@ fn bootstrap_pypy(ctx: &ActionContext, abi: &str) -> Result<()> {
                     ctx.config.paths.temp.display()
                 )
             })?;
-        system(
-            Command::new("tar")
-                .args(["--extract", "--no-same-owner", "--file"])
-                .arg(&archive)
-                .arg("--directory")
-                .arg(temp.path())
-                .env("LC_ALL", "en_US.UTF-8"),
-            false,
-        )?;
+        if cfg!(target_os = "macos") {
+            system(
+                Command::new("tar")
+                    .args(["--extract", "--no-same-owner", "--file"])
+                    .arg(&archive)
+                    .arg("--directory")
+                    .arg(temp.path())
+                    .env("LC_ALL", "en_US.UTF-8"),
+                false,
+            )?;
+        } else {
+            // Linux need not have the xz or bzip2 programs tar runs.
+            crate::unpack::extract_tar(&archive, temp.path())?;
+        }
         let children: Vec<PathBuf> = std::fs::read_dir(temp.path())?
             .map(|entry| entry.map(|entry| entry.path()))
             .collect::<std::io::Result<_>>()?;

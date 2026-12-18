@@ -498,6 +498,131 @@ pub fn unpack_file(path: &Path, sha256: &str, root: &Path, needles: &[&[u8]]) ->
     unpacked
 }
 
+/// `tar -x --no-same-owner -f <archive> -C <dest>`, done natively. Minimal
+/// Linux systems have `tar` but not the `xz`, `bzip2` and `zstd` programs it
+/// runs for compressed archives, so the compression is detected from the
+/// first bytes and decoded here. Entries that would land outside `dest` are
+/// skipped, as GNU tar refuses them.
+pub fn extract_tar(archive: &Path, dest: &Path) -> Result<()> {
+    let mut file = File::open(archive).with_context(|| format!("open {}", archive.display()))?;
+    let mut magic = [0u8; 6];
+    let read = file.read(&mut magic)?;
+    let file = io::BufReader::new(File::open(archive)?);
+    let name = archive.display();
+    let reader: Box<dyn Read> = match &magic[..read] {
+        [0x1f, 0x8b, ..] => Box::new(flate2::read::MultiGzDecoder::new(file)),
+        [0xfd, b'7', b'z', b'X', b'Z', 0] => Box::new(lzma_rust2::XzReader::new(file, true)),
+        [b'B', b'Z', b'h', ..] => Box::new(bzip2::read::MultiBzDecoder::new(file)),
+        [0x28, 0xb5, 0x2f, 0xfd, ..] => Box::new(
+            ruzstd::decoding::StreamingDecoder::new(file)
+                .map_err(|error| anyhow::anyhow!("{error}"))
+                .with_context(|| format!("read the zstd archive {name}. The download may be damaged; delete it with `fm cleanup` and try again"))?,
+        ),
+        [0x5d, 0, 0, ..] => bail!(
+            "{name} is an LZMA-compressed tar archive, which ferment cannot extract. Report the formula or cask that uses it"
+        ),
+        _ => Box::new(file),
+    };
+    let mut tar = tar::Archive::new(reader);
+    tar.set_preserve_permissions(true);
+    tar.set_preserve_mtime(true);
+    tar.set_overwrite(true);
+    tar.set_unpack_xattrs(false);
+    tar.unpack(dest).with_context(|| {
+        format!(
+            "extract {name} into {}. The download may be damaged; delete it with `fm cleanup` and try again",
+            dest.display()
+        )
+    })
+}
+
+#[cfg(test)]
+mod extract_tar_tests {
+    use super::*;
+
+    /// Every compression brew's tar strategy handles decodes natively; modes
+    /// and symlinks survive, and an entry that climbs out of `dest` is skipped.
+    #[test]
+    fn extracts_every_compression_natively() {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(10);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "pkg/bin/tool", &b"#!/bin/sh\n"[..])
+            .unwrap();
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Symlink);
+        link.set_size(0);
+        builder
+            .append_link(&mut link, "pkg/tool", "bin/tool")
+            .unwrap();
+        let mut evil = tar::Header::new_gnu();
+        evil.set_size(1);
+        evil.set_mode(0o644);
+        // `append_data` refuses `..`, so write the name into the header.
+        evil.as_gnu_mut().unwrap().name[..9].copy_from_slice(b"../escape");
+        evil.set_cksum();
+        builder.append(&evil, &b"x"[..]).unwrap();
+        let tar = builder.into_inner().unwrap();
+
+        let gz = {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(&tar).unwrap();
+            encoder.finish().unwrap()
+        };
+        let xz = {
+            let mut writer =
+                lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(1))
+                    .unwrap();
+            writer.write_all(&tar).unwrap();
+            writer.finish().unwrap()
+        };
+        let bz2 = {
+            let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+            encoder.write_all(&tar).unwrap();
+            encoder.finish().unwrap()
+        };
+        let zst = ruzstd::encoding::compress_to_vec(
+            &tar[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("t.tar", &tar),
+            ("t.tar.gz", &gz),
+            ("t.tar.xz", &xz),
+            ("t.tar.bz2", &bz2),
+            ("t.tar.zst", &zst),
+        ] {
+            let archive = tmp.path().join(name);
+            fs::write(&archive, bytes).unwrap();
+            let dest = tmp.path().join(format!("out-{name}"));
+            fs::create_dir_all(&dest).unwrap();
+            extract_tar(&archive, &dest).unwrap();
+            assert_eq!(
+                fs::read(dest.join("pkg/bin/tool")).unwrap(),
+                b"#!/bin/sh\n",
+                "{name}"
+            );
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(dest.join("pkg/bin/tool"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o111, 0o111, "{name}");
+            assert_eq!(
+                fs::read_link(dest.join("pkg/tool")).unwrap(),
+                Path::new("bin/tool")
+            );
+            assert!(!tmp.path().join("escape").exists(), "{name}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

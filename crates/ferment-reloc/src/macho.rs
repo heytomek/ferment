@@ -4,16 +4,14 @@
 //! rewritten in place when it fits in its command; otherwise the command grows (size rounded
 //! to 8, or 4 for 32-bit images) and the following commands move down, which is allowed while
 //! the load commands end at or before the first section data in the file (the "header
-//! padding" that `-headerpad_max_install_names` reserves). When that room is exhausted,
-//! `install_name_tool` rewrites the file instead.
+//! padding" that `-headerpad_max_install_names` reserves). When that room is exhausted the
+//! file is left as it is and an error says so: `install_name_tool` and brew's ruby-macho stop
+//! at the same limit.
 
-use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::process::Command;
 
 use crate::{Replacements, get_uint, malformed, put_uint};
 
@@ -34,8 +32,6 @@ pub struct MachOOutcome {
     pub changed: bool,
     /// The code signature is now invalid; sign with [`crate::codesign_adhoc`].
     pub needs_signing: bool,
-    /// The header padding was too small, so `install_name_tool` rewrote the file.
-    pub used_install_name_tool: bool,
 }
 
 /// Which load command holds a path that [`edit_macho_file`] shows its callback.
@@ -62,14 +58,6 @@ pub enum PathEdit {
 pub const MH_EXECUTE: u32 = 0x2;
 pub const MH_DYLIB: u32 = 0x6;
 pub const MH_BUNDLE: u32 = 0x8;
-
-/// One rewritten path, kept for the `install_name_tool` fallback.
-#[derive(Debug, PartialEq, Eq)]
-struct PathChange {
-    cmd: u32,
-    old: Vec<u8>,
-    new: Vec<u8>,
-}
 
 /// Result of rewriting the header and load commands of one thin image.
 #[derive(Debug, PartialEq, Eq)]
@@ -147,7 +135,6 @@ pub fn edit_macho_file(
         vec![(0, file_len)]
     };
 
-    let mut changes = Vec::new();
     let mut edits = Vec::new();
     let mut no_room = None;
     for (offset, size) in slices {
@@ -167,7 +154,7 @@ pub fn edit_macho_file(
         }
         let mut region = vec![0u8; region_len as usize];
         file.read_exact_at(&mut region, offset)?;
-        match rewrite_image(&region, size, edit, &mut changes)
+        match rewrite_image(&region, size, edit)
             .ok_or_else(|| malformed(path, "invalid load command"))?
         {
             Rewrite::Unchanged => {}
@@ -178,12 +165,12 @@ pub fn edit_macho_file(
     drop(file);
 
     if let Some((needed, available)) = no_room {
-        install_name_tool(path, &changes, needed, available)?;
-        return Ok(MachOOutcome {
-            changed: true,
-            needs_signing: true,
-            used_install_name_tool: true,
-        });
+        return Err(io::Error::other(format!(
+            "{}: the relocated install names need {needed} bytes of load commands, but the \
+             header padding ends at byte {available}. Install into a shorter prefix, or rebuild \
+             the binary with -headerpad_max_install_names",
+            path.display()
+        )));
     }
     if edits.is_empty() {
         return Ok(MachOOutcome::default());
@@ -198,7 +185,6 @@ pub fn edit_macho_file(
     Ok(MachOOutcome {
         changed: true,
         needs_signing: true,
-        used_install_name_tool: false,
     })
 }
 
@@ -209,7 +195,6 @@ fn rewrite_image(
     region: &[u8],
     image_len: u64,
     edit: &mut dyn FnMut(u32, PathCmd, &[u8]) -> PathEdit,
-    changes: &mut Vec<PathChange>,
 ) -> Option<Rewrite> {
     let is64 = get_uint(region, 0, 4, true)? == 0xfeed_facf;
     let (header_len, align) = if is64 { (32, 8) } else { (28, 4) };
@@ -265,11 +250,6 @@ fn rewrite_image(
                 };
                 let decision = edit(filetype, kind, old);
                 if decision == PathEdit::Delete && kind == PathCmd::Rpath {
-                    changes.push(PathChange {
-                        cmd,
-                        old: old.to_vec(),
-                        new: Vec::new(),
-                    });
                     removed += 1;
                     changed = true;
                     continue;
@@ -287,11 +267,6 @@ fn rewrite_image(
                     out.extend_from_slice(&new);
                     out.resize(start + new_size, 0);
                     put_uint(&mut out, start + 4, 4, true, new_size as u64)?;
-                    changes.push(PathChange {
-                        cmd,
-                        old: old.to_vec(),
-                        new,
-                    });
                     changed = true;
                     continue;
                 }
@@ -318,60 +293,6 @@ fn rewrite_image(
         });
     }
     Some(Rewrite::Done(out))
-}
-
-/// Fallback when the header padding is too small: one `install_name_tool` run with every
-/// change of the file (`-id`, `-change`, `-rpath`).
-fn install_name_tool(
-    path: &Path,
-    changes: &[PathChange],
-    needed: u64,
-    available: u64,
-) -> io::Result<()> {
-    if !cfg!(target_os = "macos") {
-        return Err(io::Error::other(format!(
-            "{}: the relocated load commands need {needed} bytes but the header padding has room for \
-             {available}, and install_name_tool is only available on macOS. Relocate this keg on macOS \
-             or use a shorter prefix",
-            path.display()
-        )));
-    }
-    let mut args: Vec<&OsStr> = Vec::new();
-    for (i, change) in changes.iter().enumerate() {
-        // Fat files repeat the same change once per slice.
-        if changes[..i]
-            .iter()
-            .any(|seen| seen.cmd == change.cmd && seen.old == change.old)
-        {
-            continue;
-        }
-        let (old, new) = (
-            OsStr::from_bytes(&change.old),
-            OsStr::from_bytes(&change.new),
-        );
-        match change.cmd {
-            LC_ID_DYLIB => args.extend([OsStr::new("-id"), new]),
-            LC_RPATH if change.new.is_empty() => args.extend([OsStr::new("-delete_rpath"), old]),
-            LC_RPATH => args.extend([OsStr::new("-rpath"), old, new]),
-            _ => args.extend([OsStr::new("-change"), old, new]),
-        }
-    }
-    let output = crate::with_writable(path, || {
-        Command::new("/usr/bin/install_name_tool")
-            .args(&args)
-            .arg(path)
-            .output()
-    })?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "install_name_tool could not relocate {}: {}. The new paths need {needed} bytes of load \
-             commands but the header padding ends at byte {available}; install into a shorter prefix \
-             or use a bottle linked with -headerpad_max_install_names",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -522,7 +443,6 @@ mod tests {
             MachOOutcome {
                 changed: true,
                 needs_signing: true,
-                used_install_name_tool: false
             }
         );
         assert_eq!(out.len(), input.len());
@@ -553,7 +473,7 @@ mod tests {
         let input = image(2048, 72);
         let prefix = "/private/tmp/a/rather/long/prefix/for/growth";
         let (outcome, out) = relocate(&input, prefix);
-        assert!(outcome.changed && !outcome.used_install_name_tool);
+        assert!(outcome.changed);
         assert_eq!(out.len(), input.len());
         assert_eq!(out[2048..], input[2048..], "section data untouched");
         let got = paths(&out);
@@ -575,13 +495,9 @@ mod tests {
         let sizeofcmds = u32::from_le_bytes(input[20..24].try_into().unwrap()) as usize;
         let tight = image(32 + sizeofcmds, 72);
         let region = &tight[..32 + sizeofcmds];
-        let mut changes = Vec::new();
-        let result = rewrite_image(
-            region,
-            tight.len() as u64,
-            &mut |_, _, old| relocate_edit(&repl("/a/much/longer/prefix"), old),
-            &mut changes,
-        )
+        let result = rewrite_image(region, tight.len() as u64, &mut |_, _, old| {
+            relocate_edit(&repl("/a/much/longer/prefix"), old)
+        })
         .unwrap();
         assert_eq!(
             result,
@@ -590,7 +506,13 @@ mod tests {
                 available: 32 + sizeofcmds as u64
             }
         );
-        assert_eq!(changes.len(), 3);
+        // The file is left as it is and the error says why.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tight");
+        fs::write(&path, &tight).unwrap();
+        let err = relocate_macho_file(&path, &repl("/a/much/longer/prefix")).unwrap_err();
+        assert!(err.to_string().contains("headerpad"), "{err}");
+        assert_eq!(fs::read(&path).unwrap(), tight);
     }
 
     #[test]
@@ -634,13 +556,9 @@ mod tests {
             for (i, byte) in junk.iter_mut().enumerate().skip(16).take(300) {
                 *byte ^= (seed.wrapping_mul(2_654_435_761).rotate_left(i as u32 % 31) & 0xff) as u8;
             }
-            let mut changes = Vec::new();
-            let _ = rewrite_image(
-                &junk[..1024],
-                1024,
-                &mut |_, _, old| relocate_edit(&repl("/a/long/prefix/x"), old),
-                &mut changes,
-            );
+            let _ = rewrite_image(&junk[..1024], 1024, &mut |_, _, old| {
+                relocate_edit(&repl("/a/long/prefix/x"), old)
+            });
         }
     }
 }

@@ -594,33 +594,39 @@ impl Runner<'_> {
             "change_dylib_id" => {
                 let source = self.path(field("source")?)?;
                 let id = self.expand(field("id")?.as_str().unwrap_or(""));
-                let status = Command::new("install_name_tool")
-                    .arg("-id")
-                    .arg(&id)
-                    .arg(&source)
-                    .status()?;
-                if !status.success() {
-                    bail!("install_name_tool -id {id} {} failed", source.display());
+                // `install_name_tool -id`, done natively: install_name_tool
+                // needs the Command Line Tools, which macOS lacks by default.
+                let outcome = ferment_reloc::edit_macho_file(&source, &mut |_, kind, _| {
+                    if kind == ferment_reloc::PathCmd::Id {
+                        ferment_reloc::PathEdit::Replace(id.as_bytes().to_vec())
+                    } else {
+                        ferment_reloc::PathEdit::Keep
+                    }
+                })
+                .with_context(|| {
+                    format!(
+                        "set the install name of {} to {id}. Check that it is a Mach-O dylib",
+                        source.display()
+                    )
+                })?;
+                if outcome.needs_signing {
+                    let _ = ferment_reloc::codesign_adhoc(std::slice::from_ref(&source));
                 }
-                let _ = Command::new("codesign")
-                    .args([
-                        "--sign",
-                        "-",
-                        "--force",
-                        "--preserve-metadata=entitlements,requirements,flags,runtime",
-                    ])
-                    .arg(&source)
-                    .output();
             }
             "terminate_process" => {
                 let name = self.expand(field("name")?.as_str().unwrap_or(""));
                 let full = step.get("match").and_then(Value::as_str) == Some("full");
-                let output = if full {
-                    Command::new("pkill").arg("-f").arg(&name).output()
+                let stopped = if cfg!(target_os = "macos") {
+                    let output = if full {
+                        Command::new("pkill").arg("-f").arg(&name).output()
+                    } else {
+                        Command::new("killall").arg(&name).output()
+                    };
+                    output.is_ok_and(|out| out.status.success())
                 } else {
-                    Command::new("killall").arg(&name).output()
+                    crate::process::terminate(&name, full)?
                 };
-                if flag("must_succeed") && !output.is_ok_and(|out| out.status.success()) {
+                if flag("must_succeed") && !stopped {
                     bail!("could not stop {name}");
                 }
             }

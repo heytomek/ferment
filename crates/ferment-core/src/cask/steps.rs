@@ -530,7 +530,13 @@ fn run_step(env: &Env<'_>, step: &Value) -> Result<()> {
                 .map(str::to_owned)
                 .unwrap_or_else(|| std::env::var("USER").unwrap_or_default());
             let group = step.get("group").and_then(Value::as_str).unwrap_or("staff");
-            let mut command = SysCommand::new("/usr/sbin/chown", &[]).sudo(true);
+            // Linux keeps chown in /usr/bin or /bin, never /usr/sbin.
+            let chown = if cfg!(target_os = "macos") {
+                "/usr/sbin/chown"
+            } else {
+                "chown"
+            };
+            let mut command = SysCommand::new(chown, &[]).sudo(true);
             if !flag(step, "non_recursive") {
                 command = command.arg("-R");
             }
@@ -590,11 +596,7 @@ fn run_step(env: &Env<'_>, step: &Value) -> Result<()> {
                 ui::ohai(&notice);
             }
             let name = get("name").as_str().unwrap_or_default().to_owned();
-            let command = terminate_command(
-                &name,
-                step.get("match").and_then(Value::as_str) == Some("full"),
-                flag(step, "sudo"),
-            );
+            let full = step.get("match").and_then(Value::as_str) == Some("full");
             let attempts = step
                 .get("attempts")
                 .and_then(Value::as_u64)
@@ -605,6 +607,9 @@ fn run_step(env: &Env<'_>, step: &Value) -> Result<()> {
                 if attempt > 0 {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
+                let Some(command) = terminate_command(&name, full, flag(step, "sudo"))? else {
+                    continue;
+                };
                 if system::run(&command, false, false)?.success {
                     done = true;
                     break;
@@ -653,14 +658,30 @@ fn run_step(env: &Env<'_>, step: &Value) -> Result<()> {
     Ok(())
 }
 
-/// `killall <name>` or `pkill -f <name>`.
-pub fn terminate_command(name: &str, full: bool, sudo: bool) -> SysCommand {
-    let command = if full {
-        SysCommand::new("/usr/bin/pkill", &["-f", name])
+/// `killall <name>` or `pkill -f <name>`. Linux need not have either
+/// (psmisc and procps are optional), so there the processes are found in
+/// /proc and signalled with the shell's built-in `kill`; `None` when no
+/// process matches.
+pub fn terminate_command(name: &str, full: bool, sudo: bool) -> Result<Option<SysCommand>> {
+    let command = if cfg!(target_os = "macos") {
+        if full {
+            SysCommand::new("/usr/bin/pkill", &["-f", name])
+        } else {
+            SysCommand::new("/usr/bin/killall", &[name])
+        }
     } else {
-        SysCommand::new("/usr/bin/killall", &[name])
+        let pids: Vec<String> = crate::process::matching_pids(name, full)?
+            .iter()
+            .map(i32::to_string)
+            .collect();
+        if pids.is_empty() {
+            return Ok(None);
+        }
+        let mut args = vec!["-c", "kill -TERM \"$@\"", "sh"];
+        args.extend(pids.iter().map(String::as_str));
+        SysCommand::new("/bin/sh", &args)
     };
-    command.sudo(sudo)
+    Ok(Some(command.sudo(sudo)))
 }
 
 #[cfg(test)]
@@ -764,13 +785,65 @@ mod tests {
         assert!(!staged.join("skipped").exists());
         undo_symlinks(&env, &artifact).unwrap();
         assert!(!staged.join("link.txt").exists());
-        assert_eq!(
-            terminate_command("Foo", false, false).display(),
-            "/usr/bin/killall Foo"
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                terminate_command("Foo", false, false)
+                    .unwrap()
+                    .unwrap()
+                    .display(),
+                "/usr/bin/killall Foo"
+            );
+            assert_eq!(
+                terminate_command("Foo Helper", true, true)
+                    .unwrap()
+                    .unwrap()
+                    .display(),
+                "/usr/bin/sudo -u root -E -- /usr/bin/pkill -f 'Foo Helper'"
+            );
+        } else {
+            assert!(
+                terminate_command("no-such-process-4242", false, false)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_terminate_command_uses_the_shell_kill() {
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let child = Child(
+            std::process::Command::new("sleep")
+                .arg("4243.5")
+                .spawn()
+                .unwrap(),
         );
+        let pid = child.0.id();
+        // Until exec finishes, /proc shows the test's own command line.
+        for _ in 0..500 {
+            if std::fs::read(format!("/proc/{pid}/cmdline"))
+                .is_ok_and(|line| line.starts_with(b"sleep"))
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let command = terminate_command(r"^sleep 4243\.5$", true, true)
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            terminate_command("Foo Helper", true, true).display(),
-            "/usr/bin/sudo -u root -E -- /usr/bin/pkill -f 'Foo Helper'"
+            command.display(),
+            format!(
+                "/usr/bin/sudo -u root -E -- /bin/sh -c 'kill -TERM \"$@\"' sh {}",
+                pid
+            )
         );
     }
 }

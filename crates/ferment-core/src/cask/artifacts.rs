@@ -198,7 +198,8 @@ pub fn manpage_section(name: &str) -> Option<&str> {
     .then_some(section)
 }
 
-/// Move `from` to `to`, copying with `ditto` across volumes.
+/// Move `from` to `to`, copying across volumes with `ditto` on macOS and
+/// `cp -pR` elsewhere (Linux has no `ditto`; brew's `Moved` uses `cp -pR`).
 fn move_path(from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).with_context(|| {
@@ -211,14 +212,21 @@ fn move_path(from: &Path, to: &Path) -> Result<()> {
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
-            let status = std::process::Command::new("/usr/bin/ditto")
+            let mut command = if cfg!(target_os = "macos") {
+                std::process::Command::new("/usr/bin/ditto")
+            } else {
+                let mut command = std::process::Command::new("cp");
+                command.arg("-pR");
+                command
+            };
+            let status = command
                 .arg(from)
                 .arg(to)
                 .status()
-                .context("start ditto")?;
+                .with_context(|| format!("start {:?}", command.get_program()))?;
             if !status.success() {
                 bail!(
-                    "ditto could not copy {} to {}",
+                    "could not copy {} to {}. Check that you can write there",
                     from.display(),
                     to.display()
                 );

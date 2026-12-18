@@ -460,15 +460,10 @@ impl Linker<'_> {
     }
 }
 
-/// Register an info page with `install-info`, as brew does, if available.
+/// Register an info page in the `dir` file, as brew does with
+/// `install-info --quiet` (errors are ignored there too).
 fn install_info(page: &Path, dir_file: &Path) {
-    let _ = std::process::Command::new("install-info")
-        .arg("--quiet")
-        .arg(page)
-        .arg(dir_file)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    let _ = crate::info_dir::install(page, dir_file);
 }
 
 /// `opt/<name>` (and `opt/<alias>`) → `../Cellar/<name>/<version>`.
@@ -587,6 +582,12 @@ pub fn unlink(paths: &Paths, keg: &Keg, dry_run: bool) -> Result<usize> {
                     if dry_run {
                         crate::ui::say(format_args!("{}", dst.display()));
                     } else {
+                        // brew's `uninstall_info` (`install-info --delete`).
+                        if INFOFILE_RX.is_match(&rel.to_string_lossy())
+                            && dst.file_name().is_some_and(|name| name != "dir")
+                        {
+                            let _ = crate::info_dir::uninstall(&dst, &dst.with_file_name("dir"));
+                        }
                         std::fs::remove_file(&dst)
                             .with_context(|| format!("remove {}", dst.display()))?;
                     }
