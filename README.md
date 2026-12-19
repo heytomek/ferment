@@ -8,6 +8,17 @@
 [![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)](https://github.com/racetozero/ferment/blob/main/rust-toolchain.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
+<table>
+  <tr>
+    <th width="50%">Install</th>
+    <th width="50%">Update and upgrade</th>
+  </tr>
+  <tr>
+    <td valign="top"><img alt="fm installing azure-cli" src="https://github.com/user-attachments/assets/2d02873e-efab-4290-b2d7-8d8f4ee441fe" /></td>
+    <td valign="top"><img alt="fm updating taps and upgrading packages" src="https://github.com/user-attachments/assets/9fdf7501-3c61-4c12-a3a7-ae458eb263e7" /></td>
+  </tr>
+</table>
+
 A [ridiculously fast](#performance) drop-in replacement for
 [Homebrew](https://brew.sh) on macOS and Linux. It installs formulae, casks,
 and packages from third-party taps, and it uses the same files as `brew`, so
