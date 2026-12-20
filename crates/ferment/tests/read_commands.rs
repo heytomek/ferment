@@ -159,20 +159,53 @@ fn cached_pkg(payload: &str) -> Fixture {
     fixture
 }
 
-#[test]
-fn fetch_cask_verifies_cached_pkg_once_without_installing() {
+fn cached_app() -> Fixture {
     let mut payload: serde_json::Value = serde_json::from_str(PAYLOAD).unwrap();
-    let checksum = ferment_core::sha256_hex(PKG);
     payload["casks"]["app"] = serde_json::json!({
-        "version": "2.0", "url_args": [PKG_URL], "sha256": checksum,
+        "version": "2.0", "url_args": [PKG_URL], "sha256": ferment_core::sha256_hex(PKG),
         "raw_artifacts": [[":pkg", ["Example.pkg"]]]
     });
-    let fixture = cached_pkg(&payload.to_string());
+    cached_pkg(&payload.to_string())
+}
+
+fn tap_pkg(fixture: &Fixture, tap: &str, token: &str, version: &str) {
+    let casks = fixture
+        .prefix()
+        .join("Library/Taps")
+        .join(tap)
+        .join("Casks");
+    std::fs::create_dir_all(&casks).unwrap();
+    let checksum = ferment_core::sha256_hex(PKG);
+    std::fs::write(
+        casks.join(format!("{token}.rb")),
+        format!(
+            r#"cask "{token}" do
+  version "{version}"
+  url "{PKG_URL}"
+  sha256 "{checksum}"
+  pkg "Example.pkg"
+end
+"#
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn fetch_cask_verifies_cached_pkg_once_without_installing() {
+    let fixture = cached_app();
+    let checksum = ferment_core::sha256_hex(PKG);
     let mut fetch = fixture.command();
     fetch
         .env("HOMEBREW_NO_SUDO", "1")
         .env("HOMEBREW_CASK_OPTS", "--no-quarantine")
-        .args(["fetch", "--cask", "app", "homebrew/cask/app"]);
+        .args([
+            "fetch",
+            "--cask",
+            "app",
+            "homebrew/cask/app",
+            "Homebrew/homebrew-cask/App",
+        ]);
     let output = fetch.output().unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output).matches(&checksum).count(), 1);
@@ -192,28 +225,41 @@ fn fetch_cask_verifies_cached_pkg_once_without_installing() {
 }
 
 #[test]
+fn qualified_cask_uses_local_checkout_when_api_is_disabled() {
+    let fixture = cached_app();
+    fixture.cask("app", "1.0");
+    tap_pkg(&fixture, "homebrew/homebrew-cask", "app", "3.0");
+    let reinstall = fixture
+        .command()
+        .env("HOMEBREW_NO_INSTALL_FROM_API", "1")
+        .args(["reinstall", "--dry-run", "--cask", "homebrew/cask/app"])
+        .output()
+        .unwrap();
+    assert!(reinstall.status.success(), "{}", stderr(&reinstall));
+    assert!(
+        stdout(&reinstall).contains("app 3.0"),
+        "{}",
+        stdout(&reinstall)
+    );
+
+    let fetch = fixture
+        .command()
+        .env("HOMEBREW_NO_INSTALL_FROM_API", "1")
+        .env("HOMEBREW_CASK_OPTS", "--no-quarantine")
+        .args(["fetch", "--cask", "homebrew/cask/app"])
+        .output()
+        .unwrap();
+    assert!(fetch.status.success(), "{}", stderr(&fetch));
+    let link = fixture.root.join("cache/Cask/app--3.0.pkg");
+    assert_eq!(std::fs::read(link).unwrap(), PKG);
+}
+
+#[test]
 fn fetch_casks_respects_tap_trust_and_installed_sources() {
     let fixture = cached_pkg(PAYLOAD);
     let checksum = ferment_core::sha256_hex(PKG);
-    for (owner, version) in [("acme", "1.0"), ("other", "2.0")] {
-        let casks = fixture
-            .prefix()
-            .join(format!("Library/Taps/{owner}/homebrew-tools/Casks"));
-        std::fs::create_dir_all(&casks).unwrap();
-        std::fs::write(
-            casks.join("widget.rb"),
-            format!(
-                r#"cask "widget" do
-  version "{version}"
-  url "{PKG_URL}"
-  sha256 "{checksum}"
-  pkg "Example.pkg"
-end
-"#
-            ),
-        )
-        .unwrap();
-    }
+    tap_pkg(&fixture, "acme/homebrew-tools", "widget", "1.0");
+    tap_pkg(&fixture, "other/homebrew-tools", "widget", "2.0");
     let mut fetch = fixture.command();
     fetch.env("HOMEBREW_CASK_OPTS", "--no-quarantine").args([
         "fetch",
@@ -239,10 +285,13 @@ end
         fixture
             .prefix()
             .join("Caskroom/widget/.metadata/INSTALL_RECEIPT.json"),
-        r#"{"source":{"tap":"acme/tools"}}"#,
+        r#"{"source":{"tap":"Acme/homebrew-tools"}}"#,
     )
     .unwrap();
-    let trusted = fetch.arg("widget").output().unwrap();
+    let trusted = fetch
+        .args(["widget", "acme/homebrew-tools/widget", "Acme/Tools/Widget"])
+        .output()
+        .unwrap();
     assert!(trusted.status.success(), "{}", stderr(&trusted));
     assert_eq!(stdout(&trusted).matches(&checksum).count(), 1);
 

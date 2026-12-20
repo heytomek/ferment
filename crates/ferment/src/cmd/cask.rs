@@ -62,6 +62,11 @@ pub fn env_options() -> Result<CaskOptions> {
     Ok(options)
 }
 
+fn tap_cask_name(name: &str) -> Option<String> {
+    let (tap, token) = tap::split_full_name(name)?;
+    Some(format!("{}/{token}", tap.full()))
+}
+
 /// Resolve the cask for this machine, keeping its source name for flight blocks.
 /// Fetch stops here, before install checks, dependencies or scripts.
 fn prepare(
@@ -70,13 +75,17 @@ fn prepare(
     token: &str,
     options: &CaskOptions,
 ) -> Result<(String, Prepared)> {
-    if let Some(id) = index.resolve_cask(token) {
+    // A qualified name must use the local checkout when testing edits to homebrew/cask.
+    let qualified = tap_cask_name(token);
+    if (qualified.is_none() || std::env::var_os("HOMEBREW_NO_INSTALL_FROM_API").is_none())
+        && let Some(id) = index.resolve_cask(qualified.as_deref().unwrap_or(token))
+    {
         let canonical = index.cask_token(id);
         let prepared = Prepared::new(config, canonical, &index.cask_json(id)?, options)?;
         return Ok((canonical.to_owned(), prepared));
     }
     // A bare token outside the API can name an installed tap cask.
-    let full = if tap::split_full_name(token).is_some() {
+    let full = if qualified.is_some() {
         token.to_owned()
     } else if !token.contains('/')
         && let Some(full) = state::installed_tap_full_name(&config.paths, token)
@@ -110,7 +119,7 @@ pub fn fetch_casks(ctx: &mut Ctx, tokens: &[String]) -> Result<u8> {
                 continue;
             }
         };
-        if !seen.insert(source) {
+        if !seen.insert(tap_cask_name(&source).unwrap_or(source)) {
             continue;
         }
         // Distinct taps can share a token or download URL. Finish
