@@ -12,7 +12,7 @@
 //! (the installed app may have updated itself past the receipt).
 
 use crate::api::CaskRecord;
-use crate::cask::{artifacts, state};
+use crate::cask::{artifacts, installer, state};
 use crate::index::{CaskId, FormulaId, Index, cask_flags, formula_flags};
 use crate::query::installed::{InstalledCask, Rack};
 use crate::version::{PkgVersion, Version};
@@ -211,6 +211,15 @@ fn compare_bundle(installed: &str, current: &str, short: &str, build: &str) -> O
             None => Some(Ordering::Equal),
         };
     }
+    // A self-update can move the build past the receipt. When the build
+    // still trails a single version, a larger marketing number is inconclusive.
+    if order.is_gt()
+        && valid(build)
+        && comparable(build, current)
+        && Version::new(build).compare(&Version::new(current)).is_lt()
+    {
+        return None;
+    }
     let recorded = installed.split(',').next()?;
     (order == Ordering::Less || (comparable(short, release) && comparable(recorded, release)))
         .then_some(order)
@@ -224,6 +233,10 @@ pub(crate) fn auto_updates_outdated(
     record: Option<&CaskRecord>,
     greedy: bool,
 ) -> bool {
+    // A language variation can opt out of the top-level auto_updates setting.
+    if record.is_some_and(|record| record.auto_updates != Some(true)) {
+        return true;
+    }
     if !greedy && std::env::var_os("HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS").is_some() {
         return false;
     }
@@ -242,25 +255,26 @@ pub fn cask(
     greedy: Greedy,
 ) -> Option<Outdated> {
     let flags = index.cask_flags(id);
-    if flags & cask_flags::DISABLED != 0 || flags & cask_flags::VERSION_LATEST != 0 {
+    if flags & cask_flags::DISABLED != 0 {
         return None;
     }
-    let current = index.cask_version(id);
-    if installed.version == current {
+    // The installed caskfile lives under .metadata/<version>/<timestamp>.
+    let metadata = installed.metadata_dir.parent()?.parent()?;
+    let (current, record) = installer::indexed_target(index, id, metadata, None);
+    if current == "latest" || installed.version == current {
         return None;
     }
     let outdated = flags & cask_flags::AUTO_UPDATES == 0
         || auto_updates_outdated(
-            // The installed caskfile lives under .metadata/<version>/<timestamp>.
-            installed.metadata_dir.parent()?.parent()?,
+            metadata,
             &installed.version,
-            index.cask_record(id).ok().as_ref(),
+            record.as_ref(),
             greedy.all || greedy.auto_updates,
         );
     outdated.then(|| Outdated {
         name: installed.token.clone(),
         installed_versions: vec![installed.version.clone()],
-        current_version: current.to_owned(),
+        current_version: current,
         pinned: installed.pinned.is_some(),
         pinned_version: installed.pinned.clone(),
     })
@@ -390,6 +404,12 @@ mod tests {
         }
         assert_eq!(compare_bundle("100", "2.0", "3.0", "101"), None);
         assert_eq!(compare_bundle("41", "42", "2026", "41"), Some(Less));
+        // The build has advanced past the receipt. The marketing year alone
+        // cannot establish whether this app is up to date.
+        assert_eq!(compare_bundle("41", "43", "2026", "42"), None);
+        assert_eq!(compare_bundle("41", "43", "2026", "43"), Some(Equal));
+        assert_eq!(compare_bundle("41", "43", "2026", "44"), Some(Greater));
+        assert_eq!(compare_bundle("41,1", "43,3", "44", "2"), Some(Greater));
     }
 
     #[test]

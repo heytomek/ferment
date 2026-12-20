@@ -451,7 +451,7 @@ pub fn upgrade(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
         let casks = if formula_only {
             Vec::new()
         } else {
-            super::cask::outdated_tokens(ctx, greedy, greedy_latest, greedy_auto)?
+            super::cask::outdated_tokens(ctx, &cask_flags, greedy, greedy_latest, greedy_auto)?
         };
         (formulae, casks)
     } else {

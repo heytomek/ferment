@@ -13,7 +13,7 @@ use super::record::{self, Artifact, Placeholders};
 use super::{CaskConfig, CaskOptions, container, directives, state, system};
 use crate::api::CaskRecord;
 use crate::config::Config;
-use crate::index::{Index, cask_flags};
+use crate::index::{CaskId, Index, cask_flags};
 use crate::ui;
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Map, Value, json};
@@ -48,6 +48,16 @@ pub struct Prepared {
     pub container: Option<Map<String, Value>>,
     /// The cask's Ruby file, when it has flight blocks to run.
     pub ruby_source: Option<String>,
+}
+
+/// Only records with language variations need to query the system.
+fn install_languages(config: &mut CaskConfig) -> Vec<String> {
+    let mut languages = config.languages();
+    if languages.is_empty() {
+        languages = record::system_languages();
+        config.default.insert("languages".into(), json!(languages));
+    }
+    languages
 }
 
 fn reason_text(args: Option<&Value>) -> String {
@@ -94,20 +104,7 @@ impl Prepared {
         let home = super::home();
         let saved = state::read_config(&config.paths, token);
         let mut cask_config = CaskConfig::for_install(&home, saved.as_ref(), options);
-        let mut detected = None;
-        let (record, language) = record::load(json, token, || {
-            let mut languages = cask_config.languages();
-            if languages.is_empty() {
-                languages = record::system_languages();
-                detected = Some(languages.clone());
-            }
-            languages
-        })?;
-        if let Some(languages) = detected {
-            cask_config
-                .default
-                .insert("languages".into(), json!(languages));
-        }
+        let (record, language) = record::load(json, token, || install_languages(&mut cask_config))?;
         let placeholders = Placeholders {
             appdir: cask_config.dir("appdir").to_string_lossy().into_owned(),
             prefix: config.paths.prefix.to_string_lossy().into_owned(),
@@ -889,6 +886,33 @@ pub fn uninstall(
 
 pub use crate::outdated::Greedy;
 
+/// Resolve the same version and artifacts as a named upgrade before
+/// comparing either the receipt or the installed app with the catalog.
+pub(crate) fn indexed_target(
+    index: &Index,
+    id: CaskId,
+    metadata: &Path,
+    options: Option<&CaskOptions>,
+) -> (String, Option<CaskRecord>) {
+    let languages = || {
+        let home = super::home();
+        let saved = state::read_config_at(metadata);
+        let mut env = CaskOptions::default();
+        if options.is_none() {
+            let _ = super::apply_env_opts(&mut env, &home);
+        }
+        let mut config = CaskConfig::for_install(&home, saved.as_ref(), options.unwrap_or(&env));
+        install_languages(&mut config)
+    };
+    if index.cask_flags(id) & cask_flags::AUTO_UPDATES != 0
+        && let Ok(json) = index.cask_json(id)
+        && let Ok((record, _)) = record::load(&json, index.cask_token(id), languages)
+    {
+        return (record.version().to_owned(), Some(record));
+    }
+    (index.cask_version(id).to_owned(), None)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutdatedCask {
     pub token: String,
@@ -910,13 +934,23 @@ pub fn outdated(
     tokens: Option<&[String]>,
     greedy: Greedy,
 ) -> Vec<OutdatedCask> {
-    outdated_matching(config, index, tokens, greedy, false)
+    outdated_matching(config, index, tokens, greedy, false, None)
+}
+
+/// Bulk upgrades can override the saved language with `--language`.
+pub fn outdated_for_upgrade(
+    config: &Config,
+    index: &Index,
+    greedy: Greedy,
+    options: &CaskOptions,
+) -> Vec<OutdatedCask> {
+    outdated_matching(config, index, None, greedy, false, Some(options))
 }
 
 /// The read-only scan has already checked indexed casks. Avoid reading
 /// their receipts and app bundles again while checking third-party taps.
 pub fn outdated_taps(config: &Config, index: &Index, greedy: Greedy) -> Vec<OutdatedCask> {
-    outdated_matching(config, index, None, greedy, true)
+    outdated_matching(config, index, None, greedy, true, None)
 }
 
 fn outdated_matching(
@@ -925,6 +959,7 @@ fn outdated_matching(
     tokens: Option<&[String]>,
     greedy: Greedy,
     taps_only: bool,
+    options: Option<&CaskOptions>,
 ) -> Vec<OutdatedCask> {
     let env_greedy = std::env::var_os("HOMEBREW_UPGRADE_GREEDY").is_some();
     let greedy_casks: Vec<String> = std::env::var("HOMEBREW_UPGRADE_GREEDY_CASKS")
@@ -943,14 +978,13 @@ fn outdated_matching(
             .or_else(|| index.cask_rename(&token).and_then(|new| index.cask_id(new)));
         // A cask from a third-party tap: its receipt names the tap, and the
         // tap's Ruby file gives the current version.
-        let (flags, current, install_name, tap_record) = match id {
+        let metadata = state::metadata_dir(&config.paths, &token);
+        let (flags, current, install_name, record) = match id {
             Some(_) if taps_only => continue,
-            Some(id) => (
-                index.cask_flags(id),
-                index.cask_version(id).to_owned(),
-                token.clone(),
-                None,
-            ),
+            Some(id) => {
+                let (version, record) = indexed_target(index, id, &metadata, options);
+                (index.cask_flags(id), version, token.clone(), record)
+            }
             None => {
                 let Some(full) = state::installed_tap_full_name(&config.paths, &token) else {
                     continue;
@@ -966,9 +1000,6 @@ fn outdated_matching(
                 };
                 let version = record.version.clone().unwrap_or_default();
                 let mut flags = 0;
-                if version == "latest" {
-                    flags |= cask_flags::VERSION_LATEST;
-                }
                 if record.auto_updates == Some(true) {
                     flags |= cask_flags::AUTO_UPDATES;
                 }
@@ -982,14 +1013,13 @@ fn outdated_matching(
             continue;
         }
         let greedy_here = greedy.all || named || env_greedy || greedy_casks.contains(&token);
-        let is_outdated = if flags & cask_flags::VERSION_LATEST != 0 || current == "latest" {
+        let is_outdated = if current == "latest" {
             greedy_here || greedy.latest
         } else if installed == current {
             false
         } else if flags & cask_flags::AUTO_UPDATES != 0 {
-            let record = tap_record.or_else(|| index.cask_record(id?).ok());
             crate::outdated::auto_updates_outdated(
-                &state::metadata_dir(&config.paths, &token),
+                &metadata,
                 &installed,
                 record.as_ref(),
                 greedy_here || greedy.auto_updates,
@@ -1297,25 +1327,109 @@ end
         );
     }
 
+    fn app_index(config: &Config, version: &str, variations: Value) -> Index {
+        let record = json!({
+            "version": version, "names": ["App"], "auto_updates": true,
+            "language_variations": variations,
+            "url_args": ["https://example.invalid/app.zip"], "sha256": "a",
+            "raw_artifacts": [[":app", ["App.app"]]]
+        });
+        let payload = json!({"formulae": {}, "casks": {"app": record}}).to_string();
+        let file = config.paths.prefix.join("index.bin");
+        std::fs::create_dir_all(&config.paths.prefix).unwrap();
+        std::fs::write(
+            &file,
+            crate::index::build(&payload, &config.platform, (0, 0)).unwrap(),
+        )
+        .unwrap();
+        Index::open(&file).unwrap()
+    }
+
+    fn write_app_version(plist: &Path, short: &str, build: &str) {
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        std::fs::write(
+            plist,
+            format!(
+                "<plist><dict><key>CFBundleShortVersionString</key><string>{short}</string>\
+                 <key>CFBundleVersion</key><string>{build}</string></dict></plist>"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn greedy_uses_the_saved_language_version() {
+        // The receipt or the bundle can match the default release while
+        // the selected language still has an update.
+        for (receipt, short, expected) in [
+            ("1.0", "2.0", Some("2.1")),
+            ("2.0", "2.0", Some("2.1")),
+            ("1.0", "2.1", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let config = config(&root);
+            let paths = &config.paths;
+            let variations = json!([
+                {":languages": ["en"], ":default": true},
+                {":languages": ["de"], ":overrides": {"version": "2.1"}},
+                {":languages": ["fr"], ":overrides": {"auto_updates": false}}
+            ]);
+            let index = app_index(&config, "2.0", variations);
+            let id = index.cask_id("app").unwrap();
+            let metadata = state::metadata_dir(paths, "app");
+            state::write_caskfile(paths, "app", receipt, &json!({})).unwrap();
+            state::write_json(
+                &metadata.join("config.json"),
+                &json!({"explicit": {"languages": ["de"], "appdir": root}}),
+                false,
+            )
+            .unwrap();
+            state::write_json(
+                &metadata.join("INSTALL_RECEIPT.json"),
+                &json!({"uninstall_artifacts": [{"app": ["App.app"]}]}),
+                false,
+            )
+            .unwrap();
+            let prepared = Prepared::new(
+                &config,
+                "app",
+                &index.cask_json(id).unwrap(),
+                &CaskOptions::default(),
+            )
+            .unwrap();
+            assert_eq!(prepared.version(), "2.1");
+            let installed = crate::query::installed::InstalledCask::read(paths, "app").unwrap();
+            let greedy = Greedy {
+                all: true,
+                ..Greedy::default()
+            };
+            let plist = root.join("App.app/Contents/Info.plist");
+            write_app_version(&plist, short, "12");
+            let entry = crate::outdated::cask(&index, &installed, id, greedy);
+            assert_eq!(entry.as_ref().map(|c| c.current_version.as_str()), expected);
+            let bulk = outdated(&config, &index, None, greedy);
+            assert_eq!(bulk.first().map(|c| c.current.as_str()), expected);
+            assert_eq!(
+                !prepared.is_current(paths, &installed.version),
+                expected.is_some()
+            );
+            let mut options = CaskOptions::default();
+            options.explicit.insert("languages".into(), json!(["en"]));
+            assert!(outdated_for_upgrade(&config, &index, greedy, &options).is_empty());
+            options.explicit.insert("languages".into(), json!(["fr"]));
+            let french = outdated_for_upgrade(&config, &index, greedy, &options);
+            assert_eq!(!french.is_empty(), receipt != "2.0");
+        }
+    }
+
     #[test]
     fn greedy_checks_the_installed_app_before_upgrading() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let config = config(&root);
         let paths = &config.paths;
-        let record = json!({
-            "version": "2.0,12", "names": ["App"], "auto_updates": true,
-            "url_args": ["https://example.invalid/app.zip"], "sha256": "a",
-            "raw_artifacts": [[":app", ["App.app"]]]
-        });
-        let payload = json!({"formulae": {}, "casks": {"app": record}}).to_string();
-        let file = root.join("index.bin");
-        std::fs::write(
-            &file,
-            crate::index::build(&payload, &config.platform, (0, 0)).unwrap(),
-        )
-        .unwrap();
-        let index = Index::open(&file).unwrap();
+        let index = app_index(&config, "2.0,12", json!([]));
         let id = index.cask_id("app").unwrap();
         let prepared = Prepared::new(
             &config,
@@ -1354,21 +1468,10 @@ end
             assert_eq!(!prepared.is_current(paths, &installed.version), expected);
         };
         let plist = appdir.join("Renamed.app/Contents/Info.plist");
-        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         check(true); // Missing bundle: fall back to the receipt.
-        let write_build = |build: &str| {
-            std::fs::write(
-                &plist,
-                format!(
-                    "<plist><dict><key>CFBundleShortVersionString</key><string>2.0</string>\
-                 <key>CFBundleVersion</key><string>{build}</string></dict></plist>"
-                ),
-            )
-            .unwrap();
-        };
-        write_build("11");
+        write_app_version(&plist, "2.0", "11");
         check(true);
-        write_build("12");
+        write_app_version(&plist, "2.0", "12");
         check(false);
         #[cfg(target_os = "macos")]
         {

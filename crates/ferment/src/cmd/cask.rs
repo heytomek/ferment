@@ -4,7 +4,7 @@
 use super::Ctx;
 use crate::args::Args;
 use anyhow::{Result, bail};
-use ferment_core::cask::installer::{self, Action, Greedy, Meta, OutdatedCask, Prepared};
+use ferment_core::cask::installer::{self, Action, Greedy, Meta, Prepared};
 use ferment_core::cask::{self, CaskOptions, fetch, state};
 use ferment_core::install::{InstallOptions, Mode};
 use ferment_core::ui;
@@ -516,43 +516,32 @@ pub fn uninstall(
     Ok(code)
 }
 
-/// Outdated casks with their installed and current versions (pinned ones
-/// included), for `fm outdated --cask`.
-pub fn outdated(
+/// Outdated, unpinned cask tokens for `fm upgrade` without names.
+pub fn outdated_tokens(
     ctx: &mut Ctx,
-    tokens: Option<&[String]>,
+    options: &CaskOptions,
     greedy: bool,
     greedy_latest: bool,
     greedy_auto: bool,
-) -> Result<Vec<OutdatedCask>> {
+) -> Result<Vec<String>> {
     if !ctx.config.platform.is_macos() {
         return Ok(Vec::new());
     }
     let config = ctx.config.clone();
     let index = ctx.index()?;
-    Ok(installer::outdated(
+    let outdated = installer::outdated_for_upgrade(
         &config,
         index,
-        tokens,
         Greedy {
             all: greedy,
             latest: greedy_latest,
             auto_updates: greedy_auto,
         },
-    ))
-}
-
-/// Outdated, unpinned cask tokens for `fm upgrade` without names.
-pub fn outdated_tokens(
-    ctx: &mut Ctx,
-    greedy: bool,
-    greedy_latest: bool,
-    greedy_auto: bool,
-) -> Result<Vec<String>> {
-    let paths = ctx.config.paths.clone();
-    Ok(outdated(ctx, None, greedy, greedy_latest, greedy_auto)?
+        options,
+    );
+    Ok(outdated
         .into_iter()
-        .filter(|cask| !state::is_pinned(&paths, &cask.token))
+        .filter(|cask| !state::is_pinned(&config.paths, &cask.token))
         .map(|cask| cask.install_name)
         .collect())
 }
