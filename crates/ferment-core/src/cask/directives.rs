@@ -10,7 +10,7 @@ use super::artifacts::{Env, script_command};
 use super::record::Artifact;
 use super::system::{self, SysCommand};
 use crate::ui;
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -262,40 +262,9 @@ fn run_directive(
         "pkgutil" => {
             ui::ohai("Uninstalling packages with `sudo` (which may request your password)...");
             for pattern in strings(value) {
-                let listed = system::run(
-                    &SysCommand::new("/usr/sbin/pkgutil", &[&format!("--pkgs={pattern}")]),
-                    dry_run,
-                    false,
-                )?;
-                for id in listed
-                    .stdout
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                {
-                    crate::ui::say(format_args!("{id}"));
-                    let info = system::run(
-                        &SysCommand::new("/usr/sbin/pkgutil", &["--pkg-info-plist", id]),
-                        false,
-                        false,
-                    )?;
-                    let files = system::run(
-                        &SysCommand::new("/usr/sbin/pkgutil", &["--files", id]),
-                        false,
-                        false,
-                    )?;
-                    let root = package_root(&info.stdout);
-                    let entries: Vec<&str> = files
-                        .stdout
-                        .lines()
-                        .filter(|line| !line.is_empty())
-                        .collect();
-                    for command in package_removal(id, &root, &entries, |path| {
-                        path.is_dir() && !path.is_symlink()
-                    }) {
-                        system::run(&command, dry_run, false)?;
-                    }
-                }
+                uninstall_packages(&pattern, |command| {
+                    system::run_with_status(command, dry_run, false)
+                })?;
             }
         }
         "delete" => {
@@ -597,18 +566,85 @@ pub fn launchctl_pids(listing: &str, id: &str) -> Vec<u32> {
         .collect()
 }
 
-/// `volume` + `install-location` from `pkgutil --pkg-info-plist`.
+/// Stop on the first failed command. In particular, never forget the
+/// receipt for a package whose files could not be removed.
+fn uninstall_packages(
+    pattern: &str,
+    mut run: impl FnMut(&SysCommand) -> Result<(system::Ran, Option<i32>)>,
+) -> Result<()> {
+    let list = SysCommand::new("/usr/sbin/pkgutil", &[&format!("--pkgs={pattern}")]);
+    let (listed, code) = run(&list)?;
+    // pkgutil exits 1 without output when nothing matches.
+    if code == Some(1) && listed.stdout.is_empty() && listed.stderr.is_empty() {
+        return Ok(());
+    }
+    for id in listed
+        .checked(&list)?
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        ui::say(format_args!("{id}"));
+        let mut query = |flag: &str| -> Result<String> {
+            let command = SysCommand::new("/usr/sbin/pkgutil", &[flag, id]);
+            let (result, _) = run(&command)?;
+            Ok(result.checked(&command)?.stdout)
+        };
+        let root = checked_package_root(&query("--pkg-info-plist")?)
+            .with_context(|| format!("invalid package receipt for {id}"))?;
+        let files = query("--files")?;
+        let entries: Vec<_> = files.lines().filter(|line| !line.is_empty()).collect();
+        for entry in &entries {
+            super::inside(&root, entry)?;
+        }
+        let commands = package_removal(id, &root, &entries, |path| {
+            path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        });
+        for command in commands {
+            let (result, code) = run(&command)?;
+            if code == Some(1) && shared_directories(&command, &result.stderr) {
+                continue;
+            }
+            result.checked(&command)?;
+        }
+    }
+    Ok(())
+}
+
+// rmdir may leave shared directories in place. A sudo failure can return
+// the same status, so require both rmdir diagnostics and the expected state.
+fn shared_directories(command: &SysCommand, stderr: &str) -> bool {
+    command.program == "/bin/rmdir"
+        && !stderr.is_empty()
+        && stderr.lines().all(|line| line.starts_with("rmdir:"))
+        && command.args[1..]
+            .iter()
+            .all(|path| match std::fs::read_dir(path) {
+                Ok(mut entries) => matches!(entries.next(), Some(Ok(_))),
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            })
+}
+
+/// `volume` + `install-location` from `pkgutil --pkg-info-plist`, or an
+/// empty path for an invalid receipt.
 pub fn package_root(plist: &str) -> PathBuf {
-    let value = |key: &str| -> Option<String> {
-        let at = plist.find(&format!("<key>{key}</key>"))?;
-        let rest = &plist[at..];
-        let start = rest.find("<string>")? + 8;
-        let end = rest[start..].find("</string>")? + start;
-        Some(rest[start..end].to_owned())
-    };
-    let volume = value("volume").unwrap_or_else(|| "/".to_owned());
-    let location = value("install-location").unwrap_or_default();
-    Path::new(&volume).join(location.trim_start_matches('/'))
+    checked_package_root(plist).unwrap_or_default()
+}
+
+fn checked_package_root(plist: &str) -> Result<PathBuf> {
+    let volume = crate::services::plist_string(plist, "volume").context("missing volume")?;
+    let location = crate::services::plist_string(plist, "install-location")
+        .context("missing install-location")?;
+    let volume = Path::new(&volume);
+    if !volume.is_absolute()
+        || volume
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        bail!("invalid package volume {}", volume.display());
+    }
+    super::inside(volume, location.trim_start_matches('/'))
 }
 
 /// Commands that remove a package's files (files first, then directories
@@ -778,6 +814,132 @@ mod tests {
                 "/usr/bin/sudo -u root -E -- /usr/sbin/pkgutil --forget com.x.pkg",
             ]
         );
+    }
+
+    fn command_output(code: i32, stdout: &str, stderr: &str) -> (system::Ran, Option<i32>) {
+        let ran = system::Ran {
+            success: code == 0,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
+        (ran, Some(code))
+    }
+
+    #[test]
+    fn package_removal_stops_at_the_first_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Tools & Extras");
+        std::fs::create_dir(&root).unwrap();
+        let info = format!(
+            "<dict><key>volume</key>\n\t<string>{}</string>\n\
+             <key>install-location</key>\n\t<string>Tools &amp; Extras</string></dict>",
+            dir.path().display()
+        );
+        let steps = [
+            ("--pkgs=example", "org.example.pkg\n"),
+            ("--pkg-info-plist", info.as_str()),
+            ("--files", "App Data\tFile\n.\n"),
+            ("-f", ""),
+            ("--", ""),
+            ("--forget", ""),
+        ];
+        let simulate = |fail_at: usize, diagnostic: &str| {
+            let mut count = 0;
+            let result = uninstall_packages("example", |command| {
+                let (arg, stdout) = steps[count];
+                assert_eq!(command.args[0], arg);
+                if command.program == "/bin/rm" {
+                    assert_eq!(Path::new(&command.args[2]), root.join("App Data\tFile"));
+                }
+                let result = if count == fail_at {
+                    command_output(1, stdout, diagnostic)
+                } else {
+                    command_output(0, stdout, "")
+                };
+                count += 1;
+                Ok(result)
+            });
+            (result, count)
+        };
+        for failure in 0..steps.len() {
+            let (result, count) = simulate(failure, "test failure");
+            assert!(result.unwrap_err().to_string().contains("test failure"));
+            assert_eq!(count, failure + 1);
+        }
+        // A failed rmdir is expected for a shared, non-empty directory.
+        std::fs::write(root.join("unrelated"), b"").unwrap();
+        let (result, count) = simulate(4, "rmdir: shared: Directory not empty");
+        result.unwrap();
+        assert_eq!(count, steps.len());
+        for diagnostic in [
+            "",
+            "sudo: authorization failed",
+            "rmdir: shared\nsudo: failed",
+        ] {
+            let (result, count) = simulate(4, diagnostic);
+            assert!(result.is_err());
+            assert_eq!(count, 5);
+        }
+    }
+
+    #[test]
+    fn package_lookup_distinguishes_no_matches_from_errors() {
+        for code in [Some(1), Some(2), None] {
+            let result = uninstall_packages("example", |_| Ok((system::Ran::default(), code)));
+            assert_eq!(result.is_ok(), code == Some(1));
+        }
+    }
+
+    #[test]
+    fn package_dry_run_and_interrupted_batch() {
+        let mut calls = 0;
+        uninstall_packages("example", |command| {
+            calls += 1;
+            system::run_with_status(command, true, false)
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+
+        let mut queried = Vec::new();
+        let result = uninstall_packages("example", |command| {
+            let stdout = match command.args[0].as_str() {
+                "--pkgs=example" => "org.example.first\norg.example.second",
+                "--pkg-info-plist" => {
+                    queried.push(command.args[1].clone());
+                    "<key>volume</key><string>/</string><key>install-location</key><string>/</string>"
+                }
+                "--files" => "Library/Example/file",
+                "-f" => bail!("authorization unavailable"),
+                other => panic!("unexpected operation {other}"),
+            };
+            Ok(command_output(0, stdout, ""))
+        });
+        assert_eq!(result.unwrap_err().to_string(), "authorization unavailable");
+        assert_eq!(queried, ["org.example.first"]);
+    }
+
+    #[test]
+    fn invalid_package_paths_abort_before_any_removal() {
+        let info =
+            "<key>volume</key><string>/</string><key>install-location</key><string>Apps</string>";
+        for (plist, files) in [
+            ("", "item"),
+            ("<key>volume</key><string>/</string>", "item"),
+            (info, "item\n../other"),
+            (info, "/other"),
+        ] {
+            let result = uninstall_packages("example", |command| {
+                assert!(!command.sudo);
+                let stdout = match command.args[0].as_str() {
+                    "--pkgs=example" => "org.example.pkg",
+                    "--pkg-info-plist" => plist,
+                    "--files" => files,
+                    arg => panic!("unexpected command argument {arg}"),
+                };
+                Ok(command_output(0, stdout, ""))
+            });
+            assert!(result.is_err());
+        }
     }
 
     #[test]

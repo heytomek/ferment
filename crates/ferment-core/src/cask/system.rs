@@ -96,15 +96,36 @@ pub struct Ran {
     pub stderr: String,
 }
 
+impl Ran {
+    pub(super) fn checked(self, command: &SysCommand) -> Result<Self> {
+        if !self.success {
+            bail!("`{}` failed: {}", command.display(), self.stderr.trim());
+        }
+        Ok(self)
+    }
+}
+
 /// Run `command`, or print it when `dry_run`. Output is captured unless
 /// `print_output`, in which case it streams to the terminal.
 pub fn run(command: &SysCommand, dry_run: bool, print_output: bool) -> Result<Ran> {
+    Ok(run_with_status(command, dry_run, print_output)?.0)
+}
+
+/// Some commands distinguish an empty result from an error by exit code.
+pub(super) fn run_with_status(
+    command: &SysCommand,
+    dry_run: bool,
+    print_output: bool,
+) -> Result<(Ran, Option<i32>)> {
     if dry_run {
         crate::ui::say(format_args!("Would run: {}", command.display()));
-        return Ok(Ran {
-            success: true,
-            ..Ran::default()
-        });
+        return Ok((
+            Ran {
+                success: true,
+                ..Ran::default()
+            },
+            None,
+        ));
     }
     if cfg!(test) {
         bail!(
@@ -148,20 +169,17 @@ pub fn run(command: &SysCommand, dry_run: bool, print_output: bool) -> Result<Ra
     let output = child
         .wait_with_output()
         .with_context(|| format!("wait for `{}`", command.display()))?;
-    Ok(Ran {
+    let ran = Ran {
         success: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
+    };
+    Ok((ran, output.status.code()))
 }
 
 /// Run and fail with the command's error output when it does not succeed.
 pub fn run_checked(command: &SysCommand, dry_run: bool, print_output: bool) -> Result<Ran> {
-    let ran = run(command, dry_run, print_output)?;
-    if !ran.success {
-        bail!("`{}` failed: {}", command.display(), ran.stderr.trim());
-    }
-    Ok(ran)
+    run(command, dry_run, print_output)?.checked(command)
 }
 
 #[cfg(test)]
