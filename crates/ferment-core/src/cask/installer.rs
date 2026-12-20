@@ -7,6 +7,7 @@
 //! rank order, write `config.json` and the receipt. Any failure removes what
 //! was installed and puts the old version back.
 
+use super::approval::Approvals;
 use super::artifacts::{self, Env};
 use super::fetch::{FetchJob, Fetched};
 use super::record::{self, Artifact, Placeholders};
@@ -288,6 +289,7 @@ struct Previous {
     staged_backup: PathBuf,
     metadata_backup: PathBuf,
     quit: Vec<String>,
+    approvals: Option<Approvals>,
     on_request: Option<bool>,
 }
 
@@ -359,30 +361,38 @@ pub fn uninstall_phases(env: &Env<'_>, list: &[Artifact], zap: bool) -> Result<V
     Ok(quit)
 }
 
+// The incoming appdir is a fallback for recovery, never evidence of approval.
+fn may_inherit_approval(action: Action, options: &CaskOptions, saved: Option<&CaskConfig>) -> bool {
+    action == Action::Upgrade
+        && options.quarantine
+        && !options.adopt
+        && !options.dry_run
+        && saved
+            .and_then(|config| config.configured_dir("appdir"))
+            .is_some_and(|dir| dir.is_absolute())
+}
+
 /// Remove the old version's artifacts and move its files aside.
 fn set_aside(
     config: &Config,
     prepared: &Prepared,
     version: &str,
     options: &CaskOptions,
-    zap: bool,
+    action: Action,
     temp: &Path,
 ) -> Result<Previous> {
     let paths = &config.paths;
     let token = prepared.token.as_str();
     let receipt = state::read_receipt(paths, token);
-    let artifacts = receipt
-        .as_ref()
-        .and_then(state::receipt_artifacts)
-        .unwrap_or_else(|| prepared.artifacts.clone());
-    let saved = state::read_config(paths, token).unwrap_or_else(|| prepared.config.clone());
+    let recorded = receipt.as_ref().and_then(state::receipt_artifacts);
+    let saved = state::read_config(paths, token);
     let staged = paths.caskroom.join(token).join(version);
     let env = Env {
         paths,
         token,
         version,
         staged: staged.clone(),
-        config: &saved,
+        config: saved.as_ref().unwrap_or(&prepared.config),
         options,
         home: super::home(),
         auto_updates: prepared.record.auto_updates.unwrap_or(false),
@@ -390,6 +400,15 @@ fn set_aside(
         skip_missing: true,
         upgrading: true,
     };
+    let approvals = if may_inherit_approval(action, options, saved.as_ref()) {
+        recorded
+            .as_deref()
+            .and_then(|list| Approvals::capture(&env, list))
+    } else {
+        None
+    };
+    let artifacts = recorded.unwrap_or_else(|| prepared.artifacts.clone());
+    let zap = options.zap && action == Action::Reinstall;
     let quit = match uninstall_phases(&env, &artifacts, zap) {
         Ok(quit) => quit,
         Err(error) => {
@@ -439,10 +458,11 @@ fn set_aside(
     Ok(Previous {
         version: version.to_owned(),
         artifacts,
-        config: saved,
+        config: saved.unwrap_or_else(|| prepared.config.clone()),
         staged_backup,
         metadata_backup,
         quit,
+        approvals,
         on_request,
     })
 }
@@ -545,7 +565,7 @@ pub fn install(
             prepared,
             &old,
             options,
-            options.zap && action == Action::Reinstall,
+            action,
             temp.path(),
         )?),
         None => None,
@@ -566,8 +586,11 @@ pub fn install(
             .unwrap_or(on_request),
     );
     match (result, previous) {
-        (Ok(()), previous) => {
+        (Ok(apps), previous) => {
             if let Some(previous) = previous {
+                if let Some(approvals) = previous.approvals {
+                    approvals.inherit(&apps);
+                }
                 if previous.version != version {
                     ui::ohai(&format!(
                         "Purging files for version {} of Cask {token}",
@@ -579,7 +602,9 @@ pub fn install(
                         let _ = crate::install::make_writable_and_remove(backup);
                     }
                 }
-                reopen(&previous.quit, options);
+                reopen(&previous.quit, &apps, LSREGISTER, |command| {
+                    system::run_checked(command, options.dry_run, false).map(|_| ())
+                });
             }
             let verb = match action {
                 Action::Install => "installed",
@@ -629,7 +654,7 @@ fn stage_and_install(
     staged: &Path,
     temp: &Path,
     on_request: bool,
-) -> Result<()> {
+) -> Result<Vec<PathBuf>> {
     let paths = &config.paths;
     let token = prepared.token.as_str();
     let version = prepared.version();
@@ -744,13 +769,37 @@ fn stage_and_install(
         }
         return Err(error);
     }
-    Ok(())
+    Ok(done
+        .into_iter()
+        .filter(|(artifact, adopted)| artifact.key == "app" && !adopted)
+        .filter_map(|(artifact, _)| env.moved_target(artifact).ok())
+        .collect())
 }
 
+const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
 /// Reopen apps that were quit during an upgrade.
-fn reopen(ids: &[String], options: &CaskOptions) {
+fn reopen(
+    ids: &[String],
+    apps: &[PathBuf],
+    register: &str,
+    mut run: impl FnMut(&system::SysCommand) -> Result<()>,
+) {
     if ids.is_empty() {
         return;
+    }
+    // A bundle identifier can still point to the old copy. Register
+    // the installed targets before asking Launch Services to open them.
+    if Path::new(register).is_file() {
+        for app in apps
+            .iter()
+            .filter(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
+        {
+            let command = system::SysCommand::new(register, &["-f"]).arg(app.to_string_lossy());
+            if let Err(error) = run(&command) {
+                ui::warn(&format!("Could not register {}: {error:#}", app.display()));
+            }
+        }
     }
     let noun = if ids.len() == 1 {
         "application"
@@ -763,11 +812,11 @@ fn reopen(ids: &[String], options: &CaskOptions) {
     ));
     for id in ids {
         crate::ui::say(format_args!("{id}"));
-        let _ = system::run(
-            &system::SysCommand::new("/usr/bin/open", &["-b", id]),
-            options.dry_run,
-            false,
-        );
+        // Let Launch Services supply the user's environment.
+        let command = system::SysCommand::new("/usr/bin/env", &["-i", "/usr/bin/open", "-b", id]);
+        if let Err(error) = run(&command) {
+            ui::warn(&format!("Could not reopen {id}: {error:#}"));
+        }
     }
 }
 
@@ -1009,6 +1058,65 @@ pub fn outdated(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_approval_needs_a_recorded_app_directory_and_an_upgrade() {
+        let mut saved = CaskConfig::default();
+        let mut options = CaskOptions {
+            quarantine: true,
+            ..Default::default()
+        };
+        let eligible = |opts: &CaskOptions, config: &CaskConfig| {
+            may_inherit_approval(Action::Upgrade, opts, Some(config))
+        };
+        assert!(!may_inherit_approval(Action::Upgrade, &options, None));
+        assert!(!eligible(&options, &saved));
+        saved.explicit.insert("appdir".into(), json!("relative"));
+        assert!(!eligible(&options, &saved));
+        saved.explicit.insert("appdir".into(), json!("/Example"));
+        assert!(eligible(&options, &saved));
+        assert!(!may_inherit_approval(
+            Action::Reinstall,
+            &options,
+            Some(&saved)
+        ));
+        options.adopt = true;
+        assert!(!eligible(&options, &saved));
+        options.adopt = false;
+        options.dry_run = true;
+        assert!(!eligible(&options, &saved));
+        options.dry_run = false;
+        options.quarantine = false;
+        assert!(!eligible(&options, &saved));
+    }
+
+    #[test]
+    fn register_targets_before_reopening_only_confirmed_quits() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("register");
+        std::fs::write(&tool, b"").unwrap();
+        let register = tool.to_str().unwrap();
+        let app = dir.path().join("Example App.app");
+        let link = dir.path().join("Link.app");
+        std::fs::create_dir(&app).unwrap();
+        std::os::unix::fs::symlink(&app, &link).unwrap();
+        let targets = [app.clone(), link, dir.path().join("Missing.app")];
+        reopen(&[], &targets, register, |_| panic!("no apps quit"));
+        let ids = ["org.example.One".into(), "org.example.Two".into()];
+        let mut calls = Vec::new();
+        reopen(&ids, &targets, register, |command| {
+            calls.push(command.clone());
+            anyhow::bail!("simulated failure")
+        });
+        assert_eq!(
+            calls,
+            [
+                system::SysCommand::new(register, &["-f"]).arg(app.to_string_lossy()),
+                system::SysCommand::new("/usr/bin/env", &["-i", "/usr/bin/open", "-b", &ids[0]]),
+                system::SysCommand::new("/usr/bin/env", &["-i", "/usr/bin/open", "-b", &ids[1]]),
+            ]
+        );
+    }
 
     fn config(root: &Path) -> Config {
         let platform = crate::config::Platform::detect();

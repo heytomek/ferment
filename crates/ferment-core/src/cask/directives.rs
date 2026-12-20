@@ -12,6 +12,9 @@ use super::system::{self, SysCommand};
 use crate::ui;
 use anyhow::{Result, bail};
 use serde_json::Value;
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 pub const ORDER: [&str; 11] = [
@@ -123,6 +126,7 @@ pub fn dispatch(
     deferred_pass: bool,
     quit: &mut Vec<String>,
 ) -> Result<()> {
+    let hosts = OnceCell::new();
     for directive in ORDER {
         for stanza in stanzas {
             if deferred(&stanza.key).contains(&directive) != deferred_pass {
@@ -141,7 +145,7 @@ pub fn dispatch(
             if directive == "quit" && env.options.no_quit {
                 continue;
             }
-            run_directive(env, directive, value, quit)?;
+            run_directive(env, directive, value, quit, &hosts)?;
         }
     }
     Ok(())
@@ -152,6 +156,7 @@ fn run_directive(
     directive: &str,
     value: &Value,
     quit: &mut Vec<String>,
+    hosts: &OnceCell<Option<Hosts>>,
 ) -> Result<()> {
     let dry_run = env.options.dry_run;
     match directive {
@@ -177,19 +182,31 @@ fn run_directive(
         }
         "quit" => {
             for id in strings(value) {
-                if !dry_run && !app_running(&id) {
-                    continue;
+                if !dry_run {
+                    if !app_running(&id) {
+                        continue;
+                    }
+                    let console = std::fs::metadata("/dev/console")
+                        .ok()
+                        .map(|meta| meta.uid());
+                    if !at_console(console, rustix::process::geteuid().as_raw()) {
+                        ui::warn(&format!(
+                            "Skipping quit of '{id}' outside the active GUI session."
+                        ));
+                        continue;
+                    }
+                    if !can_stop(hosts, &id, &[]) {
+                        continue;
+                    }
                 }
                 ui::ohai(&format!("Quitting application '{id}'..."));
-                system::run(&quit_command(&id), dry_run, false)?;
+                let result = system::run(&quit_command(&id), dry_run, false)?;
                 if dry_run {
                     continue;
                 }
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                while app_running(&id) && std::time::Instant::now() < deadline {
-                    std::thread::sleep(std::time::Duration::from_millis(500));
-                }
-                if app_running(&id) {
+                if !result.success
+                    || !wait_for_exit(|| running_state(&id), std::time::Duration::from_secs(10))
+                {
                     ui::warn(&format!(
                         "Application '{id}' did not quit. Enable Automation access for \"Terminal → System Events\" in \"System Settings → Privacy & Security → Automation\" if you haven't already."
                     ));
@@ -201,19 +218,37 @@ fn run_directive(
         }
         "signal" => {
             for (signal, id) in signal_pairs(value) {
-                let pids = if dry_run { Vec::new() } else { pids_for(&id)? };
                 if dry_run {
                     crate::ui::say(format_args!(
                         "Would send {signal} to the processes of application ID '{id}'"
                     ));
+                    continue;
                 }
+                let pids = pids_for(&id)?;
+                if pids.is_empty() || !can_stop(hosts, &id, &pids) {
+                    continue;
+                }
+                let mut sent = false;
                 for pid in pids {
+                    if !owned_by_user(pid) {
+                        ui::warn(&format!(
+                            "Skipping signal to '{id}' because PID {pid} is not known to belong to the current user."
+                        ));
+                        continue;
+                    }
                     ui::ohai(&format!("Signalling '{signal}' to application ID '{id}'"));
-                    system::run(
-                        &SysCommand::new("/bin/kill", &["-s", &signal, &pid.to_string()]),
-                        dry_run,
-                        false,
-                    )?;
+                    let command = SysCommand::new("/bin/kill", &["-s", &signal, &pid.to_string()]);
+                    let result = system::run(&command, false, false)?;
+                    if result.success {
+                        sent = true;
+                    } else {
+                        ui::warn(&format!(
+                            "Could not signal '{id}' (PID {pid}): {}",
+                            result.stderr.trim()
+                        ));
+                    }
+                }
+                if sent {
                     std::thread::sleep(std::time::Duration::from_secs(3));
                 }
             }
@@ -537,11 +572,145 @@ pub fn login_item_command(name: &str) -> SysCommand {
 
 /// Whether an app with this bundle id is running (read-only `lsappinfo`).
 pub fn app_running(id: &str) -> bool {
-    std::process::Command::new("/usr/bin/lsappinfo")
+    running_state(id) == Some(true)
+}
+
+fn running_state(id: &str) -> Option<bool> {
+    let output = std::process::Command::new("/usr/bin/lsappinfo")
         .args(["find", &format!("bundleid={id}")])
         .stdin(std::process::Stdio::null())
         .output()
-        .is_ok_and(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| !output.stdout.trim_ascii().is_empty())
+}
+
+// Only a confirmed exit qualifies an app for reopening.
+fn wait_for_exit(mut running: impl FnMut() -> Option<bool>, timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match running() {
+            Some(false) => return true,
+            Some(true) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn at_console(owner: Option<u32>, user: u32) -> bool {
+    // The console belongs to root at the login window.
+    user != 0 && owner == Some(user)
+}
+
+/// Follow parents through shell and login processes. Missing rows and
+/// cycles mean we cannot establish that it is safe to stop an app.
+fn ancestors(listing: &str, mut pid: u32) -> Option<Vec<u32>> {
+    let parents: HashMap<u32, u32> = listing
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+        })
+        .collect();
+    let mut pids = Vec::new();
+    while pid > 1 {
+        if pids.contains(&pid) {
+            return None;
+        }
+        pids.push(pid);
+        pid = *parents.get(&pid)?;
+    }
+    (pid == 1).then_some(pids)
+}
+
+struct Hosts {
+    pids: Vec<u32>,
+    bundles: Vec<String>,
+}
+
+impl Hosts {
+    fn read() -> Option<Self> {
+        let ps = system::run_checked(
+            &SysCommand::new("/bin/ps", &["-axo", "pid=,ppid="]),
+            false,
+            false,
+        )
+        .ok()?;
+        let pids = ancestors(&ps.stdout, std::process::id())?;
+        // One Launch Services query for the whole chain. Processes without
+        // an associated application produce no output.
+        let mut info = SysCommand::new("/usr/bin/lsappinfo", &[]);
+        for pid in &pids {
+            info.args
+                .extend(["info", "-only", "bundleid", "-app"].map(str::to_owned));
+            info.args.push(pid.to_string());
+        }
+        let listing = system::run_checked(&info, false, false).ok()?;
+        Self::from_listing(pids, &listing.stdout)
+    }
+
+    fn from_listing(pids: Vec<u32>, listing: &str) -> Option<Self> {
+        // Even with -only, lsappinfo can emit an ASN header and other
+        // fields for each application. Reject incomplete reports.
+        let reports = listing
+            .lines()
+            .filter(|line| line.contains(" ASN:"))
+            .count();
+        let mut bundles = Vec::new();
+        for line in listing
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("bundleID="))
+        {
+            let id = line.strip_prefix('"')?.strip_suffix('"')?;
+            if id.is_empty() || id.contains('"') {
+                return None;
+            }
+            bundles.push(id.to_owned());
+        }
+        if (!listing.trim().is_empty() && bundles.is_empty()) || reports > bundles.len() {
+            return None;
+        }
+        Some(Self { pids, bundles })
+    }
+
+    fn contains(&self, id: &str, pids: &[u32]) -> bool {
+        self.bundles
+            .iter()
+            .any(|host| host.eq_ignore_ascii_case(id))
+            || pids.iter().any(|pid| self.pids.contains(pid))
+    }
+}
+
+fn can_stop(hosts: &OnceCell<Option<Hosts>>, id: &str, pids: &[u32]) -> bool {
+    let Some(hosts) = hosts.get_or_init(Hosts::read) else {
+        ui::warn(&format!(
+            "Skipping '{id}' because the host application could not be determined."
+        ));
+        return false;
+    };
+    if hosts.contains(id, pids) {
+        ui::warn(&format!(
+            "Skipping '{id}' because ferment is running inside it."
+        ));
+        return false;
+    }
+    true
+}
+
+/// Check the real UID immediately before each signal.
+fn owned_by_user(pid: u32) -> bool {
+    let owner = SysCommand::new("/bin/ps", &["-p", &pid.to_string(), "-o", "ruid="]);
+    pid > 1
+        && system::run_checked(&owner, false, false)
+            .is_ok_and(|result| owner_matches(&result.stdout, rustix::process::getuid().as_raw()))
+}
+
+fn owner_matches(output: &str, user: u32) -> bool {
+    output.trim().parse::<u32>() == Ok(user)
 }
 
 /// `signal:` values as `(signal, bundle id)` pairs; a flat list is paired up.
@@ -571,7 +740,7 @@ pub fn signal_pairs(value: &Value) -> Vec<(String, String)> {
 
 /// PIDs of launchd jobs for a bundle id (`application.<id>.<n>` rows).
 fn pids_for(id: &str) -> Result<Vec<u32>> {
-    let listed = system::run(&SysCommand::new("/bin/launchctl", &["list"]), false, false)?;
+    let listed = system::run_checked(&SysCommand::new("/bin/launchctl", &["list"]), false, false)?;
     Ok(launchctl_pids(&listed.stdout, id))
 }
 
@@ -758,6 +927,53 @@ mod tests {
         );
         let listing = "PID\tStatus\tLabel\n123\t0\tapplication.com.x.app.12345.67890\n-\t0\tcom.x.app\n456\t0\tcom.x.app\n789\t0\tcom.x.application2\n";
         assert_eq!(launchctl_pids(listing, "com.x.app"), [123, 456]);
+    }
+
+    #[test]
+    fn only_reopen_after_confirmed_exit() {
+        let timeout = std::time::Duration::ZERO;
+        assert!(wait_for_exit(|| Some(false), timeout));
+        assert!(!wait_for_exit(|| Some(true), timeout));
+        assert!(!wait_for_exit(|| None, timeout));
+    }
+
+    #[test]
+    fn hosts_cover_nested_apps_and_signal_targets() {
+        let pids = ancestors("90 43\n 43   32\n32 9\n9 1\n99 1\n", 90).unwrap();
+        assert_eq!(pids, [90, 43, 32, 9]);
+        let listing = "[ NULL ]  ASN:0x0-0x1:\n  bundleID=\"org.example.Helper\" \n  bundle path=[ NULL ]\n\n\
+            [ NULL ]  ASN:0x0-0x2:\n  bundleID=\"org.example.Host\"\n  executable path=[ NULL ]\n";
+        let hosts = OnceCell::from(Hosts::from_listing(pids, listing));
+        assert!(hosts.get().unwrap().is_some());
+        assert!(!can_stop(&hosts, "org.example.host", &[]));
+        assert!(!can_stop(&hosts, "org.example.Helper", &[99]));
+        assert!(!can_stop(&hosts, "org.example.other", &[99, 32]));
+        assert!(can_stop(&hosts, "org.example.HostExtra", &[99]));
+    }
+
+    #[test]
+    fn unknown_processes_are_not_interrupted() {
+        assert!(ancestors("90 43\n43 90", 90).is_none());
+        assert!(ancestors("90 43", 90).is_none());
+        assert!(ancestors("90 0", 90).is_none());
+        assert!(Hosts::from_listing(vec![90], "").is_some()); // No GUI ancestors.
+        assert!(Hosts::from_listing(vec![90], "unexpected output").is_none());
+        assert!(Hosts::from_listing(vec![90], "bundleID=\"\"").is_none());
+        assert!(
+            Hosts::from_listing(
+                vec![90],
+                "A ASN:1\nbundleID=\"org.example.Helper\"\nB ASN:2"
+            )
+            .is_none()
+        );
+        assert!(!can_stop(&OnceCell::from(None), "org.example.App", &[]));
+        assert!(at_console(Some(501), 501));
+        assert!(!at_console(Some(501), 502));
+        assert!(!at_console(Some(0), 0));
+        assert!(!at_console(None, 501));
+        assert!(owner_matches(" 501\n", 501));
+        assert!(!owner_matches(" 502\n", 501));
+        assert!(!owner_matches("", 501));
     }
 
     #[test]

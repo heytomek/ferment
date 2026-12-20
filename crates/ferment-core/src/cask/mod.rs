@@ -9,6 +9,7 @@
 //! place that runs privileged or session-changing commands, and
 //! `installer` ties them together.
 
+mod approval;
 pub mod artifacts;
 pub mod container;
 pub mod directives;
@@ -129,19 +130,22 @@ impl CaskConfig {
         }
     }
 
-    /// The effective directory for a config key such as `appdir`.
-    pub fn dir(&self, key: &str) -> PathBuf {
+    fn configured_dir(&self, key: &str) -> Option<PathBuf> {
         [&self.explicit, &self.env, &self.default]
             .into_iter()
             .find_map(|layer| layer.get(key).and_then(Value::as_str))
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let default = DIRS.iter().find(|(name, _)| *name == key).map_or_else(
-                    || "/var/empty".to_owned(),
-                    |(name, value)| default_dir(name, value),
-                );
-                record::expand_tilde(&default, &home())
-            })
+    }
+
+    /// The effective directory for a config key such as `appdir`.
+    pub fn dir(&self, key: &str) -> PathBuf {
+        self.configured_dir(key).unwrap_or_else(|| {
+            let default = DIRS.iter().find(|(name, _)| *name == key).map_or_else(
+                || "/var/empty".to_owned(),
+                |(name, value)| default_dir(name, value),
+            );
+            record::expand_tilde(&default, &home())
+        })
     }
 
     /// Languages in preference order: explicit, then environment, then system.
