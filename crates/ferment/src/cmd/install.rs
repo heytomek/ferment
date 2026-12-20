@@ -476,15 +476,19 @@ pub fn upgrade(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
 }
 
 pub fn fetch(ctx: &mut Ctx, args: &mut Args) -> Result<u8> {
+    let (cask_only, _) = kind_flags(args)?;
+    args.flag(&["--retry"]);
+    if cask_only {
+        let names = args.named()?;
+        if names.is_empty() {
+            bail!(
+                "Invalid usage: This command requires at least 1 cask argument.\nExample: fm fetch --cask firefox"
+            );
+        }
+        return super::cask::fetch_casks(ctx, &names);
+    }
     let deps = args.flag(&["--deps"]);
-    args.flag(&[
-        "--force",
-        "-f",
-        "--retry",
-        "--formula",
-        "--formulae",
-        "--force-bottle",
-    ]);
+    args.flag(&["--force", "-f", "--force-bottle"]);
     let names = args.named()?;
     if names.is_empty() {
         bail!(

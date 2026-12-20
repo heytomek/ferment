@@ -1,4 +1,4 @@
-//! End-to-end tests of the read-only commands against a temporary prefix,
+//! End-to-end tests of read-only commands and fetch against a temporary prefix,
 //! Caskroom and package index, so outdated, pinned and missing states can be
 //! checked without touching the real Homebrew installation.
 
@@ -31,6 +31,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Fixture {
+        Self::with_payload(PAYLOAD)
+    }
+
+    fn with_payload(payload: &str) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let internal = root.join("cache/api/internal");
@@ -45,7 +49,7 @@ impl Fixture {
             meta.mtime() as u64 * 1_000_000_000 + meta.mtime_nsec() as u64,
         );
         let platform = ferment_core::config::Platform::detect();
-        let index = ferment_core::index::build(PAYLOAD, &platform, fingerprint).unwrap();
+        let index = ferment_core::index::build(payload, &platform, fingerprint).unwrap();
         std::fs::write(internal.join(format!("packages.{TAG}.fmidx")), index).unwrap();
         for dir in [
             "prefix/Cellar",
@@ -117,22 +121,21 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.run_with_path(args, "/usr/bin:/bin")
+        self.command().args(args).output().unwrap()
     }
 
-    fn run_with_path(&self, args: &[&str], path: &str) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_fm"))
-            .args(args)
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fm"));
+        command
             .env_clear()
             .env("HOME", self.root.join("home"))
-            .env("PATH", path)
+            .env("PATH", "/usr/bin:/bin")
             .env("FERMENT_PREFIX", self.prefix())
             .env("HOMEBREW_CACHE", self.root.join("cache"))
             .env("FERMENT_BOTTLE_TAG", TAG)
             .env("HOMEBREW_NO_COLOR", "1")
-            .env("HOMEBREW_NO_AUTO_UPDATE", "1")
-            .output()
-            .unwrap()
+            .env("HOMEBREW_NO_AUTO_UPDATE", "1");
+        command
     }
 }
 
@@ -142,6 +145,148 @@ fn stdout(output: &Output) -> String {
 
 fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+const PKG_URL: &str = "https://app.example/Example.pkg";
+const PKG: &[u8] = b"example package";
+
+fn cached_pkg(payload: &str) -> Fixture {
+    let fixture = Fixture::with_payload(payload);
+    let downloads = fixture.root.join("cache/downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let key = ferment_core::sha256_hex(PKG_URL.as_bytes());
+    std::fs::write(downloads.join(format!("{key}--Example.pkg")), PKG).unwrap();
+    fixture
+}
+
+#[test]
+fn fetch_cask_verifies_cached_pkg_once_without_installing() {
+    let mut payload: serde_json::Value = serde_json::from_str(PAYLOAD).unwrap();
+    let checksum = ferment_core::sha256_hex(PKG);
+    payload["casks"]["app"] = serde_json::json!({
+        "version": "2.0", "url_args": [PKG_URL], "sha256": checksum,
+        "raw_artifacts": [[":pkg", ["Example.pkg"]]]
+    });
+    let fixture = cached_pkg(&payload.to_string());
+    let mut fetch = fixture.command();
+    fetch
+        .env("HOMEBREW_NO_SUDO", "1")
+        .env("HOMEBREW_CASK_OPTS", "--no-quarantine")
+        .args(["fetch", "--cask", "app", "homebrew/cask/app"]);
+    let output = fetch.output().unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output).matches(&checksum).count(), 1);
+    let link = fixture.root.join("cache/Cask/app--2.0.pkg");
+    assert_eq!(std::fs::read(link).unwrap(), PKG);
+    assert!(!fixture.prefix().join("Caskroom/app").exists());
+
+    let agent = fixture.run(&["fetch", "--agent", "--cask", "app"]);
+    let envelope: serde_json::Value = serde_json::from_slice(&agent.stdout).unwrap();
+    assert_eq!(envelope["ok"], true);
+    assert!(envelope["data"]["lines"].to_string().contains(&checksum));
+
+    let mixed = fetch.arg("missing").output().unwrap();
+    assert_eq!(mixed.status.code(), Some(1));
+    assert!(stderr(&mixed).contains("Cask 'missing' is unavailable"));
+    assert!(stdout(&mixed).contains(&checksum));
+}
+
+#[test]
+fn fetch_casks_respects_tap_trust_and_installed_sources() {
+    let fixture = cached_pkg(PAYLOAD);
+    let checksum = ferment_core::sha256_hex(PKG);
+    for (owner, version) in [("acme", "1.0"), ("other", "2.0")] {
+        let casks = fixture
+            .prefix()
+            .join(format!("Library/Taps/{owner}/homebrew-tools/Casks"));
+        std::fs::create_dir_all(&casks).unwrap();
+        std::fs::write(
+            casks.join("widget.rb"),
+            format!(
+                r#"cask "widget" do
+  version "{version}"
+  url "{PKG_URL}"
+  sha256 "{checksum}"
+  pkg "Example.pkg"
+end
+"#
+            ),
+        )
+        .unwrap();
+    }
+    let mut fetch = fixture.command();
+    fetch.env("HOMEBREW_CASK_OPTS", "--no-quarantine").args([
+        "fetch",
+        "--casks",
+        "acme/tools/widget",
+    ]);
+    let denied = fetch.output().unwrap();
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(
+        stderr(&denied).contains("untrusted tap"),
+        "{}",
+        stderr(&denied)
+    );
+    let trust = fixture.root.join("home/.homebrew");
+    std::fs::create_dir_all(&trust).unwrap();
+    std::fs::write(
+        trust.join("trust.json"),
+        r#"{"trustedcasks":["acme/tools/widget","other/tools/widget"]}"#,
+    )
+    .unwrap();
+    fixture.cask("widget", "0.9");
+    std::fs::write(
+        fixture
+            .prefix()
+            .join("Caskroom/widget/.metadata/INSTALL_RECEIPT.json"),
+        r#"{"source":{"tap":"acme/tools"}}"#,
+    )
+    .unwrap();
+    let trusted = fetch.arg("widget").output().unwrap();
+    assert!(trusted.status.success(), "{}", stderr(&trusted));
+    assert_eq!(stdout(&trusted).matches(&checksum).count(), 1);
+
+    // The same token from a second tap is a distinct request.
+    let both = fetch.arg("other/tools/widget").output().unwrap();
+    assert!(both.status.success(), "{}", stderr(&both));
+    assert_eq!(stdout(&both).matches(&checksum).count(), 2);
+    for version in ["1.0", "2.0"] {
+        let link = fixture
+            .root
+            .join(format!("cache/Cask/widget--{version}.pkg"));
+        assert_eq!(std::fs::read(link).unwrap(), PKG);
+    }
+}
+
+#[test]
+fn fetch_cask_validates_arguments_and_checksum_policy() {
+    let mut payload: serde_json::Value = serde_json::from_str(PAYLOAD).unwrap();
+    payload["casks"]["app"]["sha256"] = serde_json::json!(":no_check");
+    let fixture = Fixture::with_payload(&payload.to_string());
+    for args in [
+        &["fetch", "--cask"][..],
+        &["fetch", "--formula", "--casks", "app"],
+        &["fetch", "--cask", "--deps", "app"],
+        &["fetch", "--cask", "--force-bottle", "app"],
+        &["fetch", "--cask", "--force", "app"],
+    ] {
+        let invalid = fixture.run(args);
+        assert!(!invalid.status.success());
+        assert!(stderr(&invalid).contains("Invalid usage"));
+    }
+    let denied = fixture
+        .command()
+        .env("HOMEBREW_CASK_OPTS", "--require-sha")
+        .args(["fetch", "--cask", "app"])
+        .output()
+        .unwrap();
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(
+        stderr(&denied).contains("--require-sha"),
+        "{}",
+        stderr(&denied)
+    );
+    assert!(!fixture.root.join("cache/downloads").exists());
 }
 
 #[test]
@@ -302,10 +447,12 @@ fn paths_and_shellenv() {
         bash.starts_with(&format!("export HOMEBREW_PREFIX=\"{prefix}\";\n")),
         "{bash}"
     );
-    let already = fixture.run_with_path(
-        &["shellenv", "bash"],
-        &format!("{prefix}/bin:{prefix}/sbin:/usr/bin"),
-    );
+    let already = fixture
+        .command()
+        .args(["shellenv", "bash"])
+        .env("PATH", format!("{prefix}/bin:{prefix}/sbin:/usr/bin"))
+        .output()
+        .unwrap();
     assert!(already.stdout.is_empty());
     let cache = stdout(&fixture.run(&["--cache", "foo"]));
     assert!(
@@ -391,14 +538,9 @@ fn agent_mode_prints_one_json_line_for_success_and_failure() {
     assert_eq!(outdated["data"]["formulae"][0]["name"], "foo");
 
     // Other commands give their lines; FERMENT_AGENT works like --agent.
-    let output = Command::new(env!("CARGO_BIN_EXE_fm"))
+    let output = fixture
+        .command()
         .args(["list"])
-        .env_clear()
-        .env("HOME", fixture.root.join("home"))
-        .env("PATH", "/usr/bin:/bin")
-        .env("FERMENT_PREFIX", fixture.prefix())
-        .env("HOMEBREW_CACHE", fixture.root.join("cache"))
-        .env("FERMENT_BOTTLE_TAG", TAG)
         .env("FERMENT_AGENT", "1")
         .output()
         .unwrap();

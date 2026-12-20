@@ -1,13 +1,13 @@
-//! Cask install, reinstall, upgrade, uninstall and outdated: glue between
+//! Cask fetch, install, reinstall, upgrade, uninstall and outdated: glue between
 //! the command line and `ferment_core::cask`.
 
-use super::Ctx;
+use super::{Config, Ctx, Index};
 use crate::args::Args;
 use anyhow::{Result, bail};
 use ferment_core::cask::installer::{self, Action, Greedy, Meta, OutdatedCask, Prepared};
 use ferment_core::cask::{self, CaskOptions, fetch, state};
 use ferment_core::install::{InstallOptions, Mode};
-use ferment_core::ui;
+use ferment_core::{tap, ui};
 use serde_json::Map;
 
 /// Consume the cask-only flags (`--appdir=`, `--fontdir=`, `--language=`,
@@ -62,6 +62,89 @@ pub fn env_options() -> Result<CaskOptions> {
     Ok(options)
 }
 
+/// Resolve the cask for this machine, keeping its source name for flight blocks.
+/// Fetch stops here, before install checks, dependencies or scripts.
+fn prepare(
+    config: &Config,
+    index: &Index,
+    token: &str,
+    options: &CaskOptions,
+) -> Result<(String, Prepared)> {
+    if let Some(id) = index.resolve_cask(token) {
+        let canonical = index.cask_token(id);
+        let prepared = Prepared::new(config, canonical, &index.cask_json(id)?, options)?;
+        return Ok((canonical.to_owned(), prepared));
+    }
+    // A bare token outside the API can name an installed tap cask.
+    let full = if tap::split_full_name(token).is_some() {
+        token.to_owned()
+    } else if !token.contains('/')
+        && let Some(full) = state::installed_tap_full_name(&config.paths, token)
+    {
+        full
+    } else {
+        bail!(
+            "Cask '{token}' is unavailable: No Cask with this name exists. Search for it with `fm search --cask {token}`"
+        );
+    };
+    let (canonical, json) = tap::load_cask_json(config, &full, options.quiet)?;
+    Ok((full, Prepared::new(config, &canonical, &json, options)?))
+}
+
+pub fn fetch_casks(ctx: &mut Ctx, tokens: &[String]) -> Result<u8> {
+    let config = ctx.config.clone();
+    let mut options = env_options()?;
+    options.quiet = ctx.quiet;
+    let index = ctx.index()?;
+    let mut jobs: Vec<fetch::FetchJob> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut failed = false;
+    for token in tokens {
+        let (source, job) = match prepare(&config, index, token, &options)
+            .and_then(|(source, prepared)| Ok((source, prepared.fetch_job(&options)?)))
+        {
+            Ok(pair) => pair,
+            Err(error) => {
+                ui::error(&format!("{token}: {error:#}"));
+                failed = true;
+                continue;
+            }
+        };
+        if !seen.insert(source) {
+            continue;
+        }
+        // Distinct taps can share a token or download URL. Finish
+        // conflicting writes before reusing a cache path.
+        if jobs
+            .iter()
+            .any(|other| other.token == job.token || other.url == job.url)
+        {
+            failed |= download(&config, std::mem::take(&mut jobs))?;
+        }
+        jobs.push(job);
+    }
+    if !jobs.is_empty() {
+        failed |= download(&config, jobs)?;
+    }
+    Ok(u8::from(failed))
+}
+
+/// Report each download and return whether any failed.
+fn download(config: &Config, jobs: Vec<fetch::FetchJob>) -> Result<bool> {
+    let results = ferment_core::runtime()?.block_on(fetch::fetch_all(
+        config,
+        jobs,
+        |job, result| match result {
+            Ok(file) => {
+                ui::say(format_args!("Downloaded to: {}", file.path.display()));
+                ui::say(format_args!("SHA-256: {}", file.sha256));
+            }
+            Err(error) => ui::error(&format!("{}: {error:#}", job.token)),
+        },
+    ))?;
+    Ok(results.iter().any(Result::is_err))
+}
+
 /// One cask to install, with its action and whether it was named.
 struct Planned {
     prepared: Prepared,
@@ -102,32 +185,7 @@ pub fn install(
         let mut seen: Vec<String> = Vec::new();
         let mut waiting: Vec<String> = Vec::new();
         while let Some((token, named)) = stack.pop() {
-            // A bare token of an installed tap cask means that tap's cask.
-            let token = if ferment_core::tap::split_full_name(&token).is_none()
-                && index.resolve_cask(&token).is_none()
-            {
-                state::installed_tap_full_name(&paths, &token).unwrap_or(token)
-            } else {
-                token
-            };
-            // `user/repo/token` comes from a tap's Ruby file, everything else from the API.
-            let source = if ferment_core::tap::split_full_name(&token).is_some() {
-                ferment_core::tap::load_cask_json(&config, &token, options.quiet)
-            } else {
-                match index.resolve_cask(&token) {
-                    Some(id) => index
-                        .cask_json(id)
-                        .map(|json| (index.cask_token(id).to_owned(), json)),
-                    None => {
-                        ui::error(&format!(
-                            "Cask '{token}' is unavailable: No Cask with this name exists. Search for it with `fm search --cask {token}`"
-                        ));
-                        code = 1;
-                        continue;
-                    }
-                }
-            };
-            let (canonical, json) = match source {
+            let (token, mut prepared) = match prepare(&config, index, &token, &cask_options) {
                 Ok(found) => found,
                 Err(error) => {
                     ui::error(&format!("{token}: {error:#}"));
@@ -135,22 +193,15 @@ pub fn install(
                     continue;
                 }
             };
+            let canonical = prepared.token.clone();
             if seen.contains(&canonical) {
                 continue;
             }
-            let mut prepared = match Prepared::new(&config, &canonical, &json, &cask_options) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    ui::error(&format!("{canonical}: {error:#}"));
-                    code = 1;
-                    continue;
-                }
-            };
             // Flight blocks run from the cask's Ruby file: the tap's file, or
             // homebrew/cask's source checked against the API's checksum.
             if prepared.has_ruby_blocks() {
-                let source = if ferment_core::tap::split_full_name(&token).is_some() {
-                    ferment_core::tap::cask_ruby_source(&config, &token)
+                let source = if tap::split_full_name(&token).is_some() {
+                    tap::cask_ruby_source(&config, &token)
                 } else {
                     index
                         .resolve_cask(&canonical)
