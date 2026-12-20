@@ -130,8 +130,11 @@ pub fn write_json(path: &Path, value: &Value, pretty: bool) -> Result<()> {
 }
 
 pub fn read_config(paths: &Paths, token: &str) -> Option<CaskConfig> {
-    read_json(&metadata_dir(paths, token).join("config.json"))
-        .map(|value| CaskConfig::from_json(&value))
+    read_config_at(&metadata_dir(paths, token))
+}
+
+pub(crate) fn read_config_at(metadata: &Path) -> Option<CaskConfig> {
+    read_json(&metadata.join("config.json")).map(|value| CaskConfig::from_json(&value))
 }
 
 pub fn write_config(paths: &Paths, token: &str, config: &CaskConfig) -> Result<()> {
@@ -143,7 +146,11 @@ pub fn write_config(paths: &Paths, token: &str, config: &CaskConfig) -> Result<(
 }
 
 pub fn read_receipt(paths: &Paths, token: &str) -> Option<Value> {
-    read_json(&metadata_dir(paths, token).join("INSTALL_RECEIPT.json"))
+    read_receipt_at(&metadata_dir(paths, token))
+}
+
+pub(crate) fn read_receipt_at(metadata: &Path) -> Option<Value> {
+    read_json(&metadata.join("INSTALL_RECEIPT.json"))
 }
 
 /// The receipt's `uninstall_artifacts`, decoded.

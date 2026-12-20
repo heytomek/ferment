@@ -9,13 +9,15 @@
 //! installed version differs from the index's, except for `version :latest`
 //! casks (only with `--greedy`, and ferment cannot compare download
 //! checksums offline, so they are never reported) and `auto_updates` casks
-//! (only with `--greedy`/`--greedy-auto-updates`, or when the single app's
-//! bundle version is older than the index's version).
+//! (the installed app may have updated itself past the receipt).
 
+use crate::api::CaskRecord;
+use crate::cask::{artifacts, state};
 use crate::index::{CaskId, FormulaId, Index, cask_flags, formula_flags};
 use crate::query::installed::{InstalledCask, Rack};
 use crate::version::{PkgVersion, Version};
 use std::cmp::Ordering;
+use std::path::Path;
 
 /// One outdated formula or cask, as `outdated --json=v2` prints it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,66 +95,143 @@ pub struct Greedy {
     pub auto_updates: bool,
 }
 
-/// `CFBundleShortVersionString` and `CFBundleVersion` of an app bundle whose
-/// `Info.plist` is XML. Binary property lists give `None`.
-fn bundle_versions(app: &std::path::Path) -> Option<(Option<String>, Option<String>)> {
-    let text = std::fs::read_to_string(app.join("Contents/Info.plist")).ok()?;
-    let value = |key: &str| {
-        let at = text.find(&format!("<key>{key}</key>"))?;
-        let rest = &text[at..];
-        let start = rest.find("<string>")? + "<string>".len();
-        let end = rest[start..].find("</string>")? + start;
-        Some(rest[start..end].trim().to_owned())
+/// Read the app actually installed by the cask, including a custom target
+/// or appdir. A missing receipt is not evidence that an app is current.
+fn app_versions(metadata: &Path, record: &CaskRecord, greedy: bool) -> Option<(String, String)> {
+    // A previous app cannot establish the version of a new package or
+    // multi-app distribution, even if its version happens to match.
+    let mut apps = record.raw_artifacts.iter().filter(|a| a[0] == ":app");
+    let source = apps.next()?[1][0].as_str()?;
+    if apps.next().is_some()
+        || record
+            .raw_artifacts
+            .iter()
+            .any(|a| a[0] == ":pkg" || a[0] == ":installer")
+    {
+        return None;
+    }
+    let appdir = state::read_config_at(metadata)
+        .map(|saved| saved.dir("appdir"))
+        .unwrap_or_else(|| crate::cask::appdir().into());
+    let bundle = if let Some(receipt) = state::read_receipt_at(metadata) {
+        let list = state::receipt_artifacts(&receipt)?;
+        let mut apps = list.iter().filter(|artifact| artifact.key == "app");
+        let app = apps.next()?;
+        if apps.next().is_some() {
+            return None;
+        }
+        let name = match app.target() {
+            Some(target) => crate::cask::record::expand_tilde(target, &crate::cask::home()),
+            None => Path::new(app.source().ok()?).file_name()?.into(),
+        };
+        appdir.join(name)
+    } else if !greedy {
+        // Keep the non-greedy check for old installations without a receipt.
+        appdir.join(Path::new(source).file_name()?)
+    } else {
+        return None;
     };
+    if cfg!(target_os = "macos") {
+        return artifacts::bundle_versions(&bundle);
+    }
+    // Keep XML readable on platforms without plutil.
+    let text = std::fs::read_to_string(bundle.join("Contents/Info.plist")).ok()?;
+    let field = |key| crate::services::plist_string(&text, key).unwrap_or_default();
     Some((
-        value("CFBundleShortVersionString"),
-        value("CFBundleVersion"),
+        field("CFBundleShortVersionString"),
+        field("CFBundleVersion"),
     ))
 }
 
-/// Whether a single-app `auto_updates` cask's app is older than the index's
-/// version (a simplified `auto_updates_bundle_outdated?`).
-fn app_behind(index: &Index, id: CaskId, current: &str) -> bool {
-    let Ok(record) = index.cask_record(id) else {
-        return false;
-    };
-    let apps: Vec<&str> = record
-        .raw_artifacts
-        .iter()
-        .filter(|artifact| artifact.get(0).and_then(|key| key.as_str()) == Some(":app"))
-        .filter_map(|artifact| {
-            artifact
-                .get(1)
-                .and_then(|args| args.get(0))
-                .and_then(|name| name.as_str())
-        })
-        .collect();
-    let [app] = apps.as_slice() else { return false };
-    let app_name = app.rsplit('/').next().unwrap_or(app);
-    let appdir = crate::cask::appdir();
-    let Some((short, long)) = bundle_versions(&std::path::Path::new(&appdir).join(app_name)) else {
-        return false;
-    };
-    let versions: Vec<String> = [short.clone(), long.clone()]
-        .into_iter()
-        .flatten()
-        .collect();
-    if versions.is_empty() {
+fn plain_version(s: &str) -> bool {
+    s.split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Only order plain numeric versions with matching component counts.
+/// A prerelease string like `1.0 EAP 1` may sort above the release.
+fn comparable(left: &str, right: &str) -> bool {
+    plain_version(left)
+        && plain_version(right)
+        && left.split('.').count() == right.split('.').count()
+}
+
+/// A CSV cask may list alternative builds of the same release. Matching
+/// any one suffices, but an upgrade requires being behind all of them.
+fn compare_builds(build: &str, builds: &str) -> Option<Ordering> {
+    if builds.split(',').any(|value| value == build) {
+        return Some(Ordering::Equal);
+    }
+    // Some apps prefix the numeric build with a product code.
+    let build = build
+        .split_once('-')
+        .filter(|(prefix, _)| !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_uppercase()))
+        .map_or(build, |(_, number)| number);
+    let mut result = Some(Ordering::Less);
+    for candidate in builds.split(',') {
+        if !comparable(build, candidate) {
+            result = None;
+            continue;
+        }
+        let order = Version::new(build).compare(&Version::new(candidate));
+        if order != Ordering::Less {
+            return Some(order);
+        }
+    }
+    result
+}
+
+/// Compare the bundle to the cask, not to its stale receipt. An ambiguous
+/// result must not suppress a greedy upgrade.
+fn compare_bundle(installed: &str, current: &str, short: &str, build: &str) -> Option<Ordering> {
+    let valid = |s: &str| !matches!(s, "" | "0" | "0.0");
+    if (valid(short) && short == current) || (valid(build) && build == current) {
+        return Some(Ordering::Equal);
+    }
+    if !valid(short) {
+        return None;
+    }
+    if valid(build) && current == format!("{short}-{build}") {
+        return Some(Ordering::Equal);
+    }
+    // Some casks are versioned by build number alone. An unrelated
+    // marketing version must not hide a pending build update.
+    if build == installed && comparable(build, current) {
+        return Some(Version::new(build).compare(&Version::new(current)));
+    }
+    let mut parts = current.splitn(2, ',');
+    let release = parts.next()?;
+    let order = Version::new(short).compare(&Version::new(release));
+    if short == release
+        || (order == Ordering::Equal && plain_version(short) && plain_version(release))
+    {
+        return match parts.next() {
+            Some(builds) if valid(build) => compare_builds(build, builds),
+            Some(_) => None,
+            None => Some(Ordering::Equal),
+        };
+    }
+    let recorded = installed.split(',').next()?;
+    (order == Ordering::Less || (comparable(short, release) && comparable(recorded, release)))
+        .then_some(order)
+}
+
+/// Greedy flags include casks whose bundle version is unknown. They do
+/// not force reinstalling an app that has already updated itself.
+pub(crate) fn auto_updates_outdated(
+    metadata: &Path,
+    installed: &str,
+    record: Option<&CaskRecord>,
+    greedy: bool,
+) -> bool {
+    if !greedy && std::env::var_os("HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS").is_some() {
         return false;
     }
-    let exact = [
-        versions.clone(),
-        vec![versions.join(","), versions.join("-")],
-    ]
-    .concat();
-    if exact.iter().any(|candidate| candidate == current) {
-        return false;
-    }
-    let tap_short = current.split(',').next().unwrap_or(current);
-    match short {
-        Some(short) => Version::new(&short).compare(&Version::new(tap_short)) == Ordering::Less,
-        None => false,
-    }
+    let comparison = record.and_then(|record| {
+        let (short, build) = app_versions(metadata, record, greedy)?;
+        compare_bundle(installed, record.version(), short.trim(), build.trim())
+    });
+    comparison.map_or(greedy, Ordering::is_lt)
 }
 
 /// The outdated entry of an installed cask, or `None` when current.
@@ -170,13 +249,14 @@ pub fn cask(
     if installed.version == current {
         return None;
     }
-    let auto_updates = flags & cask_flags::AUTO_UPDATES != 0;
-    let outdated = if !auto_updates || greedy.all || greedy.auto_updates {
-        true
-    } else {
-        std::env::var_os("HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS").is_none()
-            && app_behind(index, id, current)
-    };
+    let outdated = flags & cask_flags::AUTO_UPDATES == 0
+        || auto_updates_outdated(
+            // The installed caskfile lives under .metadata/<version>/<timestamp>.
+            installed.metadata_dir.parent()?.parent()?,
+            &installed.version,
+            index.cask_record(id).ok().as_ref(),
+            greedy.all || greedy.auto_updates,
+        );
     outdated.then(|| Outdated {
         name: installed.token.clone(),
         installed_versions: vec![installed.version.clone()],
@@ -277,6 +357,39 @@ mod tests {
         std::fs::write(casks.join(format!("{token}.json")), "{}").unwrap();
         std::fs::create_dir_all(paths.caskroom.join(token).join(version)).unwrap();
         InstalledCask::read(paths, token).unwrap()
+    }
+
+    #[test]
+    fn self_updates_compare_release_and_build_in_the_casks_version_scheme() {
+        use Ordering::{Equal, Greater, Less};
+        for (current, short, build, expected) in [
+            ("2.0", "2.0", "12", Some(Equal)),
+            ("2.0.0", "2.0", "12", Some(Equal)),
+            ("12", "1.0", "12", Some(Equal)),
+            ("2.0-12", "2.0", "12", Some(Equal)),
+            ("2.0,12", "2.0", "12", Some(Equal)),
+            ("2.0,12", "2.0", "11", Some(Less)),
+            ("2.0,12", "2.0", "13", Some(Greater)),
+            ("2.0,12", "3.0", "13", Some(Greater)),
+            ("2.0,12,14", "2.0", "AB-12", Some(Equal)),
+            ("2.0,12,14", "2.0", "10", Some(Less)),
+            ("2.0,12", "2.0", "", None),
+            ("2.0,12", "2.0", "0", None),
+            ("2.0,12", "2.0", "12.1", None),
+            ("2.0", "0.0", "0", None),
+            ("2.0", "1.9", "23", Some(Less)),
+            ("2.0", "2.1", "23", Some(Greater)),
+            ("2.0", "2.0 EAP 1", "23", None),
+            ("2.0", "2.0.1", "23", None),
+        ] {
+            assert_eq!(
+                compare_bundle("1.0", current, short, build),
+                expected,
+                "{current} vs {short} ({build})"
+            );
+        }
+        assert_eq!(compare_bundle("100", "2.0", "3.0", "101"), None);
+        assert_eq!(compare_bundle("41", "42", "2026", "41"), Some(Less));
     }
 
     #[test]

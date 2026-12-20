@@ -174,7 +174,6 @@ pub fn install(
                 }
             }
             let installed = state::installed_version(&paths, &canonical);
-            let current = prepared.version().to_owned();
             let action = match (mode, &installed) {
                 (_, Some(_)) if !named => None,
                 // A missing dependency is installed, also by an upgrade.
@@ -189,7 +188,7 @@ pub fn install(
                     None
                 }
                 (Mode::Install | Mode::Upgrade, Some(version)) => {
-                    if *version == current && current != "latest" {
+                    if prepared.is_current(&paths, version) {
                         ui::warn(&format!(
                             "Not upgrading {canonical}, the latest version is already installed"
                         ));

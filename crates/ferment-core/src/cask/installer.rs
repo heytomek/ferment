@@ -153,6 +153,25 @@ impl Prepared {
         self.record.version()
     }
 
+    /// Named installs and upgrades check self-updating apps greedily.
+    /// A `latest` cask still needs the download checksum check.
+    pub fn is_current(&self, paths: &crate::config::Paths, installed: &str) -> bool {
+        let current = self.version();
+        if current == "latest" {
+            return false;
+        }
+        if current == installed {
+            return true;
+        }
+        self.record.auto_updates == Some(true)
+            && !crate::outdated::auto_updates_outdated(
+                &state::metadata_dir(paths, &self.token),
+                installed,
+                Some(&self.record),
+                true,
+            )
+    }
+
     /// brew's install prelude: disabled, deprecated, macOS, architecture
     /// and sudo checks.
     pub fn check(&self, config: &Config) -> Result<()> {
@@ -879,30 +898,10 @@ pub struct OutdatedCask {
     pub install_name: String,
 }
 
-/// The app bundle version of a single-app cask, for `auto_updates` casks.
-fn bundle_version(config: &Config, token: &str) -> Option<String> {
-    let receipt = state::read_receipt(&config.paths, token)?;
-    let list = state::receipt_artifacts(&receipt)?;
-    let apps: Vec<&Artifact> = list
-        .iter()
-        .filter(|artifact| artifact.key == "app")
-        .collect();
-    let [app] = apps.as_slice() else { return None };
-    let saved = state::read_config(&config.paths, token)
-        .unwrap_or_else(|| CaskConfig::defaults(&super::home()));
-    let source = app.source().ok()?;
-    let name = app
-        .target()
-        .unwrap_or_else(|| source.rsplit('/').next().unwrap_or(source));
-    let bundle = saved.dir("appdir").join(name);
-    let (short, _) = artifacts::bundle_versions(&bundle)?;
-    (!short.is_empty()).then_some(short)
-}
-
 /// Installed casks that are outdated, with brew's rules: disabled casks
 /// never are; `version :latest` casks only with `--greedy`/`--greedy-latest`;
-/// `auto_updates` casks only with `--greedy`/`--greedy-auto-updates`, or when
-/// their single app bundle is older than the API version; others when the
+/// `auto_updates` casks when their app is older, or with greedy flags if
+/// the installed bundle version cannot be determined; others when the
 /// installed version differs from the API version. `tokens` limits the
 /// check (named casks are greedy, as in brew).
 pub fn outdated(
@@ -910,6 +909,22 @@ pub fn outdated(
     index: &Index,
     tokens: Option<&[String]>,
     greedy: Greedy,
+) -> Vec<OutdatedCask> {
+    outdated_matching(config, index, tokens, greedy, false)
+}
+
+/// The read-only scan has already checked indexed casks. Avoid reading
+/// their receipts and app bundles again while checking third-party taps.
+pub fn outdated_taps(config: &Config, index: &Index, greedy: Greedy) -> Vec<OutdatedCask> {
+    outdated_matching(config, index, None, greedy, true)
+}
+
+fn outdated_matching(
+    config: &Config,
+    index: &Index,
+    tokens: Option<&[String]>,
+    greedy: Greedy,
+    taps_only: bool,
 ) -> Vec<OutdatedCask> {
     let env_greedy = std::env::var_os("HOMEBREW_UPGRADE_GREEDY").is_some();
     let greedy_casks: Vec<String> = std::env::var("HOMEBREW_UPGRADE_GREEDY_CASKS")
@@ -928,49 +943,39 @@ pub fn outdated(
             .or_else(|| index.cask_rename(&token).and_then(|new| index.cask_id(new)));
         // A cask from a third-party tap: its receipt names the tap, and the
         // tap's Ruby file gives the current version.
-        let (flags, current, install_name) = match id {
+        let (flags, current, install_name, tap_record) = match id {
+            Some(_) if taps_only => continue,
             Some(id) => (
                 index.cask_flags(id),
                 index.cask_version(id).to_owned(),
                 token.clone(),
+                None,
             ),
             None => {
-                let Some(tap) = state::read_receipt(&config.paths, &token).and_then(|receipt| {
-                    receipt
-                        .pointer("/source/tap")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                }) else {
+                let Some(full) = state::installed_tap_full_name(&config.paths, &token) else {
                     continue;
                 };
-                if tap == "homebrew/cask" {
-                    continue;
-                }
-                let full = format!("{tap}/{token}");
-                let record = match crate::tap::load_cask_json(config, &full, true) {
-                    Ok((_, bytes)) => serde_json::from_slice::<Value>(&bytes).unwrap_or_default(),
+                let record = match crate::tap::load_cask_json(config, &full, true)
+                    .and_then(|(_, bytes)| Ok(serde_json::from_slice::<CaskRecord>(&bytes)?))
+                {
+                    Ok(record) => record,
                     Err(error) => {
                         crate::ui::warn(&format!("cannot check {full} for an upgrade: {error:#}"));
                         continue;
                     }
                 };
-                let version = record
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
+                let version = record.version.clone().unwrap_or_default();
                 let mut flags = 0;
                 if version == "latest" {
                     flags |= cask_flags::VERSION_LATEST;
                 }
-                if record.get("auto_updates").and_then(Value::as_bool) == Some(true) {
+                if record.auto_updates == Some(true) {
                     flags |= cask_flags::AUTO_UPDATES;
                 }
-                if crate::api::lifecycle(record.get("deprecate_args"), record.get("disable_args")).1
-                {
+                if record.is_disabled() {
                     flags |= cask_flags::DISABLED;
                 }
-                (flags, version, full)
+                (flags, version, full, Some(record))
             }
         };
         if flags & cask_flags::DISABLED != 0 || current.is_empty() {
@@ -982,15 +987,13 @@ pub fn outdated(
         } else if installed == current {
             false
         } else if flags & cask_flags::AUTO_UPDATES != 0 {
-            greedy_here
-                || greedy.auto_updates
-                || (std::env::var_os("HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS").is_none()
-                    && bundle_version(config, &token).is_some_and(|bundle| {
-                        let wanted = current.split(',').next().unwrap_or(&current);
-                        crate::version::Version::new(&bundle)
-                            .compare(&crate::version::Version::new(wanted))
-                            == std::cmp::Ordering::Less
-                    }))
+            let record = tap_record.or_else(|| index.cask_record(id?).ok());
+            crate::outdated::auto_updates_outdated(
+                &state::metadata_dir(&config.paths, &token),
+                &installed,
+                record.as_ref(),
+                greedy_here || greedy.auto_updates,
+            )
         } else {
             true
         };
@@ -1292,6 +1295,107 @@ end
             std::fs::read_to_string(&marker).unwrap(),
             "post 1.0 uninstall"
         );
+    }
+
+    #[test]
+    fn greedy_checks_the_installed_app_before_upgrading() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let config = config(&root);
+        let paths = &config.paths;
+        let record = json!({
+            "version": "2.0,12", "names": ["App"], "auto_updates": true,
+            "url_args": ["https://example.invalid/app.zip"], "sha256": "a",
+            "raw_artifacts": [[":app", ["App.app"]]]
+        });
+        let payload = json!({"formulae": {}, "casks": {"app": record}}).to_string();
+        let file = root.join("index.bin");
+        std::fs::write(
+            &file,
+            crate::index::build(&payload, &config.platform, (0, 0)).unwrap(),
+        )
+        .unwrap();
+        let index = Index::open(&file).unwrap();
+        let id = index.cask_id("app").unwrap();
+        let prepared = Prepared::new(
+            &config,
+            "app",
+            &index.cask_json(id).unwrap(),
+            &CaskOptions::default(),
+        )
+        .unwrap();
+        state::write_caskfile(paths, "app", "1.0,10", &json!({})).unwrap();
+        let installed = crate::query::installed::InstalledCask::read(paths, "app").unwrap();
+        let appdir = root.join("Custom Apps");
+        let metadata = state::metadata_dir(paths, "app");
+        state::write_json(
+            &metadata.join("config.json"),
+            &json!({"explicit": {"appdir": appdir}}),
+            false,
+        )
+        .unwrap();
+        let receipt = metadata.join("INSTALL_RECEIPT.json");
+        let app = json!({"app": ["App.app", {"target": "Renamed.app"}]});
+        state::write_json(&receipt, &json!({"uninstall_artifacts": [app]}), false).unwrap();
+
+        let greedy = Greedy {
+            auto_updates: true,
+            ..Greedy::default()
+        };
+        let check = |expected: bool| {
+            assert_eq!(
+                crate::outdated::cask(&index, &installed, id, greedy).is_some(),
+                expected
+            );
+            assert_eq!(
+                !outdated(&config, &index, None, greedy).is_empty(),
+                expected
+            );
+            assert_eq!(!prepared.is_current(paths, &installed.version), expected);
+        };
+        let plist = appdir.join("Renamed.app/Contents/Info.plist");
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        check(true); // Missing bundle: fall back to the receipt.
+        let write_build = |build: &str| {
+            std::fs::write(
+                &plist,
+                format!(
+                    "<plist><dict><key>CFBundleShortVersionString</key><string>2.0</string>\
+                 <key>CFBundleVersion</key><string>{build}</string></dict></plist>"
+                ),
+            )
+            .unwrap();
+        };
+        write_build("11");
+        check(true);
+        write_build("12");
+        check(false);
+        #[cfg(target_os = "macos")]
+        {
+            assert!(
+                std::process::Command::new("/usr/bin/plutil")
+                    .args(["-convert", "binary1"])
+                    .arg(&plist)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            check(false);
+        }
+
+        // An app receipt must not suppress a change of installer type.
+        let mut package = prepared.clone();
+        package.record.raw_artifacts = vec![json!([":pkg", ["App.pkg"]])];
+        assert!(!package.is_current(paths, &installed.version));
+
+        // One current app cannot speak for several apps or a package.
+        for artifacts in [
+            json!([app, {"app": ["Other.app"]}]),
+            json!([{"pkg": ["App.pkg"]}]),
+        ] {
+            state::write_json(&receipt, &json!({"uninstall_artifacts": artifacts}), false).unwrap();
+            check(true);
+        }
     }
 
     #[test]
